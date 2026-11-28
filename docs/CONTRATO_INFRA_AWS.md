@@ -82,8 +82,10 @@ El stack de RDS mantiene el contrato de red y define:
 - Secreto maestro generado `programa-cajas/dev/rds-master` y outputs
   `DatabaseEndpoint`, `DatabasePort` y `MasterSecretArn`.
 
-## Contrato de red para ECS y ALB
+## Contrato de ECS Fargate y ALB
 
+- `ProgramaCajasEcsDev` se despliega con `deploy/aws-dev.sh up`. La tarea
+  Fargate usa 512 unidades de CPU (0,5 vCPU) y 1024 MiB de memoria.
 - ECS y ALB consumen la VPC y sus grupos de seguridad del stack de red.
   El ALB y las tareas Fargate usan subredes públicas. Las tareas tienen IP
   pública y solo reciben tráfico en `3000` desde el grupo del ALB.
@@ -96,13 +98,20 @@ El stack de RDS mantiene el contrato de red y define:
   `tenantHostSuffix` y `allowedOrigins`. `imageTag` debe identificar una
   imagen del repositorio externo `programa-cajas` y ser distinto de
   `latest`.
+- El stack importa por nombre el repositorio ECR `programa-cajas`. La
+  [política de ciclo de vida vigente](../deploy/ecr-lifecycle-policy.json)
+  elimina imágenes sin etiqueta después de siete días y conserva, en
+  conjunto, las diez imágenes más recientes con etiquetas que empiezan
+  por `v`, `commit-` o `build-`.
 - `appSecretArn` identifica el secreto externo del que ECS inyecta la
   configuración sensible. El parámetro de CloudFormation
   `TenantSecretPrefix` delimita el permiso `secretsmanager:GetSecretValue`
   del rol de tarea para leer secretos de tenant.
 - El stack expone `ClusterName`, `ServiceName`, `AlbDnsName` y
   `LogGroupName`. El contenedor configura `awslogs` para enviar su salida
-  a `/ecs/programa-cajas-dev`, con retención de 14 días.
+  a `/ecs/programa-cajas-dev`, con retención de dos semanas (14 días) y
+  `removalPolicy: DESTROY`. Al destruir el stack, se elimina el grupo y
+  se pierden sus logs.
 - El flujo de desarrollo usa `cafeteria.pos.test` mediante el archivo
   `hosts`. La integración comercial debe configurar DNS, ACM y HTTPS,
   actualizar `tenantHostSuffix` y `allowedOrigins` y validar el acceso por

@@ -33,6 +33,11 @@ el mismo endpoint y el puerto `3000`.
 
 ## ECS/Fargate
 
+El entorno de desarrollo se despliega con `deploy/aws-dev.sh up`. La tarea
+Fargate usa 512 unidades de CPU (0,5 vCPU) y 1024 MiB de memoria. Consulta
+el [contrato de infraestructura AWS](CONTRATO_INFRA_AWS.md#contrato-de-ecs-fargate-y-alb)
+para conocer la política de imágenes ECR y la retención de logs.
+
 La definición de tarea debe usar `awsvpc`, exponer el puerto `3000` y asignar un
 execution role con permisos para descargar la imagen desde ECR y escribir logs.
 Las credenciales de base de datos, sesión, SMTP y Secrets Manager deben entrar
