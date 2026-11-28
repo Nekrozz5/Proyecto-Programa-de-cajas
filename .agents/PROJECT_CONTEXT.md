@@ -100,7 +100,7 @@ Para maximizar la densidad de información y el ahorro de tokens, las siguientes
 
 ## 5. Comandos del Entorno
 - **Desarrollo:** `npm run dev` y abrir el subdominio del tenant, por ejemplo `http://cafeteria.localhost:3000`.
-- **Compilación y Producción:** `npm run build` | `npm run start` | `pm2 start ecosystem.config.js`.
+- **Compilación y Producción:** `npm run build` | `npm run start`.
 - **Respaldo PostgreSQL:** `npm run backup -- <slug>` usa `pg_dump` para generar un archivo en `backups/`.
 - **Carga de Datos de Prueba:** `npm run seed` (lotes PEPS, combos, Kardex dual, régimen fiscal).
 - **Simulación Integral E2E:** `npm run simular`.
@@ -134,3 +134,4 @@ DEVELOPER_PASSWORD=<clave_acceso_tecnico>
 - Región AWS del proyecto: `us-east-2`.
 - Verificación mínima antes de operaciones cloud: `docker info` y `aws.exe sts get-caller-identity`.
 - Usar `deploy/push-ecr.sh` para publicar imágenes desde WSL (no usar `deploy/*.ps1` salvo petición explícita).
+- Si cambias infra/ o deploy/, actualiza deploy/aws-dev.sh y docs/AWS-DEV.md

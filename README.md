@@ -108,7 +108,6 @@ PostgreSQL es el único motor de persistencia. El registro central y cada negoci
 ├── infra/
 │   ├── bin/app.js                   # Entrada CDK y composición de stacks
 │   └── lib/                         # Stacks separados de red y PostgreSQL
-├── ecosystem.config.js              # Configuración de PM2 para ejecución continua
 ├── instrumentation.js               # Validación temprana de seguridad en arranque de Next.js
 └── next.config.js                   # Configuración de empaquetado (serverExternalPackages)
 ```

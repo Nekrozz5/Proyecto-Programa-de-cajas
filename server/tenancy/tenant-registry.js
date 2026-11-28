@@ -8,7 +8,7 @@
 const crypto = require('crypto');
 const { obtenerPool } = require('../../database/postgres');
 
-let resolverSecretoTenant = null;
+const claveResolverSecretoTenant = Symbol.for('programa-cajas.resolverSecretoTenant');
 
 function obtenerPoolControl() {
     return obtenerPool(process.env.CONTROL_DATABASE_URL, { max: 5 });
@@ -26,10 +26,11 @@ function configurarResolverSecretoTenant(resolver) {
     if (resolver !== null && typeof resolver !== 'function') {
         throw new TypeError('El resolver de secretos del tenant debe ser una función o null.');
     }
-    resolverSecretoTenant = resolver;
+    globalThis[claveResolverSecretoTenant] = resolver;
 }
 
 async function obtenerTenantDatabaseUrl(tenant) {
+    const resolverSecretoTenant = globalThis[claveResolverSecretoTenant];
     if (tenant.database_secret_ref && resolverSecretoTenant) {
         const urlDesdeSecreto = await resolverSecretoTenant(tenant.database_secret_ref, tenant);
         if (typeof urlDesdeSecreto === 'string' && urlDesdeSecreto.trim()) {

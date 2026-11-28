@@ -1,0 +1,164 @@
+const cdk = require('aws-cdk-lib');
+const ec2 = require('aws-cdk-lib/aws-ec2');
+const ecr = require('aws-cdk-lib/aws-ecr');
+const ecs = require('aws-cdk-lib/aws-ecs');
+const elbv2 = require('aws-cdk-lib/aws-elasticloadbalancingv2');
+const iam = require('aws-cdk-lib/aws-iam');
+const logs = require('aws-cdk-lib/aws-logs');
+const secretsmanager = require('aws-cdk-lib/aws-secretsmanager');
+
+const REGION = 'us-east-2';
+const APP_PORT = 3000;
+const HEALTH_PATH = '/api/health';
+
+function requireContext(app, key) {
+    const value = app.node.tryGetContext(key);
+    if (typeof value !== 'string' || !value.trim()) {
+        throw new Error(`EcsStack requiere el contexto CDK "${key}" (-c ${key}=...).`);
+    }
+    return value.trim();
+}
+
+class EcsStack extends cdk.Stack {
+    constructor(scope, id, props = {}) {
+        super(scope, id, props);
+
+        if (this.region !== REGION) {
+            throw new Error(`EcsStack requiere la región ${REGION}.`);
+        }
+
+        const app = this.node.root;
+        const imageTag = requireContext(app, 'imageTag');
+        const appSecretArn = requireContext(app, 'appSecretArn');
+        const tenantHostSuffix = requireContext(app, 'tenantHostSuffix');
+        const allowedOrigins = requireContext(app, 'allowedOrigins');
+        if (imageTag === 'latest') {
+            throw new Error('EcsStack requiere un imageTag distinto de "latest".');
+        }
+
+        const { vpc } = props;
+        const applicationSecurityGroup = ec2.SecurityGroup.fromSecurityGroupId(
+            this, 'ApplicationSecurityGroup', props.applicationSecurityGroup.securityGroupId,
+            { mutable: false }
+        );
+        const loadBalancerSecurityGroup = ec2.SecurityGroup.fromSecurityGroupId(
+            this, 'LoadBalancerSecurityGroup', props.loadBalancerSecurityGroup.securityGroupId,
+            { mutable: false }
+        );
+        const publicSubnets = { subnetType: ec2.SubnetType.PUBLIC };
+
+        const repository = ecr.Repository.fromRepositoryName(this, 'Repository', 'programa-cajas');
+        const appSecret = secretsmanager.Secret.fromSecretCompleteArn(this, 'AppSecret', appSecretArn);
+        const logGroup = new logs.LogGroup(this, 'AppLogs', {
+            logGroupName: '/ecs/programa-cajas-dev',
+            retention: logs.RetentionDays.TWO_WEEKS,
+            removalPolicy: cdk.RemovalPolicy.DESTROY
+        });
+        const cluster = new ecs.Cluster(this, 'Cluster', { vpc });
+        const taskDefinition = new ecs.FargateTaskDefinition(this, 'TaskDefinition', {
+            cpu: 512,
+            memoryLimitMiB: 1024,
+            runtimePlatform: {
+                operatingSystemFamily: ecs.OperatingSystemFamily.LINUX,
+                cpuArchitecture: ecs.CpuArchitecture.X86_64
+            }
+        });
+        const tenantSecretPrefix = new cdk.CfnParameter(this, 'TenantSecretPrefix', {
+            type: 'String',
+            description: 'Prefijo confirmado de los secretos de tenant, sin la barra final.',
+            allowedPattern: '[A-Za-z0-9_+=.@-]+(/[A-Za-z0-9_+=.@-]+)*'
+        });
+        taskDefinition.addToTaskRolePolicy(new iam.PolicyStatement({
+            actions: ['secretsmanager:GetSecretValue'],
+            resources: [this.formatArn({
+                service: 'secretsmanager',
+                resource: 'secret',
+                resourceName: `${tenantSecretPrefix.valueAsString}/*`,
+                arnFormat: cdk.ArnFormat.COLON_RESOURCE_NAME
+            })]
+        }));
+
+        const container = taskDefinition.addContainer('App', {
+            image: ecs.ContainerImage.fromEcrRepository(repository, imageTag),
+            essential: true,
+            portMappings: [{ containerPort: APP_PORT }],
+            stopTimeout: cdk.Duration.seconds(30),
+            linuxParameters: new ecs.LinuxParameters(this, 'LinuxParameters', {
+                initProcessEnabled: true
+            }),
+            environment: {
+                NODE_ENV: 'production',
+                PORT: String(APP_PORT),
+                HOSTNAME: '0.0.0.0',
+                TENANCY_MODE: 'AWS_MULTI_TENANT',
+                TENANT_SECRETS_PROVIDER: 'aws',
+                AWS_REGION: REGION,
+                PG_SSL: 'true',
+                PG_POOL_MAX: '10',
+                TRUST_PROXY: 'true',
+                TENANT_HOST_SUFFIX: tenantHostSuffix,
+                ALLOWED_ORIGINS: allowedOrigins
+            },
+            secrets: {
+                SESSION_SECRET: ecs.Secret.fromSecretsManager(appSecret, 'SESSION_SECRET'),
+                DEVELOPER_PASSWORD: ecs.Secret.fromSecretsManager(appSecret, 'DEVELOPER_PASSWORD'),
+                SMTP_ENCRYPTION_KEY: ecs.Secret.fromSecretsManager(appSecret, 'SMTP_ENCRYPTION_KEY'),
+                CONTROL_DATABASE_URL: ecs.Secret.fromSecretsManager(appSecret, 'CONTROL_DATABASE_URL'),
+                NEXT_SERVER_ACTIONS_ENCRYPTION_KEY: ecs.Secret.fromSecretsManager(appSecret, 'NEXT_SERVER_ACTIONS_ENCRYPTION_KEY')
+            },
+            logging: ecs.LogDriver.awsLogs({ logGroup, streamPrefix: 'app' }),
+            healthCheck: {
+                command: [
+                    'CMD', 'node', '-e',
+                    `fetch('http://127.0.0.1:${APP_PORT}${HEALTH_PATH}').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))`
+                ],
+                interval: cdk.Duration.seconds(30),
+                timeout: cdk.Duration.seconds(5),
+                retries: 3,
+                startPeriod: cdk.Duration.seconds(60)
+            }
+        });
+
+        const service = new ecs.FargateService(this, 'Service', {
+            cluster,
+            taskDefinition,
+            desiredCount: 1,
+            vpcSubnets: publicSubnets,
+            assignPublicIp: true,
+            securityGroups: [applicationSecurityGroup],
+            platformVersion: ecs.FargatePlatformVersion.VERSION1_4,
+            circuitBreaker: { rollback: true },
+            minHealthyPercent: 100,
+            maxHealthyPercent: 200,
+            healthCheckGracePeriod: cdk.Duration.seconds(60)
+        });
+
+        const alb = new elbv2.ApplicationLoadBalancer(this, 'Alb', {
+            vpc,
+            vpcSubnets: publicSubnets,
+            internetFacing: true,
+            securityGroup: loadBalancerSecurityGroup
+        });
+        // TODO: migrar a HTTPS al tener dominio
+        const listener = alb.addListener('Http', {
+            port: 80,
+            protocol: elbv2.ApplicationProtocol.HTTP,
+            open: false
+        });
+        listener.addTargets('AppTargets', {
+            port: APP_PORT,
+            protocol: elbv2.ApplicationProtocol.HTTP,
+            targetType: elbv2.TargetType.IP,
+            targets: [service.loadBalancerTarget({ containerName: container.containerName, containerPort: APP_PORT })],
+            healthCheck: { path: HEALTH_PATH, healthyHttpCodes: '200' },
+            deregistrationDelay: cdk.Duration.seconds(30)
+        });
+
+        new cdk.CfnOutput(this, 'ClusterName', { value: cluster.clusterName });
+        new cdk.CfnOutput(this, 'ServiceName', { value: service.serviceName });
+        new cdk.CfnOutput(this, 'LogGroupName', { value: logGroup.logGroupName });
+        new cdk.CfnOutput(this, 'AlbDnsName', { value: alb.loadBalancerDnsName });
+    }
+}
+
+module.exports = { EcsStack };

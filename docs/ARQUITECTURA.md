@@ -15,7 +15,7 @@ Este documento describe la arquitectura del sistema POS y Control de Cajas en AW
   - `jspdf` (`^4.2.1`) y `jspdf-autotable` (`^5.0.9`): Generación en cliente de reportes PDF de balance fiscal, arqueo ciego y auditoría de turno.
   - `recharts` (`^3.10.1`): Gráficos interactivos de métricas financieras en `/admin` (flujo horario, balance de 7 días, top productos, métodos de pago).
 - **Servicio de Notificaciones:** `nodemailer` (`^10.5.0`): Envíos SMTP en segundo plano con plantilla HTML ejecutiva, configuración dinámica en BD (`configuracion_smtp`), verificación de destinatarios (`notificacion_destinatarios`) y libro Excel `.xlsx` adjunto en caliente.
-- **Despliegue Cloud en AWS y Respaldos:** Ejecución continua con PM2 (`ecosystem.config.js`) y respaldo lógico PostgreSQL por negocio (`scripts/backup-postgres.js`).
+- **Despliegue Cloud en AWS y Respaldos:** Contenedor para ECS Fargate y respaldo lógico PostgreSQL por negocio (`scripts/backup-postgres.js`).
 - **Blindaje Multi-Dispositivo en la Nube:** Protección contra traducción automática del DOM (`notranslate` en `app/layout.js`), encabezados `Cache-Control: no-store` en `GET /api/caja` para lecturas en tiempo real sin caché, y configuración de `experimental.serverActions.allowedOrigins` en `next.config.js` (`ALLOWED_ORIGINS`) para ejecución segura de Server Actions en AWS.
 
 ---
@@ -133,7 +133,7 @@ El sistema implementa una arquitectura en capas limpias que separa la interfaz v
   - `developer`: 15 minutos.
   - `propietario` / `admin`: 30 minutos.
   - `user` (Cajero): 8 horas.
-- **`INSTANCE_BOOT_ID`:** Cada arranque del proceso genera un identificador único en memoria. Al reiniciar el servidor (`npm run dev` o PM2), todos los tokens administrativos y técnicos de arranques anteriores quedan invalidados de inmediato, eliminando sesiones zombis.
+- **`INSTANCE_BOOT_ID`:** Cada arranque del proceso genera un identificador único en memoria. Al reiniciar el servidor, todos los tokens administrativos y técnicos de arranques anteriores quedan invalidados de inmediato, eliminando sesiones zombis.
 - **Inactividad y cookies de sesión:** Los perfiles administrativos utilizan Session Cookies (se destruyen al cerrar la ventana) y cuentan con un detector de inactividad de 15 minutos en frontend que fuerza el logout.
 - **Rate limiting dual:**
   - Por IP de origen con soporte de `TRUST_PROXY` (lectura segura de `x-forwarded-for` y `x-real-ip` para balanceadores AWS ALB / CloudFront / Nginx).
@@ -231,9 +231,9 @@ El sistema implementa una arquitectura en capas limpias que separa la interfaz v
 
 ---
 
-## 8. Operación Cloud en AWS y Producción con PM2
+## 8. Operación Cloud en AWS y Producción
 
-- **Despliegue en Instancia AWS (`ecosystem.config.js`):** PM2 se configura en modo `fork` con una instancia, reinicio automático y límite de memoria de 1 GB. El rate limiting y `INSTANCE_BOOT_ID` residen en el proceso.
+- **Contenedor para ECS Fargate (`Dockerfile`):** El contenedor ejecuta Next.js directamente con Node.js. El rate limiting y `INSTANCE_BOOT_ID` residen en el proceso.
 - **Validación Estricta de Secretos en Arranque (`instrumentation.js` y `server/lib/secretos.js`):** Con `NODE_ENV=production`, el servidor valida que `SESSION_SECRET` (mínimo 32 caracteres aleatorios) y `DEVELOPER_PASSWORD` no sean valores por defecto ni marcadores de ejemplo antes de aceptar tráfico.
 - **Operación detrás de Proxy Inverso / Balanceador AWS (Nginx / ALB / CloudFront):**
   - `TRUST_PROXY=true` habilita la lectura confiable de la IP real del cliente (`x-forwarded-for` / `x-real-ip`) para el rate limiting por IP.

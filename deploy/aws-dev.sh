@@ -1,0 +1,321 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export AWS_PAGER=""
+
+REGION=us-east-2
+DB_ID=programa-cajas-dev-db
+APP_SECRET_NAME=programa-cajas/dev/app
+TENANT_SECRET_PREFIX=programa-cajas/dev
+# cambiar al tener dominio
+TENANT_HOST_SUFFIX=pos.test
+ALLOWED_ORIGINS="pos.test,*.pos.test"
+DEFAULT_TENANT=cafeteria
+ECS_STACK=ProgramaCajasEcsDev
+LOG_GROUP=/ecs/programa-cajas-dev
+
+NETWORK_STACK=ProgramaCajasNetworkDev
+ECR_REPOSITORY=programa-cajas
+export AWS_REGION="$REGION" AWS_DEFAULT_REGION="$REGION"
+
+die() {
+  printf 'Error: %s\n' "$*" >&2
+  exit 1
+}
+
+cd -- "${BASH_SOURCE[0]%/*}/.." || die "No se pudo abrir la raíz del repositorio."
+
+require_commands() {
+  local name
+  for name in "$@"; do
+    command -v "$name" >/dev/null || die "Falta la dependencia $name en WSL."
+  done
+}
+
+package_version() {
+  node -p "require('./package.json').version" || die "No se pudo leer la versión de package.json."
+}
+
+public_cidr() {
+  local ip
+  ip=$(curl -fsS --max-time 15 https://checkip.amazonaws.com) || die "No se pudo consultar la IP pública."
+  node -e 'process.exit(require("node:net").isIPv4(process.argv[1]) ? 0 : 1)' "$ip" \
+    || die "El servicio de IP pública no devolvió una IPv4 válida."
+  printf '%s/32\n' "$ip"
+}
+
+rds_status() {
+  aws rds describe-db-instances --db-instance-identifier "$DB_ID" \
+    --query 'DBInstances[0].DBInstanceStatus' --output text \
+    || die "No se pudo consultar el estado de RDS."
+}
+
+stack_query() {
+  local stack=$1 query=$2 result
+  if result=$(aws cloudformation describe-stacks --stack-name "$stack" \
+    --query "$query" --output text 2>&1); then
+    printf '%s\n' "$result"
+  elif [[ $result == *'(ValidationError)'* && $result == *"Stack with id $stack does not exist"* ]]; then
+    return 1
+  else
+    printf 'Error: no se pudo consultar el stack %s en CloudFormation.\n' "$stack" >&2
+    return 2
+  fi
+}
+
+ecs_outputs() {
+  local outputs result
+  outputs=$(stack_query "$ECS_STACK" "Stacks[0].[
+    Outputs[?OutputKey=='ClusterName'].OutputValue | [0],
+    Outputs[?OutputKey=='ServiceName'].OutputValue | [0],
+    Outputs[?OutputKey=='AlbDnsName'].OutputValue | [0]
+  ]") || {
+    result=$?
+    [[ $result == 1 ]] && return 1
+    exit "$result"
+  }
+  read -r cluster service alb_dns <<< "$outputs"
+  [[ -n $cluster && $cluster != None && -n $service && $service != None && -n $alb_dns && $alb_dns != None ]] \
+    || die "Faltan outputs de ECS. Espera a que termine el despliegue."
+}
+
+network_output() {
+  local key=$1 output
+  output=$(stack_query "$NETWORK_STACK" "Stacks[0].Outputs[?OutputKey=='$key'].OutputValue | [0]") \
+    || die "No se pudo obtener $key del stack de red."
+  [[ -n $output && $output != None ]] || die "El stack de red no tiene el output $key."
+  printf '%s\n' "$output"
+}
+
+service_details() {
+  local details
+  details=$(aws ecs describe-services --cluster "$cluster" --services "$service" \
+    --query 'services[0].[taskDefinition,desiredCount,runningCount]' --output text) \
+    || die "No se pudo consultar el servicio ECS."
+  read -r task_definition desired running <<< "$details"
+  [[ -n $task_definition && $task_definition != None ]] || die "El servicio ECS no tiene una definición de tarea."
+}
+
+cdk_context() {
+  local tag=$1 secret_arn cidr
+  cidr=$(public_cidr) || exit 1
+  secret_arn=$(aws secretsmanager describe-secret --secret-id "$APP_SECRET_NAME" \
+    --query ARN --output text 2>/dev/null) || die "No se pudo obtener el ARN del secreto de la aplicación."
+  [[ $secret_arn == arn:* ]] || die "Secrets Manager no devolvió un ARN válido."
+  cdk_args=(--app 'node infra/bin/app.js'
+    -c "imageTag=$tag" -c "appSecretArn=$secret_arn" -c "allowedCidr=$cidr"
+    -c "tenantHostSuffix=$TENANT_HOST_SUFFIX" -c "allowedOrigins=$ALLOWED_ORIGINS")
+}
+
+wait_for_rds() {
+  local state attempt=0
+  state=$(rds_status) || exit 1
+  if [[ $state == stopping ]]; then
+    printf 'Esperando a que RDS se detenga.\n'
+    while [[ $state == stopping ]]; do
+      (( attempt < 60 )) || die "RDS sigue deteniéndose después de 20 minutos."
+      sleep 20
+      state=$(rds_status) || exit 1
+      (( attempt += 1 ))
+    done
+  fi
+  if [[ $state == stopped ]]; then
+    printf 'Encendiendo RDS.\n'
+    aws rds start-db-instance --db-instance-identifier "$DB_ID" >/dev/null \
+      || die "No se pudo encender RDS."
+  fi
+  aws rds wait db-instance-available --db-instance-identifier "$DB_ID" \
+    || die "RDS no llegó al estado available."
+}
+
+ensure_image() {
+  local tag=$1 result
+  if result=$(aws ecr describe-images --repository-name "$ECR_REPOSITORY" \
+    --image-ids "imageTag=$tag" 2>&1); then
+    printf 'La imagen %s ya existe en ECR (los tags son inmutables); si cambiaste código, sube la versión en package.json\n' "$tag"
+  elif [[ $result == *'(ImageNotFoundException)'* ]]; then
+    bash deploy/push-ecr.sh "$tag" || die "No se pudo publicar la imagen $tag en ECR."
+  else
+    die "No se pudo verificar la imagen $tag en ECR."
+  fi
+}
+
+up() {
+  local version tag alb_ip host cluster service alb_dns
+  local -a cdk_args
+  [[ $# == 0 || ( $# == 2 && $1 == --version ) ]] || die "Uso: up [--version X.Y.Z]"
+  require_commands aws node npx docker curl getent awk sort
+  version=$(package_version) || exit 1
+  if [[ $# == 2 ]]; then version=$2; fi
+  [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "La versión debe tener el formato X.Y.Z."
+  tag="v$version"
+
+  aws sts get-caller-identity >/dev/null || die "No se pudieron verificar las credenciales de AWS."
+  docker info >/dev/null 2>&1 || die "Docker no responde en WSL."
+  cdk_context "$tag"
+  wait_for_rds
+  ensure_image "$tag"
+  npx cdk deploy "$ECS_STACK" "${cdk_args[@]}" \
+    --parameters "$ECS_STACK:TenantSecretPrefix=$TENANT_SECRET_PREFIX" \
+    || die "Falló el despliegue de $ECS_STACK."
+
+  ecs_outputs || die "No se encontraron los outputs de $ECS_STACK tras el despliegue."
+  host="$DEFAULT_TENANT.$TENANT_HOST_SUFFIX"
+  printf 'URL de prueba: http://%s\n' "$host"
+  alb_ip=$(getent ahostsv4 "$alb_dns" | awk '{print $1}' | sort -u | awk 'NR == 1 {print}') \
+    || die "No se pudo resolver la IPv4 del ALB $alb_dns."
+  [[ -n $alb_ip ]] || die "El ALB $alb_dns no tiene una IPv4 resoluble."
+  printf 'Pega este comando en PowerShell como administrador:\n'
+  printf '$ruta = "$env:SystemRoot\\System32\\drivers\\etc\\hosts"; $lineas = @(Get-Content -LiteralPath $ruta -ErrorAction Stop | Where-Object { $_ -notmatch [regex]::Escape("%s") }); Set-Content -LiteralPath $ruta -Value ($lineas + "%s %s") -Encoding ascii -ErrorAction Stop\n' \
+    "$TENANT_HOST_SUFFIX" "$alb_ip" "$host"
+}
+
+down() {
+  local version state result
+  local -a cdk_args destroy_args=(--exclusively)
+  [[ $# == 0 || ( $# == 1 && $1 == --yes ) ]] || die "Uso: down [--yes]"
+  require_commands aws node npx curl
+  if [[ $# == 1 ]]; then destroy_args+=(--force); fi
+  version=$(package_version) || exit 1
+  cdk_context "v$version"
+  npx cdk destroy "$ECS_STACK" "${cdk_args[@]}" "${destroy_args[@]}" \
+    || die "Falló la eliminación de $ECS_STACK."
+  if stack_query "$ECS_STACK" 'Stacks[0].StackStatus' >/dev/null; then
+    die "El stack $ECS_STACK sigue presente. RDS conserva su estado."
+  else
+    result=$?
+    [[ $result == 1 ]] || exit "$result"
+  fi
+
+  state=$(rds_status) || exit 1
+  if [[ $state == available ]]; then
+    aws rds stop-db-instance --db-instance-identifier "$DB_ID" >/dev/null \
+      || die "No se pudo detener RDS."
+    printf 'Se solicitó detener RDS.\n'
+  else
+    printf 'Estado de RDS: %s.\n' "$state"
+  fi
+  printf 'RDS se enciende sola después de 7 días detenida.\n'
+}
+
+status() {
+  local version state cluster service alb_dns task_definition desired running image tag group cidr rules
+  [[ $# == 0 ]] || die "Uso: status"
+  require_commands aws node curl
+  version=$(package_version) || exit 1
+  state=$(rds_status) || exit 1
+  printf 'Versión local: %s\nRDS: %s\n' "$version" "$state"
+  if ! ecs_outputs; then
+    printf 'Imagen: stack no desplegado\nTareas deseadas/en ejecución: —\nDNS del ALB: —\n'
+    return
+  fi
+  service_details
+  image=$(aws ecs describe-task-definition --task-definition "$task_definition" \
+    --query "taskDefinition.containerDefinitions[?name=='App'].image | [0]" --output text) \
+    || die "No se pudo consultar la imagen de la definición de tarea."
+  [[ -n $image && $image != None ]] || die "La definición de tarea no tiene imagen para el contenedor App."
+  tag=${image##*:}
+  printf 'Imagen: %s\nTareas deseadas/en ejecución: %s/%s\nDNS del ALB: %s\n' "$tag" "$desired" "$running" "$alb_dns"
+  if [[ $tag != "v$version" ]]; then
+    printf 'Aviso: la versión local difiere de la imagen desplegada.\n'
+  fi
+  group=$(network_output LoadBalancerSecurityGroupId) || exit 1
+  cidr=$(public_cidr) || exit 1
+  rules=$(aws ec2 describe-security-groups --group-ids "$group" \
+    --query "SecurityGroups[0].IpPermissions[?IpProtocol=='tcp' && FromPort<=\`80\` && ToPort>=\`80\`].IpRanges[].CidrIp" \
+    --output json) || die "No se pudo consultar la regla TCP 80 del ALB."
+  if ! node -e '
+    const { BlockList } = require("node:net");
+    const allowed = new BlockList();
+    for (const rule of JSON.parse(process.argv[2]) ?? []) {
+      const [address, prefix] = rule.split("/");
+      allowed.addSubnet(address, Number(prefix));
+    }
+    process.exit(allowed.check(process.argv[1]) ? 0 : 1);
+  ' "${cidr%/*}" "$rules"; then
+    printf 'Aviso: la IP pública actual (%s) no está autorizada en TCP 80 del ALB.\n' "${cidr%/*}"
+  fi
+}
+
+redact_logs() {
+  sed -E \
+    -e 's#(postgres(ql)?|mysql|mongodb(\+srv)?|rediss?)://[^[:space:]"<>]+#[URL de conexión oculta]#gi' \
+    -e 's#([[:alpha:]][[:alnum:]+.-]*://)[^[:space:]/"<>]+@#\1[credenciales ocultas]@#gi' \
+    -e 's#("(password|[[:alnum:]_]*_(PASSWORD|SECRET|KEY|DATABASE_URL))"[[:space:]]*:[[:space:]]*")([^"\\]|\\.)*"#\1[oculto]"#gi' \
+    -e 's#(^|[[:space:]])([[:alnum:]_]*_(PASSWORD|SECRET|KEY|DATABASE_URL)|password)=("[^"]*"|[^[:space:]]+)#\1\2=[oculto]#gi'
+}
+
+logs() {
+  local minutes=${1-15}
+  [[ $# -le 1 && $minutes =~ ^[1-9][0-9]*$ ]] || die "Uso: logs [minutos como entero positivo]"
+  require_commands aws sed
+  aws logs tail "$LOG_GROUP" --since "${minutes}m" | redact_logs \
+    || die "No se pudieron leer los logs de $LOG_GROUP."
+}
+
+bootstrap() (
+  local slug=${1-$DEFAULT_TENANT} name=${2-${1-$DEFAULT_TENANT}}
+  local cluster service alb_dns task_definition desired running vpc group subnets overrides task_arn task_id exit_code log_status=0
+  local -a subnet_ids
+  [[ $# -le 2 && -n $slug && -n $name ]] || die "Uso: bootstrap [slug] [nombre]"
+  require_commands aws node mktemp sed
+  ecs_outputs || die "El stack $ECS_STACK no está desplegado."
+  service_details
+  vpc=$(network_output VpcId) || exit 1
+  group=$(network_output ApplicationSecurityGroupId) || exit 1
+  subnets=$(aws ec2 describe-subnets --filters "Name=vpc-id,Values=$vpc" \
+    'Name=tag:aws-cdk:subnet-type,Values=Public' --query 'Subnets[].SubnetId' --output text) \
+    || die "No se pudieron consultar las subredes públicas."
+  read -r -a subnet_ids <<< "${subnets//$'\n'/ }"
+  [[ ${#subnet_ids[@]} -gt 0 && ${subnet_ids[0]} != None ]] || die "No se encontraron subredes públicas en la VPC."
+  subnets=$(IFS=,; printf '%s' "${subnet_ids[*]}")
+
+  overrides=$(mktemp) || die "No se pudo crear el archivo temporal para ECS."
+  trap 'rm -f -- "$overrides"' EXIT
+  node -e '
+    const [slug, name] = process.argv.slice(1);
+    process.stdout.write(JSON.stringify({
+      containerOverrides: [{ name: "App", command: ["node", "scripts/bootstrap-tenant.js", slug, name] }]
+    }));
+  ' -- "$slug" "$name" > "$overrides" || die "No se pudo generar el override de la tarea."
+  task_arn=$(aws ecs run-task --cluster "$cluster" --task-definition "$task_definition" \
+    --launch-type FARGATE \
+    --network-configuration "awsvpcConfiguration={subnets=[$subnets],securityGroups=[$group],assignPublicIp=ENABLED}" \
+    --overrides "file://$overrides" --query 'tasks[0].taskArn' --output text) \
+    || die "No se pudo lanzar la tarea de bootstrap."
+  [[ $task_arn == arn:* ]] || die "ECS no devolvió una tarea de bootstrap."
+  task_id=${task_arn##*/}
+  aws ecs wait tasks-stopped --cluster "$cluster" --tasks "$task_arn" \
+    || die "No se pudo confirmar que terminó la tarea $task_id."
+  sleep 8
+  exit_code=$(aws ecs describe-tasks --cluster "$cluster" --tasks "$task_arn" \
+    --query "tasks[0].containers[?name=='App'].exitCode | [0]" --output text) \
+    || die "No se pudo consultar el código de salida del contenedor App."
+  if [[ $exit_code =~ ^[0-9]+$ ]]; then
+    printf 'Código de salida de App: %s\n' "$exit_code"
+  else
+    printf 'Código de salida de App: no disponible\n'
+  fi
+  aws logs get-log-events --log-group-name "$LOG_GROUP" --log-stream-name "app/App/$task_id" \
+    --start-from-head --query 'events[].message' --output text | redact_logs || log_status=$?
+  [[ $exit_code =~ ^[0-9]+$ ]] || die "La tarea terminó sin un código de salida de App."
+  [[ $exit_code == 0 ]] || exit "$exit_code"
+  [[ $log_status == 0 ]] || die "El bootstrap terminó correctamente, pero no se pudo leer su log."
+)
+
+help() {
+  cat <<'EOF'
+up [--version X.Y.Z]       Enciende RDS y despliega la aplicación.
+down [--yes]              Elimina el stack ECS y detiene RDS.
+status                    Muestra la versión, RDS, ECS y el ALB.
+logs [minutos]            Muestra los logs recientes (15 minutos por defecto).
+bootstrap [slug] [nombre] Crea un tenant mediante una tarea puntual de ECS.
+help                      Muestra esta ayuda.
+EOF
+}
+
+command_name=${1-help}
+if [[ $# -gt 0 ]]; then shift; fi
+case "$command_name" in
+  up|down|status|logs|bootstrap|help) "$command_name" "$@" ;;
+  *) die "Subcomando desconocido: $command_name. Usa help." ;;
+esac

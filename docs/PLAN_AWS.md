@@ -108,7 +108,7 @@ y puede restaurar el respaldo de `cafeteria` en una base temporal.
 - Ejecutar Next.js en ECS Fargate.
 - Enviar logs a CloudWatch.
 - Usar un ALB como punto de entrada temporal mientras no exista dominio.
-- No usar PM2 dentro del contenedor; ECS gestionará el proceso y su reinicio.
+- ECS gestionará el ciclo de vida y el reemplazo de las tareas.
 
 **Terminado cuando:** el ALB responde, el login funciona y las pruebas E2E
 ejercitan el entorno cloud de desarrollo.

@@ -1,9 +1,16 @@
+const { isIPv4 } = require('node:net');
 const cdk = require('aws-cdk-lib');
 const ec2 = require('aws-cdk-lib/aws-ec2');
 
 class NetworkStack extends cdk.Stack {
     constructor(scope, id, props = {}) {
         super(scope, id, props);
+
+        const allowedCidr = typeof props.allowedCidr === 'string' ? props.allowedCidr.trim() : '';
+        const cidrMatch = /^([^/]+)\/([0-9]|[12][0-9]|3[0-2])$/.exec(allowedCidr);
+        if (!cidrMatch || !isIPv4(cidrMatch[1])) {
+            throw new Error('NetworkStack requiere un CIDR IPv4 válido en el contexto CDK "allowedCidr" (-c allowedCidr=203.0.113.7/32).');
+        }
 
         this.vpc = new ec2.Vpc(this, 'PosVpc', {
             vpcName: 'programa-cajas-dev',
@@ -51,6 +58,11 @@ class NetworkStack extends cdk.Stack {
             ec2.Peer.anyIpv6(),
             ec2.Port.tcp(443),
             'HTTPS publico al ALB'
+        );
+        this.loadBalancerSecurityGroup.addIngressRule(
+            ec2.Peer.ipv4(allowedCidr),
+            ec2.Port.tcp(80),
+            'HTTP al ALB desde el CIDR autorizado'
         );
 
         this.databaseSecurityGroup = new ec2.SecurityGroup(this, 'DatabaseSecurityGroup', {
