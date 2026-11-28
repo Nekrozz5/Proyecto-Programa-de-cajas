@@ -2,19 +2,23 @@
 
 ## Visión del producto
 
-Programa Cajas será una plataforma cloud para administrar cajas, ventas e
+Programa Cajas es una plataforma web cloud para administrar cajas, ventas e
 inventario de pequeños y medianos negocios, especialmente cafeterías,
 restaurantes y comercios con operaciones de punto de venta.
 
-La primera edición será web y cloud. No tendrá un instalador local como forma
-principal de distribución. La idea original de un instalador conectado mediante
-Cloudflare Tunnel queda aplazada; podría servir para pruebas puntuales, pero no
-será la arquitectura comercial principal.
+AWS es el entorno final de producción de todos los planes. El instalador
+local y el túnel histórico que se instalaba en la computadora del cliente
+quedan retirados del producto. Para acceder al servicio, al cliente le basta
+un navegador.
 
-La aplicación será compartida entre varios negocios, pero cada negocio será un
-tenant independiente y tendrá su propia base operativa PostgreSQL. Una base de
-control central registrará los tenants, planes, estados, versiones y referencias
-técnicas de conexión.
+La instalación local de Node.js y PostgreSQL y el archivo `.env.local` se usan
+exclusivamente para desarrollo y pruebas. El equipo puede ejecutar el proyecto
+localmente siguiendo el [inicio rápido del README](../README.md#inicio-rápido-para-desarrollo-local).
+
+Todos los planes usan la misma aplicación y el mismo código. Cada negocio es un
+tenant con su propia base operativa PostgreSQL, incluido el plan Básico. Una
+base de control central registra los tenants, planes, estados, versiones y
+referencias técnicas de conexión.
 
 `miapp.com`, `cafeteria.miapp.com` y nombres parecidos son ejemplos ficticios.
 No representan un dominio comprado ni deben configurarse como si fueran reales.
@@ -74,7 +78,8 @@ versión cloud.
 ## Planes comerciales propuestos
 
 Los nombres, límites y precios son preliminares. Deben validarse con clientes
-antes de convertirlos en reglas comerciales definitivas.
+antes de convertirlos en reglas comerciales definitivas. La base operativa
+independiente por negocio es una decisión definitiva para todos los planes.
 
 ### Demo o prueba
 
@@ -92,7 +97,7 @@ Para mostrar el sistema antes de contratar:
 
 Para negocios pequeños con operación sencilla:
 
-- Un tenant con base de datos independiente.
+- Base operativa propia en una instancia RDS compartida y servicio ECS compartido.
 - Usuarios y roles básicos.
 - Una o pocas cajas.
 - Ventas y turnos.
@@ -111,6 +116,7 @@ comerciales.
 Será el plan principal para operar diariamente:
 
 - Todo lo incluido en Básico.
+- Base operativa propia en una instancia RDS compartida y servicio ECS compartido.
 - Varias cajas y terminales POS.
 - Recetas, insumos y modificadores.
 - Sustitución de ingredientes.
@@ -132,6 +138,8 @@ El tenant piloto `cafeteria` validará principalmente este plan.
 Para negocios que necesitan adaptación y soporte prioritario:
 
 - Todo lo incluido en Estándar.
+- Opción de RDS dedicado, servicio ECS dedicado o ambos, según las necesidades
+  de aislamiento del negocio.
 - Personalización visual avanzada.
 - Fotos, branding y pantallas propias.
 - Reportes personalizados.
@@ -150,9 +158,8 @@ extensiones controladas. No se crearán forks completos del proyecto por cliente
 
 Para cadenas o clientes con necesidades de aislamiento y operación avanzada:
 
-- Infraestructura dedicada.
-- RDS dedicado o shard separado.
-- Aplicación dedicada o entorno aislado.
+- Infraestructura dedicada según las necesidades del negocio, con opciones de
+  RDS dedicado, servicio ECS dedicado o un entorno aislado con ambos.
 - Mayor capacidad y disponibilidad.
 - Backups y restauraciones personalizados.
 - Integraciones mediante API.
@@ -182,20 +189,30 @@ al usuario, pero no forma parte del objetivo inmediato.
 
 ## Infraestructura relacionada
 
-La arquitectura prevista para cloud utiliza:
+El entorno AWS de desarrollo ya cuenta con ECS Fargate, RDS PostgreSQL y un
+Application Load Balancer (ALB). Estos componentes forman la base de la
+arquitectura de producción en AWS:
 
-- Next.js y Node.js.
-- RDS PostgreSQL.
-- Una base de control y una base operativa por negocio.
-- Secrets Manager.
-- ECS Fargate y ECR.
-- S3 para respaldos.
-- CloudWatch para logs y alarmas.
-- Application Load Balancer.
-- Dominio real y HTTPS en una fase posterior.
+- ECS Fargate ejecuta la aplicación Next.js con Node.js dentro del contenedor.
+- Amazon ECR almacena las imágenes de la aplicación.
+- Amazon RDS aloja la base de control y una base PostgreSQL por negocio.
+- El ALB recibe el tráfico web y lo dirige al servicio ECS.
+- Secrets Manager gestiona las credenciales de la aplicación.
+
+El plan de AWS contempla S3 para respaldos y CloudWatch para logs y alarmas.
+El dominio comercial y HTTPS quedan pendientes.
+
+El ALB es la opción de entrada vigente. Cloudflare Tunnel dentro de ECS es
+una alternativa en la que el conector `cloudflared` se ejecutaría en AWS,
+bajo operación del equipo. Su adopción queda **aplazada** hasta contar
+con resultados de la evaluación técnica y de costos. Los criterios están en
+el [contrato de infraestructura](CONTRATO_INFRA_AWS.md#evaluación-de-cloudflare-tunnel-en-ecs).
 
 La infraestructura detallada está en [PLAN_AWS.md](PLAN_AWS.md) y el contrato
 de integración entre ramas está en [CONTRATO_INFRA_AWS.md](CONTRATO_INFRA_AWS.md).
+La [arquitectura multi-negocio](ARQUITECTURA_MULTI_TENANT.md) distingue la base
+lógica de cada tenant, la instancia RDS que la aloja y el servicio ECS que
+ejecuta la aplicación.
 
 ## Trabajo colaborativo con Trello
 
@@ -226,8 +243,6 @@ de terminado, validaciones, resultado y riesgos.
   vigente.
 - Red AWS y RDS pueden desarrollarse en paralelo solo después de acordar el
   contrato de outputs, subredes y Security Groups.
-- La primera integración debe ser el contrato y el esqueleto CDK; después la
-  red; luego RDS; y finalmente Secrets Manager, ECS y ALB.
 
 ### Uso de distintas herramientas de IA
 

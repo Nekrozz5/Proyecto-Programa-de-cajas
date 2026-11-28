@@ -4,6 +4,8 @@ Aplicación web integral de Punto de Venta (POS), control de turnos/arqueo ciego
 
 PostgreSQL es el único motor de persistencia. El registro central y cada negocio usan bases independientes, tanto en desarrollo como en producción.
 
+AWS es el entorno final de producción de Programa Cajas. La plataforma ejecuta la aplicación en ECS Fargate, usa Amazon RDS para PostgreSQL y recibe el tráfico web a través de un Application Load Balancer (ALB). El cliente final accede desde un navegador y no debe instalar PostgreSQL, Node.js ni `cloudflared`. El instalador local está retirado del producto final.
+
 ---
 
 ## Documentación
@@ -14,11 +16,12 @@ PostgreSQL es el único motor de persistencia. El registro central y cada negoci
 | [docs/ARQUITECTURA.md](docs/ARQUITECTURA.md) | Diseño técnico, modelo de seguridad, base de datos relacional, migraciones, motor fiscal, Kardex dual, lotes PEPS, delivery, SMTP dinámico y reportes. |
 | [docs/PRUEBAS.md](docs/PRUEBAS.md) | Batería de escenarios de verificación funcional, concurrencia, stock, lotes, arqueo, combos, modificadores, régimen fiscal, pagos mixtos, delivery y SMTP. |
 | [docs/ARQUITECTURA_MULTI_TENANT.md](docs/ARQUITECTURA_MULTI_TENANT.md) | Resolución de tenants, aislamiento y respaldo por negocio. |
-| [docs/ESTADO_MIGRACION_CLOUD.md](docs/ESTADO_MIGRACION_CLOUD.md) | Estado real de la migración a PostgreSQL multi-tenant y pendientes de AWS. |
+| [docs/ESTADO_MIGRACION_CLOUD.md](docs/ESTADO_MIGRACION_CLOUD.md) | Estado del entorno AWS y tareas pendientes para el corte operativo del piloto. |
 | [docs/ADR-001-POSTGRES-ONLY.md](docs/ADR-001-POSTGRES-ONLY.md) | Decisión aceptada de usar PostgreSQL como fuente canónica. |
 | [docs/MODELO_NEGOCIO_Y_PLANES.md](docs/MODELO_NEGOCIO_Y_PLANES.md) | Modelo comercial, funciones por plan, colaboración y uso obligatorio de Trello. |
 | [docs/CONTRATO_INFRA_AWS.md](docs/CONTRATO_INFRA_AWS.md) | Reglas de ramas, integración y contrato entre Red AWS, RDS y la aplicación. |
 | [docs/DOCKER_ECS_FARGATE.md](docs/DOCKER_ECS_FARGATE.md) | Empaquetado Docker para ECS Fargate, variables secretas, health check HTTP y diagnóstico de `.next` en OneDrive. |
+| [docs/ENTORNO_WSL.md](docs/ENTORNO_WSL.md) | Entorno WSL del equipo de desarrollo. |
 | [.agents/PROJECT_CONTEXT.md](.agents/PROJECT_CONTEXT.md) | Reglas de negocio, directrices técnicas y variables de entorno. |
 
 ---
@@ -107,14 +110,16 @@ PostgreSQL es el único motor de persistencia. El registro central y cada negoci
 ├── docs/                            # Documentación técnica y pruebas
 ├── infra/
 │   ├── bin/app.js                   # Entrada CDK y composición de stacks
-│   └── lib/                         # Stacks separados de red y PostgreSQL
+│   └── lib/                         # Stacks de red, RDS PostgreSQL y ECS Fargate con ALB
 ├── instrumentation.js               # Validación temprana de seguridad en arranque de Next.js
 └── next.config.js                   # Configuración de empaquetado (serverExternalPackages)
 ```
 
 ---
 
-## Inicio Rápido (Desarrollo)
+## Inicio rápido para desarrollo local
+
+El equipo de desarrollo puede ejecutar el proyecto localmente desde WSL. La instalación local de Node.js y PostgreSQL y el archivo `.env.local` se usan exclusivamente para desarrollo y pruebas.
 
 1. **Preparar Node.js y PostgreSQL.** Crea la base de control `control_plane` y una base operativa vacía `negocio_001` en el servidor local. Instala las dependencias con el lockfile.
    ```bash
@@ -159,7 +164,7 @@ PostgreSQL es el único motor de persistencia. El registro central y cada negoci
    ```
    Abre el subdominio del tenant en el navegador. [http://cafeteria.localhost:3000](http://cafeteria.localhost:3000)
 
-### Preparación de producción
+## Configuración de producción en AWS
 
 En AWS, `TENANT_HOST_SUFFIX` debe ser el dominio base y `ALLOWED_ORIGINS` debe
 contener los hosts permitidos para Server Actions, sin incluir `https://`.
@@ -175,7 +180,7 @@ ejecutan varias instancias; debe mantenerse igual en todas ellas.
 
 ---
 
-## Comandos Disponibles
+## Comandos para desarrollo y operación técnica
 
 | Comando | Descripción |
 | :--- | :--- |

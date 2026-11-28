@@ -5,9 +5,10 @@ trabajo del equipo están documentados en
 [MODELO_NEGOCIO_Y_PLANES.md](MODELO_NEGOCIO_Y_PLANES.md). La integración entre
 ramas y stacks debe seguir [CONTRATO_INFRA_AWS.md](CONTRATO_INFRA_AWS.md).
 
-> Validación de modelo: el identificador y el esfuerzo activos no están
-> expuestos por el runtime de Codex; continuaré con la capacidad disponible
-> para esta fase de diseño técnico.
+El plan mantiene la Región `us-east-2`. El
+[estado de migración](ESTADO_MIGRACION_CLOUD.md#estado-de-la-infraestructura-aws-en-us-east-2)
+registra el código de desarrollo integrado en `main`, el despliegue reportado
+y las comprobaciones pendientes.
 
 ## Decisión inicial
 
@@ -20,7 +21,7 @@ el aislamiento actual sin pagar una instancia RDS completa por negocio.
 Usuarios
    |
    v
-ALB / dominio futuro
+ALB de desarrollo por HTTP / dominio comercial con HTTPS pendiente
    |
    v
 ECS Fargate (Next.js + Node.js)
@@ -32,83 +33,87 @@ RDS PostgreSQL     Secrets Manager
    +--> negocio_cafeteria
    +--> negocio_<tenant>
 
-ECS / tarea de backup ---> S3 versionado
-CloudWatch Logs ----------> observabilidad
+Backups por tenant -------> S3 privado y versionado (pendiente)
+CloudWatch Logs ----------> logs de ECS (definidos en CDK)
 ```
+
+## Entrada web
+
+- **Túnel local histórico retirado.** El conector instalado en la computadora
+  del cliente queda fuera de la operación del producto.
+- **ALB vigente.** `main` define el acceso de desarrollo por HTTP restringido
+  por CIDR. El ALB sigue siendo la ruta vigente mientras la evaluación esté
+  pendiente y durante cualquier prueba. El plan de dominio comercial y HTTPS
+  sigue usando el ALB.
+- **Cloudflare Tunnel en ECS aplazado.** Se evaluaría `cloudflared` como
+  contenedor auxiliar de la tarea Fargate. El CDK actual carece de esa
+  configuración y todavía falta evidencia de la prueba para decidir su
+  adopción.
+
+Antes de reconsiderar la decisión, registrar los resultados de preservación
+del host y resolución del tenant, manejo del token en Secrets Manager,
+reconexión, health checks y rollback al ALB. La comparación debe cuantificar
+el costo real y la memoria consumida, comprobar qué egreso necesita ECS y
+describir el impacto de depender de Cloudflare. Los criterios detallados
+están en el [contrato de infraestructura](CONTRATO_INFRA_AWS.md#evaluación-de-cloudflare-tunnel-en-ecs).
 
 ## Fases
 
 ### Fase 0: controles de costo
 
-- Crear un presupuesto mensual de AWS con alerta por correo.
-- Revisar periódicamente créditos, cargos y recursos activos.
-- No usar recursos de producción mientras el presupuesto no esté revisado.
+- Confirmar si existe un presupuesto mensual de AWS con alerta por correo y
+  configurarlo si falta.
+- Revisar créditos, cargos y recursos activos antes de autorizar un despliegue.
 
 **Terminado cuando:** existe una alerta de presupuesto visible y llega una
 notificación de prueba al correo elegido.
 
 ### Fase 1: infraestructura reproducible
 
-- Crear una aplicación CDK sin desplegarla todavía.
-- Mantener `infra/lib/network-stack.js` y `infra/lib/database-stack.js` como
-  stacks separados.
-- Definir la Región `us-east-2` mediante configuración, no hardcodear otras
-  Regiones.
-- Separar la infraestructura persistente de la aplicación.
-- Preparar VPC, grupos de seguridad y subredes para RDS y ECS.
-- Mantener recursos con datos en un stack propio y con protección contra
-  eliminación accidental.
+`main` ya compone tres stacks de desarrollo en `infra/bin/app.js`: red, RDS
+y ECS. La red define la VPC, las subredes y los grupos de seguridad. RDS queda
+en su propio stack con protección contra eliminación. La aplicación CDK usa
+`us-east-2` por defecto y el stack ECS exige esa Región.
 
 **Terminado cuando:** `cdk synth --strict` genera plantillas sin crear recursos
 en AWS y `cdk diff` muestra solo los recursos esperados.
 
-La primera síntesis se ejecuta con:
-
-```powershell
-npm run cdk:synth
-```
-
-El diff contra el entorno usa el perfil autenticado y la Región seleccionada:
-
-```powershell
-$env:AWS_PROFILE='pos-aws'
-$env:CDK_DEFAULT_ACCOUNT='919800783621'
-$env:CDK_DEFAULT_REGION='us-east-2'
-npm run cdk:diff
-```
-
-Estos comandos no sustituyen la revisión del presupuesto ni autorizan un
-`cdk deploy`.
+Para la validación desde WSL, usar `npm run cdk:synth` y `npm run cdk:diff`
+con los valores de contexto del
+[contrato de ECS](CONTRATO_INFRA_AWS.md#contrato-de-red-para-ecs-y-alb).
+El diff debe apuntar al proyecto autenticado en `us-east-2`.
 
 ### Fase 2: PostgreSQL cloud de desarrollo
 
-- Crear una instancia RDS PostgreSQL de desarrollo, inicialmente Single-AZ.
-- Crear la base `control_plane` y registrar el tenant piloto.
-- Ejecutar las migraciones de control y tenant desde un proceso controlado.
-- Usar SSL con el certificado CA de RDS.
-- Crear backups automáticos de RDS y probar restauración.
+- CDK define la instancia privada Single-AZ, la base inicial `control_plane`,
+  TLS obligatorio y backups automáticos.
+- Confirmar la disponibilidad de RDS, el aprovisionamiento y registro de
+  `cafeteria` y las migraciones de control y tenant.
+- Verificar TLS con la CA de RDS y ejecutar una restauración de prueba.
 
 **Terminado cuando:** `cafeteria` funciona en RDS y una restauración de prueba
 abre una base independiente sin mezclar datos.
 
 ### Fase 3: secretos y backups por tenant
 
-- Crear un secreto para la conexión de cada tenant.
-- Guardar solo la referencia del secreto en `control_tenants`.
-- Conectar `TENANT_SECRETS_PROVIDER=aws` en ECS.
-- Guardar respaldos lógicos por tenant en S3 privado y versionado.
-- Aplicar retención y cifrado sin hacer públicos los objetos.
+- ECS configura `TENANT_SECRETS_PROVIDER=aws`, inyecta campos del secreto
+  externo de aplicación y limita la lectura de secretos de tenant por prefijo.
+- Confirmar el secreto de aplicación, el secreto de cada tenant y su referencia
+  en `control_tenants`. Validar la lectura desde una tarea ECS.
+- Implementar los respaldos lógicos por tenant en S3 privado y versionado,
+  con retención y cifrado.
 
 **Terminado cuando:** la aplicación resuelve una conexión desde Secrets Manager
 y puede restaurar el respaldo de `cafeteria` en una base temporal.
 
 ### Fase 4: ejecutar la aplicación
 
-- Crear repositorio ECR y una imagen Docker reproducible.
-- Ejecutar Next.js en ECS Fargate.
-- Enviar logs a CloudWatch.
-- Usar un ALB como punto de entrada temporal mientras no exista dominio.
-- ECS gestionará el ciclo de vida y el reemplazo de las tareas.
+- `main` contiene el empaquetado Docker y el script de publicación en el
+  repositorio ECR externo `programa-cajas`. Confirmar el repositorio y la
+  imagen versionada que usará la tarea.
+- CDK define el servicio ECS Fargate, el ALB de desarrollo por HTTP
+  restringido por CIDR y el grupo de logs de CloudWatch.
+- Confirmar tareas en ejecución, targets saludables y recepción de logs.
 
 **Terminado cuando:** el ALB responde, el login funciona y las pruebas E2E
 ejercitan el entorno cloud de desarrollo.
@@ -116,7 +121,8 @@ ejercitan el entorno cloud de desarrollo.
 ### Fase 5: dominio y lanzamiento piloto
 
 - Registrar o conectar el dominio real.
-- Configurar Route 53 y certificado ACM.
+- Configurar DNS en Route 53, emitir el certificado en ACM y habilitar el
+  listener HTTPS del ALB.
 - Probar `cafeteria.dominio-real` y la resolución por tenant.
 - Activar backups, alertas, logs y procedimiento de restauración.
 - Migrar datos del piloto solo después de una conciliación final.
@@ -136,6 +142,8 @@ documentado.
 
 ## Regla de despliegue
 
-No ejecutar `cdk deploy` hasta revisar `cdk synth --strict`, `cdk diff`, el
-presupuesto y la Región seleccionada en AWS Settings. Los recursos con datos
-deberán tener protección contra eliminación accidental.
+Todo despliegue requiere ejecutar y revisar `cdk synth --strict` y `cdk diff`,
+revisar el presupuesto, confirmar `us-east-2` en AWS Settings y contar con
+autorización explícita. La regla también aplica a `deploy/aws-dev.sh up`,
+que invoca `cdk deploy`. Los recursos con datos deben conservar la protección
+contra eliminación accidental.

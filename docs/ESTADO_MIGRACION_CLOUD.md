@@ -1,8 +1,12 @@
 # Estado de migración cloud multi-tenant
 
-Última actualización: 2026-11-21
+Última actualización: 2026-11-28
 
 ## Decisión arquitectónica
+
+AWS es el entorno final de producción de Programa Cajas. El instalador local
+está retirado del producto final. El cliente final accede desde un navegador y
+no debe instalar PostgreSQL, Node.js ni `cloudflared`.
 
 La plataforma opera exclusivamente sobre PostgreSQL:
 
@@ -16,6 +20,31 @@ La plataforma opera exclusivamente sobre PostgreSQL:
 
 `cafeteria` es el tenant piloto. La decisión de migrar a PostgreSQL se conserva
 en el [ADR-001](ADR-001-POSTGRES-ONLY.md).
+
+## Estado de la infraestructura AWS en `us-east-2`
+
+`main` contiene los stacks de desarrollo `ProgramaCajasNetworkDev`,
+`ProgramaCajasDatabaseDev` y `ProgramaCajasEcsDev`. El entorno de desarrollo
+se ha reportado con ECS Fargate, RDS PostgreSQL y un ALB por HTTP. Ese reporte
+queda como antecedente de desarrollo. Esta revisión se hizo sobre el repositorio,
+sin consultar el inventario de AWS. Quedan por verificar el estado actual de
+los recursos de desarrollo y cualquier despliegue de producción.
+
+| Componente | Implementación en `main` | Despliegue y validación pendientes de verificar |
+| --- | --- | --- |
+| Red | VPC con subredes públicas y subredes aisladas para RDS, sin NAT. Los grupos de seguridad permiten ALB → ECS en `3000` y ECS → RDS en `5432`. | Confirmar el stack desplegado y las reglas efectivas. |
+| ECS Fargate | Clúster, definición de tarea Linux x86-64 y servicio con una tarea deseada. Las tareas usan subredes públicas e IP pública, con ingreso de aplicación solo desde el ALB. | Desarrollo reportado. Confirmar tareas en ejecución, versión de la imagen, salud y flujos E2E. |
+| ECR | CDK referencia el repositorio externo `programa-cajas`. El script de publicación usa etiquetas versionadas y ECS rechaza `latest`. | Confirmar el repositorio, el tag solicitado y la descarga de la imagen desde ECS. |
+| RDS | PostgreSQL 16.13 Single-AZ, privado, cifrado, con TLS obligatorio y base inicial `control_plane`. El respaldo automático tiene un día de retención por defecto. | Desarrollo reportado. Confirmar el estado de la instancia, el aprovisionamiento y las migraciones de `cafeteria`, TLS con la CA de RDS y restauración por negocio. |
+| ALB | ALB público con listener HTTP en `80` restringido a `allowedCidr`, y chequeo `/api/health` hacia ECS. El puerto `443` está previsto en el grupo de seguridad. | HTTP reportado en desarrollo. Confirmar DNS del ALB, acceso desde el CIDR permitido y targets saludables. El listener HTTPS queda pendiente. |
+| Secrets Manager | RDS define un secreto maestro generado. ECS referencia un secreto de aplicación externo mediante `appSecretArn` y permite leer secretos de tenant bajo `TenantSecretPrefix`. | Confirmar existencia y permisos de los secretos requeridos. Validar su inyección al inicio y la resolución de la conexión de `cafeteria`. |
+| CloudWatch | Grupo de logs `/ecs/programa-cajas-dev` con retención de 14 días y driver `awslogs`. | Confirmar que llegan logs de las tareas. Queda pendiente configurar y validar las alarmas operativas. |
+| Dominio | El flujo de desarrollo usa `cafeteria.pos.test` mediante el archivo `hosts`. Los stacks carecen de DNS comercial, certificado ACM y listener HTTPS. | Configurar el dominio comercial, Route 53 y ACM. Validar DNS, HTTPS y resolución por subdominio del tenant. |
+
+En esta revisión quedaron sin ejecutar `cdk synth --strict`, `cdk diff` y
+las validaciones operativas de la tabla. Para desplegar se requiere revisar la
+síntesis, el diff y el presupuesto, y contar con autorización explícita.
+El procedimiento de desarrollo está en [AWS-DEV.md](AWS-DEV.md).
 
 ## Cambios realizados
 
@@ -77,6 +106,12 @@ no realiza llamadas externas si no se activa explícitamente `aws`.
 - Los instantes se conservan como `TIMESTAMPTZ` y los períodos de reporte usan `America/La_Paz`.
 - `tests/postgres-reportes.test.js` verifica resultados financieros, Kardex y aislamiento en dos bases temporales con IDs de turno coincidentes y ventas distintas.
 
+### Notificaciones por correo SMTP
+
+- SMTP sigue siendo una capacidad válida en AWS. El contenedor envía los reportes de cierre con su Excel adjunto y los códigos de verificación de destinatarios. El usuario opera desde el navegador y el envío es independiente de cualquier instalación en su computadora.
+- Se conserva la configuración dinámica por negocio en PostgreSQL, con la contraseña cifrada y los destinatarios verificados en la base operativa de cada negocio. En AWS, la clave `SMTP_ENCRYPTION_KEY` y, si se usan como respaldo, las credenciales `SMTP_USER` y `SMTP_PASS` deben provenir de Secrets Manager o del mecanismo cloud aprobado. El código de infraestructura de desarrollo ya referencia la clave de cifrado en Secrets Manager. `.env.local` solo se usa en desarrollo y pruebas locales.
+- Amazon SES queda como alternativa futura. La implementación actual usa Nodemailer con el proveedor SMTP configurado.
+
 ### Semilla y respaldos
 
 - `npm run seed` carga los datos de prueba en el tenant PostgreSQL ya aprovisionado.
@@ -88,38 +123,14 @@ no realiza llamadas externas si no se activa explícitamente `aws`.
 - `pg`
 - `qrcode`
 
-## Instalación requerida en la otra computadora
+## Desarrollo local
 
-1. Instalar Node.js compatible con el proyecto.
-2. Clonar o copiar el proyecto.
-3. Ejecutar:
+La instalación local de Node.js y PostgreSQL y el archivo `.env.local` se usan
+exclusivamente para desarrollo y pruebas. El
+[inicio rápido del README](../README.md#inicio-rápido-para-desarrollo-local)
+explica cómo preparar las bases y arrancar el proyecto desde WSL.
 
-```powershell
-npm ci
-```
-
-4. Instalar PostgreSQL 16 o 17 para Windows desde el instalador oficial:
-
-https://www.postgresql.org/download/windows/
-
-Durante la instalación:
-
-- Puerto: `5432`.
-- Usuario administrador: `postgres`.
-- Definir una contraseña y conservarla de forma segura.
-- Instalar también pgAdmin 4.
-- Mantener activo el servicio de PostgreSQL.
-
-5. Verificar:
-
-```powershell
-psql --version
-Get-Service -Name 'postgresql*'
-```
-
-## Configuración local de referencia
-
-Crear `.env.local` para desarrollo, sin subirlo a Git:
+Configuración de referencia para `.env.local`, que debe quedar fuera de Git:
 
 ```env
 NODE_ENV=development
@@ -142,10 +153,12 @@ No guardar contraseñas reales en este documento.
 
 ## Pendiente de realizar
 
-### Migración de datos y operación cloud
+### Preparación de producción y migración de datos
 
+- Completar las validaciones cloud y la configuración de dominio, HTTPS y alarmas de la tabla.
 - Migrar una copia de los datos del piloto, conciliar sus saldos y reportes históricos y definir el corte operativo.
 - Validar respaldo y restauración por negocio en la infraestructura de destino antes del corte.
+- Confirmar en una tarea ECS de prueba la salida al proveedor SMTP y la carga de secretos. Validar la recepción del PIN, el reporte de cierre con Excel y el comportamiento ante credenciales inválidas, timeout y reinicio del contenedor. [Casos de prueba de correo](PRUEBAS.md#10-notificaciones-automáticas-por-correo-electrónico)
 
 ### Dispositivos
 
@@ -153,9 +166,9 @@ No guardar contraseñas reales en este documento.
 - Mover los desafíos de emparejamiento desde memoria a Redis o PostgreSQL para soportar varias instancias AWS y reinicios.
 - Validar claves públicas durante el emparejamiento, no solo durante el login.
 
-## Comandos útiles
+## Comandos de desarrollo y pruebas
 
-```powershell
+```bash
 npm run test:all
 node --env-file=.env.local database/migraciones-control.js
 node --env-file=.env.local database/provisionar-tenant.js cafeteria
@@ -170,5 +183,4 @@ sus bases temporales.
 
 - El runtime y las pruebas del repositorio usan PostgreSQL; no se mantiene una ruta operativa para el motor anterior.
 - El tenant `demo` dispone de un flujo reproducible para demostraciones sin modificar `cafeteria`.
-- El despliegue en AWS, la resolución productiva de secretos y la migración de los datos del piloto siguen pendientes.
 - La validación ejecutable se mantiene en [docs/PRUEBAS.md](PRUEBAS.md); los resultados generados por una ejecución no se versionan como documentación permanente.

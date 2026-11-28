@@ -79,10 +79,15 @@ operación, reportes y aislamiento), `simular` (flujo comercial y auditoría) y
 - [ ] Valida que los gráficos interactivos de Recharts en `/admin` (7 días, flujo por hora, top productos y métodos de pago) reflejen los datos reales de ventas sin incluir anulaciones.
 
 ## 10. Notificaciones Automáticas por Correo Electrónico
-- [ ] En el panel `/admin`, verifica que el indicador de estado del servicio de correo refleje adecuadamente si SMTP está configurado o inactivo.
-- [ ] Con SMTP configurado en `.env.local` / `.env`, haz clic en **"Enviar correo de prueba"**: verifica la llegada del correo de diagnóstico al destinatario configurado.
-- [ ] Cierra un turno como cajero: confirma que la respuesta en pantalla sea inmediata (no se quede congelada esperando al servidor de correo) y que en la casilla del destinatario se reciba el correo con la plantilla ejecutiva y el archivo `Reporte_Turno_XX.xlsx` adjunto.
-- [ ] En `/admin`, selecciona un turno cerrado en el historial y presiona **"Reenviar reporte por correo"**: comprueba que el correo se envíe de nuevo con el archivo Excel correspondiente.
+
+Ejecuta estos casos manuales desde un navegador contra un negocio de prueba en AWS, con un proveedor SMTP y buzones de prueba. Las credenciales de respaldo del contenedor (`SMTP_USER` y `SMTP_PASS`) y la clave de cifrado (`SMTP_ENCRYPTION_KEY`) deben venir de Secrets Manager o del mecanismo cloud aprobado. Usa `.env.local` solo si reproduces los casos en desarrollo local.
+
+- [ ] **Envío de prueba.** Comprueba que el panel indique si hay credenciales y destinatarios verificados. Usa **Enviar Correo de Prueba** y confirma la recepción en el buzón de destino.
+- [ ] **Cierre de caja y adjunto Excel.** Cierra un turno como cajero. Confirma que el arqueo quede guardado y que la pantalla responda sin esperar al envío SMTP. Comprueba que solo los destinatarios activos y verificados del negocio reciban el resumen HTML. Abre el adjunto `Reporte_Turno_<id>_<fecha>.xlsx` y coteja sus movimientos y totales con el turno cerrado.
+- [ ] **Reenvío manual.** Desde el historial de turnos, reenvía el reporte de un turno cerrado y comprueba que el correo incluya el Excel de ese turno.
+- [ ] **Credenciales inválidas.** Usa una contraseña de prueba rechazada por el proveedor. Comprueba que el envío de prueba muestre el fallo de autenticación y que un cierre se guarde aunque falle el envío. Revisa que el error y los registros no expongan la contraseña. Restaura las credenciales válidas y confirma la recepción al reenviar el reporte.
+- [ ] **Tiempo de espera agotado (timeout).** Usa un servidor SMTP de prueba que acepte la conexión y retrase el saludo. Comprueba que el envío de prueba falle al agotarse el tiempo de espera y que el cierre se guarde sin esperar al correo. Revisa el error SMTP en los registros del contenedor. Restaura el servidor SMTP y verifica el reenvío del reporte.
+- [ ] **Reinicio del contenedor.** Con una contraseña cifrada y destinatarios verificados guardados para el negocio, reemplaza la tarea ECS de prueba. Comprueba que la nueva tarea recibe la clave de cifrado desde el mecanismo cloud aprobado y que los destinatarios siguen verificados. Cierra otro turno y confirma que se recibe el Excel sin volver a cargar la configuración. Para un envío interrumpido durante el reemplazo, verifica que el turno siga cerrado y que el reporte pueda reenviarse desde el historial.
 
 ## 11. Blindaje Multi-Dispositivo y Operación en la Nube (AWS)
 - [ ] **Cookies Adaptativas y Sincronización sin Caché:**
@@ -150,8 +155,8 @@ operación, reportes y aislamiento), `simular` (flujo comercial y auditoría) y
 - [ ] **Auditoría de Canales:** Revisa el historial de turnos y comprueba que las ventas por delivery reflejen claramente su canal, datos del cliente y referencia externa.
 
 ## 20. Configuración SMTP Dinámica y Verificación de Destinatarios (v15)
-- [ ] **Configuración de Servidor de Correo en Pantalla:** En `/admin/configuracion`, abre la pestaña de correos y completa los datos del servidor SMTP (Host, Puerto, Usuario, Contraseña, Seguridad SSL/TLS). Guarda los cambios sin reiniciar el servidor.
-- [ ] **Alta de Destinatario y Envío de Código de Seguridad:** Agrega una nueva dirección de correo electrónico a la lista de destinatarios. El sistema debe enviar inmediatamente un código numérico temporal de verificación de 6 dígitos.
+- [ ] **Configuración dinámica por negocio.** En `/admin/configuracion`, guarda los parámetros SMTP con una cuenta de prueba y comprueba que se apliquen al siguiente envío sin reiniciar el servidor ni afectar a otro negocio. Comprueba que el panel enmascare la contraseña y que se almacene cifrada.
+- [ ] **Alta de destinatario.** Agrega una dirección y confirma que llega un código de cuatro cifras con una vigencia de 15 minutos.
 - [ ] **Validación del Código Temporal:** En el modal de verificación, ingresa el código recibido. Verifica que el estado del destinatario cambie a "Verificado" y quede habilitado para recibir los reportes de turno.
 - [ ] **Protección contra Intentos Inválidos:** Ingresa un código erróneo: comprueba que el sistema incremente el contador de intentos fallidos y rechace la activación.
 

@@ -207,10 +207,17 @@ El sistema implementa una arquitectura en capas limpias que separa la interfaz v
 
 ## 6. Servicio SMTP Dinámico y Notificaciones por Correo (`server/lib/mailer.js`)
 
-- **Configuración Dinámica en Base de Datos (v15):** La tabla `configuracion_smtp` permite editar servidor, puerto, credenciales y seguridad SSL/TLS directamente desde el panel de administración (`/admin/configuracion`) sin necesidad de reiniciar el servidor ni editar archivos `.env`.
-- **Verificación de Destinatarios por Código Numérico:** La tabla `notificacion_destinatarios` administra las casillas receptoras. Al registrar un correo, el sistema envía un código temporal de 6 dígitos que debe ser verificado en la interfaz para autorizar la recepción de reportes de cierre de caja.
-- **Despacho Asíncrono en Segundo Plano:** Al cerrarse un turno mediante `cerrarTurnoAction`, se despacha la notificación SMTP sin bloquear la respuesta de la Server Action al cajero.
-- **Adjunto Oficial Excel:** Genera en caliente con `exceljs` el libro oficial (`Reporte_Turno_XX.xlsx`) y lo anexa al correo electrónico.
+SMTP sigue siendo una capacidad de la versión cloud. El servidor Next.js en ECS Fargate usa Nodemailer para conectarse al proveedor SMTP y enviar los mensajes. El usuario opera desde el navegador, sin instalar ni ejecutar el sistema en la computadora del cliente. El contenedor requiere conectividad de salida al host y puerto del proveedor y la configuración TLS correspondiente.
+
+- **Configuración por negocio.** En `/admin/configuracion` se pueden actualizar el servidor, el puerto, el remitente y los parámetros de autenticación y TLS sin reiniciar el contenedor. El envío consulta `configuracion_smtp` en la base operativa del negocio y usa las variables de entorno SMTP como respaldo para los parámetros correspondientes cuando faltan en la configuración dinámica.
+- **Verificación de destinatarios.** El servidor envía un código de cuatro cifras válido durante 15 minutos. Tras validarlo en la interfaz, el destinatario queda verificado en `notificacion_destinatarios`. Los reportes de cierre se envían solo a destinatarios activos y verificados del mismo negocio.
+- **Reportes de cierre.** Después de guardar el arqueo, `cerrarTurnoAction` inicia el envío del resumen HTML sin esperar al servidor SMTP. `exceljs` genera en memoria el adjunto `Reporte_Turno_<id>_<fecha>.xlsx` con el detalle del turno. El envío en curso puede interrumpirse si el contenedor se detiene. Desde el historial se puede reenviar el reporte de un turno cerrado.
+
+### Credenciales SMTP en AWS
+
+Las credenciales SMTP deben protegerse como secretos. Las contraseñas y claves de cifrado no deben quedar en texto claro en el código, el repositorio, la imagen, la definición de tarea, la base de datos ni los registros. En AWS, `SMTP_USER` y `SMTP_PASS`, cuando se usan como respaldo, deben provenir de AWS Secrets Manager o del mecanismo cloud aprobado e inyectarse al iniciar el contenedor. `.env.local` se reserva para el desarrollo y las pruebas locales. Si un aviso de credenciales menciona `.env.local`, en AWS se revisan la configuración del negocio y los secretos del contenedor. [Inyección de secretos en Amazon ECS](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/secrets-envvar-secrets-manager.html)
+
+La configuración dinámica se mantiene por negocio. La contraseña guardada desde el panel se cifra con `SMTP_ENCRYPTION_KEY` y se muestra enmascarada. La definición de tarea de desarrollo referencia esta clave en Secrets Manager. Las tareas de reemplazo deben recibir la clave que corresponde a las contraseñas ya cifradas. El nombre de usuario SMTP del negocio se conserva como identificador en la configuración. Al migrar datos existentes, se debe verificar que las contraseñas SMTP estén cifradas antes de usar el negocio en AWS.
 
 ---
 

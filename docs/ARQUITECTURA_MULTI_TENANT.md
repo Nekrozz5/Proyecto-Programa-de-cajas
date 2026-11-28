@@ -2,25 +2,41 @@
 
 ## Decisión
 
-La aplicación usa PostgreSQL como único motor de persistencia. Cada negocio
-tiene una base operativa independiente y el registro central tiene su propia
-base. El servidor resuelve el negocio por el subdominio, consulta el registro y
+La aplicación usa PostgreSQL como único motor de persistencia. Es una decisión
+definitiva que cada negocio tenga una base operativa PostgreSQL independiente en
+todos los planes, incluido Básico. El registro central tiene su propia base.
+El servidor resuelve el negocio por el subdominio, consulta el registro y
 verifica la coincidencia del `tenant_id` de la sesión cuando corresponde.
 
-`cafeteria` es el tenant piloto. La plataforma comparte el código y el esquema
-operativo entre negocios y mantiene la configuración de cada negocio en su base.
+`cafeteria` es el tenant piloto. Todos los planes usan la misma aplicación y el
+mismo esquema operativo. Cada negocio guarda su configuración en su propia base.
 
 ```text
-Cliente -> Next.js compartido -> Registro de tenants -> PostgreSQL del negocio
+Cliente -> Aplicación Next.js -> Registro de tenants -> Base operativa del negocio
                                                      -> Backups por negocio en S3
 ```
 
 ## Niveles de aislamiento
 
-- **Estándar:** aplicación compartida y bases de datos independientes dentro de un
-  RDS compartido.
-- **Premium:** aplicación compartida o dedicada y RDS dedicado.
-- **Crítico:** entorno de aplicación, RDS y secretos dedicados.
+- **Base lógica del tenant.** Es la base de datos PostgreSQL que contiene el
+  esquema y los datos operativos de un solo negocio.
+- **Instancia RDS compartida.** Aloja las bases lógicas independientes de varios
+  negocios en la misma instancia de PostgreSQL.
+- **Instancia RDS dedicada.** Aloja la base operativa de un solo negocio en una
+  instancia reservada para ese negocio.
+- **Servicio ECS compartido o dedicado.** Un servicio compartido atiende a
+  varios negocios. Un servicio dedicado ejecuta la misma aplicación para un
+  solo negocio.
+
+| Plan | Base operativa | Instancia RDS | Servicio ECS |
+| --- | --- | --- | --- |
+| Básico y Estándar | Una por negocio | Compartida | Compartido |
+| Premium | Una por negocio | Compartida o dedicada | Compartido o dedicado |
+| Empresarial | Una por negocio | Compartida o dedicada | Compartido o dedicado |
+
+Premium y Empresarial pueden dedicar RDS, ECS o ambos según las necesidades de
+aislamiento. En Empresarial, el entorno dedicado también puede incluir secretos
+propios. La base operativa por negocio se mantiene en todas estas modalidades.
 
 La instancia RDS compartida sigue siendo un dominio común de disponibilidad. Para
 reducir el radio de impacto al crecer, los tenants se distribuirán entre varios
@@ -78,7 +94,10 @@ Un snapshot completo de RDS no sustituye al backup individual por tenant.
 ## Aprovisionamiento y corte operativo
 
 1. Aplicar las migraciones de control y registrar el negocio.
-2. Crear la base operativa y ejecutar `npm run provision:tenant -- <slug>`.
+2. Crear la base operativa en la instancia asignada y ejecutar
+   `npm run provision:tenant -- <slug>`. Antes de aplicar las migraciones, el
+   script exige un pool de conexiones distinto del de control y verifica que el
+   nombre de la base conectada coincida con el registrado para el tenant.
 3. Conciliar los datos del primer negocio antes del corte operativo.
 4. Verificar un respaldo PostgreSQL y su restauración en una base temporal.
 
