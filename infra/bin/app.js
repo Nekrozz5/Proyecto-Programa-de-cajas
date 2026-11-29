@@ -13,16 +13,17 @@ const network = new NetworkStack(app, 'ProgramaCajasNetworkDev', {
     env,
     allowedCidr: app.node.tryGetContext('allowedCidr')
 });
-new DatabaseStack(app, 'ProgramaCajasDatabaseDev', {
+const database = new DatabaseStack(app, 'ProgramaCajasDatabaseDev', {
     env,
     vpc: network.vpc,
     databaseSecurityGroup: network.databaseSecurityGroup
 });
-new EcsStack(app, 'ProgramaCajasEcsDev', {
+const ecs = new EcsStack(app, 'ProgramaCajasEcsDev', {
     env,
     vpc: network.vpc,
     applicationSecurityGroup: network.applicationSecurityGroup,
     loadBalancerSecurityGroup: network.loadBalancerSecurityGroup
 });
+ecs.addStackDependency(database, 'La aplicación usa la base de control configurada en su secreto.');
 
 app.synth();

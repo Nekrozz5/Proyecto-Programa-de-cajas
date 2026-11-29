@@ -35,7 +35,7 @@ el mismo endpoint y el puerto `3000`.
 
 El entorno de desarrollo se despliega con `deploy/aws-dev.sh up`. La tarea
 Fargate usa 512 unidades de CPU (0,5 vCPU) y 1024 MiB de memoria. Consulta
-el [contrato de infraestructura AWS](CONTRATO_INFRA_AWS.md#contrato-de-ecs-fargate-y-alb)
+el [contrato de infraestructura AWS](CONTRATO_INFRA_AWS.md#contrato-de-ecs-fargate)
 para conocer la política de imágenes ECR y la retención de logs.
 
 La definición de tarea debe usar `awsvpc`, exponer el puerto `3000` y asignar un
@@ -58,6 +58,19 @@ Ejemplo de health check de contenedor:
   "startPeriod": 30
 }
 ```
+
+## Entrada pública
+
+La ruta aprobada es Cloudflare DNS → Cloudflare Tunnel → `cloudflared` en ECS →
+Next.js. El corte de dominio incorpora el conector como contenedor auxiliar
+de la tarea, con origen `http://127.0.0.1:3000` y el token de Secrets Manager
+inyectado solo en `cloudflared`. La imagen de Next.js conserva su health check.
+La validación del túnel cubre la salud del conector, la respuesta de
+`/api/health` desde Cloudflare y la preservación de `Host`.
+
+El CDK de esta fase incluye el ALB de desarrollo. El vínculo con el servicio
+ECS, el grupo de destinos y los consumidores de `AlbDnsName` están registrados
+en el [contrato del ALB](CONTRATO_INFRA_AWS.md#dependencias-del-alb-de-desarrollo).
 
 ## EPERM de `.next` en OneDrive
 

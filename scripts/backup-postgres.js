@@ -5,6 +5,7 @@ const { resolve, join } = require('node:path');
 const { Client } = require('pg');
 const { obtenerPool, cerrarPoolsPostgres } = require('../database/postgres');
 const { obtenerPoolTenant, obtenerTenantPorSlug, validarSlug } = require('../server/tenancy/tenant-registry');
+const { configurarResolverSecretsManagerDesdeEntorno } = require('../server/tenancy/aws-secrets-manager');
 
 class ErrorBackup extends Error {}
 
@@ -113,7 +114,10 @@ if (require.main === module) {
         console.error('Uso: npm run backup -- <slug>');
         process.exitCode = 1;
     } else {
-        respaldarTenant(process.argv[2])
+        Promise.resolve().then(() => {
+            configurarResolverSecretsManagerDesdeEntorno();
+            return respaldarTenant(process.argv[2]);
+        })
             .finally(cerrarPoolsPostgres)
             .then((archivo) => console.log(`Respaldo lógico PostgreSQL generado en ${archivo}`))
             .catch((error) => {

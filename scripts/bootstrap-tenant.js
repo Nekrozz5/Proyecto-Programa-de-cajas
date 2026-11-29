@@ -51,8 +51,7 @@ async function bootstrapTenant(slugEntrada, nombreEntrada) {
         }
 
         etapa = 'aprovisionar el tenant.';
-        const { version } = await provisionarTenant(slug, { returnCredentials: true });
-        return version;
+        return await provisionarTenant(slug, { databaseUrlMigracion: process.env.TENANT_MIGRATION_DATABASE_URL });
     } catch (error) {
         // Los errores de PostgreSQL y del proveedor pueden incluir datos de conexión.
         if (error instanceof ErrorBootstrap) throw error;

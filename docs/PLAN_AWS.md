@@ -13,18 +13,17 @@ y las comprobaciones pendientes.
 ## Decisión inicial
 
 La primera edición será cloud y compartirá una aplicación Next.js entre varios
-negocios. El entorno inicial usará un RDS PostgreSQL compartido, con una base
-operativa independiente por tenant y una base de control separada. Esto mantiene
-el aislamiento actual sin pagar una instancia RDS completa por negocio.
+negocios. El entorno inicial usará una instancia RDS PostgreSQL privada compartida por
+`control_plane` y las bases operativas independientes de cada tenant.
 
 ```text
 Usuarios
    |
    v
-ALB de desarrollo por HTTP / dominio comercial con HTTPS pendiente
+Cloudflare DNS → Cloudflare Tunnel
    |
    v
-ECS Fargate (Next.js + Node.js)
+ECS Fargate (cloudflared → Next.js)
    |                  |
    v                  v
 RDS PostgreSQL     Secrets Manager
@@ -39,23 +38,12 @@ CloudWatch Logs ----------> logs de ECS (definidos en CDK)
 
 ## Entrada web
 
-- **Túnel local histórico retirado.** El conector instalado en la computadora
-  del cliente queda fuera de la operación del producto.
-- **ALB vigente.** `main` define el acceso de desarrollo por HTTP restringido
-  por CIDR. El ALB sigue siendo la ruta vigente mientras la evaluación esté
-  pendiente y durante cualquier prueba. El plan de dominio comercial y HTTPS
-  sigue usando el ALB.
-- **Cloudflare Tunnel en ECS aplazado.** Se evaluaría `cloudflared` como
-  contenedor auxiliar de la tarea Fargate. El CDK actual carece de esa
-  configuración y todavía falta evidencia de la prueba para decidir su
-  adopción.
-
-Antes de reconsiderar la decisión, registrar los resultados de preservación
-del host y resolución del tenant, manejo del token en Secrets Manager,
-reconexión, health checks y rollback al ALB. La comparación debe cuantificar
-el costo real y la memoria consumida, comprobar qué egreso necesita ECS y
-describir el impacto de depender de Cloudflare. Los criterios detallados
-están en el [contrato de infraestructura](CONTRATO_INFRA_AWS.md#evaluación-de-cloudflare-tunnel-en-ecs).
+La entrada pública aprobada es Cloudflare DNS → Cloudflare Tunnel →
+`cloudflared` en ECS → Next.js. El conector se ejecutará en la tarea Fargate,
+bajo operación del equipo. El CDK de esta fase conserva la ruta de desarrollo
+por ALB y deja la configuración pública para la fase de dominio. El
+[contrato de infraestructura](CONTRATO_INFRA_AWS.md#dependencias-del-alb-de-desarrollo)
+registra las dependencias del ALB que deben revisarse para el corte.
 
 ## Fases
 
@@ -70,18 +58,24 @@ notificación de prueba al correo elegido.
 
 ### Fase 1: infraestructura reproducible
 
-`main` ya compone tres stacks de desarrollo en `infra/bin/app.js`: red, RDS
+La aplicación CDK compone tres stacks de desarrollo en `infra/bin/app.js`: red, RDS
 y ECS. La red define la VPC, las subredes y los grupos de seguridad. RDS queda
 en su propio stack con protección contra eliminación. La aplicación CDK usa
 `us-east-2` por defecto y el stack ECS exige esa Región.
 
-**Terminado cuando:** `cdk synth --strict` genera plantillas sin crear recursos
-en AWS y `cdk diff` muestra solo los recursos esperados.
+**Terminado cuando:** ECS queda versionado e instanciado con dependencias de
+red y RDS, `npm run cdk:synth` genera las plantillas y el diff contra
+CloudFormation en `us-east-2` carece de reemplazos inesperados. Esta fase
+termina antes del despliegue y del corte de dominio.
 
 Para la validación desde WSL, usar `npm run cdk:synth` y `npm run cdk:diff`
 con los valores de contexto del
-[contrato de ECS](CONTRATO_INFRA_AWS.md#contrato-de-red-para-ecs-y-alb).
-El diff debe apuntar al proyecto autenticado en `us-east-2`.
+[contrato de ECS](CONTRATO_INFRA_AWS.md#contrato-de-ecs-fargate).
+El diff del 28 de noviembre de 2026, en el proyecto de `us-east-2`, mostró
+altas para ECS porque el stack anterior estaba en `DELETE_COMPLETE`. El
+diff contra la última plantilla de ese stack devolvió cero diferencias.
+La red activa coincide con su plantilla. En RDS, el diff estricto solo
+mostró cambios en los metadatos CDK y en los acentos del output `SslMode`.
 
 ### Fase 2: PostgreSQL cloud de desarrollo
 
@@ -121,8 +115,10 @@ ejercitan el entorno cloud de desarrollo.
 ### Fase 5: dominio y lanzamiento piloto
 
 - Registrar o conectar el dominio real.
-- Configurar DNS en Route 53, emitir el certificado en ACM y habilitar el
-  listener HTTPS del ALB.
+- Configurar Cloudflare DNS y el túnel, e integrar `cloudflared` en ECS con
+  su token en Secrets Manager y origen local en el puerto `3000`.
+- Validar la preservación de `Host`, la reconexión del conector y la salud de
+  Next.js a través del túnel. Coordinar el retiro de las dependencias del ALB.
 - Probar `cafeteria.dominio-real` y la resolución por tenant.
 - Activar backups, alertas, logs y procedimiento de restauración.
 - Migrar datos del piloto solo después de una conciliación final.

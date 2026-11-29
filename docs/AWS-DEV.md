@@ -6,7 +6,7 @@ Ejecuta los comandos desde la raíz del repositorio en WSL.
 | --- | --- |
 | Encender | `bash deploy/aws-dev.sh up` |
 | Apagar | `bash deploy/aws-dev.sh down` |
-| Ver estado | `bash deploy/aws-dev.sh status` |
+| Ver estado, imagen y `PG_POOL_MAX` de ECS | `bash deploy/aws-dev.sh status` |
 | Ver logs de los últimos 15 minutos | `bash deploy/aws-dev.sh logs` |
 | Crear un tenant nuevo | `bash deploy/aws-dev.sh bootstrap panaderia "Panadería Central"` |
 
@@ -20,6 +20,23 @@ Ejecuta los comandos desde la raíz del repositorio en WSL.
 4. Al terminar, ejecuta `bash deploy/aws-dev.sh down`.
 
 Los tags de ECR son inmutables. Si hay código nuevo para desplegar, sube la versión en `package.json` antes de ejecutar `up`.
+
+El servicio de desarrollo configura `PG_POOL_MAX=3` por base operativa. El
+pool de `control_plane` admite hasta cinco conexiones por proceso. El comando
+`up` despliega el stack ECS y su tarea puede leer secretos bajo
+`programa-cajas/dev/tenants/`.
+
+Si ECS está pausado con cero tareas, `up` arranca RDS y reanuda el servicio.
+El ALB conserva su costo mientras siga provisionado.
+
+Si el rol del secreto del tenant tiene permisos de datos, ejecuta el
+bootstrap en un ejecutor con `TENANT_MIGRATION_DATABASE_URL` inyectada desde
+Secrets Manager. La URL debe apuntar a la misma base que el secreto del tenant
+y usar el rol que posee los objetos. El comando `npm run bootstrap:tenant -- <slug>`
+aplica las migraciones con ese rol y valida también la conexión de aplicación.
+
+Consulta el [registro de verificación de RDS y ECS](EVIDENCIA_RDS_ECS_DEV.md)
+para ver las pruebas por tenant y los datos de reversión.
 
 ## Costos aproximados
 

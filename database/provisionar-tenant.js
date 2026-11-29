@@ -84,16 +84,21 @@ async function provisionarTenant(slug, opciones = {}) {
         }
 
         const poolTenant = await obtenerPoolTenant(tenant);
-        if (poolTenant === control) {
+        const poolMigracion = opciones.databaseUrlMigracion
+            ? obtenerPool(opciones.databaseUrlMigracion, { max: 2 })
+            : poolTenant;
+        if (poolTenant === control || poolMigracion === control) {
             throw new ErrorAprovisionamiento('El tenant requiere una base operativa separada del control plane.');
         }
-        const { rows: [{ coincide }] } = await poolTenant.query(
-            'SELECT current_database() = $1 AS coincide', [tenant.database_name]
-        );
-        if (!coincide) throw new ErrorAprovisionamiento('La base operativa no coincide con el registro del tenant.');
+        for (const pool of new Set([poolTenant, poolMigracion])) {
+            const { rows: [{ coincide }] } = await pool.query(
+                'SELECT current_database() = $1 AS coincide', [tenant.database_name]
+            );
+            if (!coincide) throw new ErrorAprovisionamiento('La base operativa no coincide con el registro del tenant.');
+        }
 
         let credenciales;
-        const version = await ejecutarMigracionesEnPool(poolTenant, async (clientTenant) => {
+        const version = await ejecutarMigracionesEnPool(poolMigracion, async (clientTenant) => {
             await clientTenant.query(`
                 INSERT INTO configuracion_negocio (id, modalidad_nombre, configurado)
                 VALUES (1, 'Venta Directa No Perecedera', 0)

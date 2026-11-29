@@ -68,8 +68,16 @@ class EcsStack extends cdk.Stack {
             description: 'Prefijo confirmado de los secretos de tenant, sin la barra final.',
             allowedPattern: '[A-Za-z0-9_+=.@-]+(/[A-Za-z0-9_+=.@-]+)*'
         });
+        cdk.Validations.of(this).acknowledge({
+            id: 'CloudFormation-Validate::W2509',
+            reason: 'TenantSecretPrefix contiene un prefijo de nombres de Secrets Manager para IAM.'
+        });
         taskDefinition.addToTaskRolePolicy(new iam.PolicyStatement({
             actions: ['secretsmanager:GetSecretValue'],
+            conditions: {
+                StringEqualsIfExists: { 'secretsmanager:VersionStage': 'AWSCURRENT' },
+                Null: { 'secretsmanager:VersionId': 'true' }
+            },
             resources: [this.formatArn({
                 service: 'secretsmanager',
                 resource: 'secret',
@@ -94,7 +102,7 @@ class EcsStack extends cdk.Stack {
                 TENANT_SECRETS_PROVIDER: 'aws',
                 AWS_REGION: REGION,
                 PG_SSL: 'true',
-                PG_POOL_MAX: '10',
+                PG_POOL_MAX: '3',
                 TRUST_PROXY: 'true',
                 TENANT_HOST_SUFFIX: tenantHostSuffix,
                 ALLOWED_ORIGINS: allowedOrigins
@@ -139,7 +147,7 @@ class EcsStack extends cdk.Stack {
             internetFacing: true,
             securityGroup: loadBalancerSecurityGroup
         });
-        // TODO: migrar a HTTPS al tener dominio
+        // Ruta de desarrollo hasta el corte público a Cloudflare Tunnel.
         const listener = alb.addListener('Http', {
             port: 80,
             protocol: elbv2.ApplicationProtocol.HTTP,

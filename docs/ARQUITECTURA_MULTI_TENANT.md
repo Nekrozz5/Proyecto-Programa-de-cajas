@@ -4,7 +4,9 @@
 
 La aplicación usa PostgreSQL como único motor de persistencia. Es una decisión
 definitiva que cada negocio tenga una base operativa PostgreSQL independiente en
-todos los planes, incluido Básico. El registro central tiene su propia base.
+todos los planes, incluido Básico. El registro central tiene su propia base,
+`control_plane`. La arquitectura inicial aloja todas estas bases en una sola
+instancia privada de RDS PostgreSQL.
 El servidor resuelve el negocio por el subdominio, consulta el registro y
 verifica la coincidencia del `tenant_id` de la sesión cuando corresponde.
 
@@ -12,9 +14,16 @@ verifica la coincidencia del `tenant_id` de la sesión cuando corresponde.
 mismo esquema operativo. Cada negocio guarda su configuración en su propia base.
 
 ```text
-Cliente -> Aplicación Next.js -> Registro de tenants -> Base operativa del negocio
-                                                     -> Backups por negocio en S3
+Cliente → Cloudflare DNS → Cloudflare Tunnel → cloudflared en ECS → Next.js
+                                                                     │
+                                                                     ▼
+                                                           RDS PostgreSQL privado
+                                                           ├─ control_plane
+                                                           └─ base operativa del tenant
 ```
+
+En el corte público, `cloudflared` reenviará a Next.js en la misma tarea y
+preservará el encabezado `Host` para resolver el tenant por subdominio.
 
 ## Niveles de aislamiento
 
@@ -27,6 +36,9 @@ Cliente -> Aplicación Next.js -> Registro de tenants -> Base operativa del nego
 - **Servicio ECS compartido o dedicado.** Un servicio compartido atiende a
   varios negocios. Un servicio dedicado ejecuta la misma aplicación para un
   solo negocio.
+
+La tabla describe las modalidades previstas por plan. La fase inicial usa la
+instancia RDS y el servicio ECS compartidos.
 
 | Plan | Base operativa | Instancia RDS | Servicio ECS |
 | --- | --- | --- | --- |
@@ -79,7 +91,8 @@ temporales que tienen IDs de turno coincidentes y totales distintos.
 
 ## Backups y restauración
 
-- RDS Multi-AZ y backups automáticos para continuidad de la instancia.
+- La instancia inicial es Single-AZ con backups automáticos. Multi-AZ queda
+  para una fase posterior.
 - Las conexiones cloud usan `PG_SSL=true`; cuando `PG_SSL_CA` está definida,
   Node.js y `pg_dump` validan la cadena de confianza y el hostname del servidor.
 - `npm run backup -- <slug>` genera un archivo de formato personalizado con

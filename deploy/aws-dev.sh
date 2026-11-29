@@ -5,7 +5,7 @@ export AWS_PAGER=""
 REGION=us-east-2
 DB_ID=programa-cajas-dev-db
 APP_SECRET_NAME=programa-cajas/dev/app
-TENANT_SECRET_PREFIX=programa-cajas/dev
+TENANT_SECRET_PREFIX=programa-cajas/dev/tenants
 # cambiar al tener dominio
 TENANT_HOST_SUFFIX=pos.test
 ALLOWED_ORIGINS="pos.test,*.pos.test"
@@ -140,7 +140,7 @@ ensure_image() {
 }
 
 up() {
-  local version tag alb_ip host cluster service alb_dns
+  local version tag alb_ip host cluster service alb_dns task_definition desired running
   local -a cdk_args
   [[ $# == 0 || ( $# == 2 && $1 == --version ) ]] || die "Uso: up [--version X.Y.Z]"
   require_commands aws node npx docker curl getent awk sort
@@ -159,6 +159,13 @@ up() {
     || die "Falló el despliegue de $ECS_STACK."
 
   ecs_outputs || die "No se encontraron los outputs de $ECS_STACK tras el despliegue."
+  service_details
+  if [[ $desired == 0 ]]; then
+    aws ecs update-service --cluster "$cluster" --service "$service" --desired-count 1 >/dev/null \
+      || die "No se pudo reanudar el servicio ECS."
+    aws ecs wait services-stable --cluster "$cluster" --services "$service" \
+      || die "El servicio ECS no se estabilizó tras reanudarse."
+  fi
   host="$DEFAULT_TENANT.$TENANT_HOST_SUFFIX"
   printf 'URL de prueba: http://%s\n' "$host"
   alb_ip=$(getent ahostsv4 "$alb_dns" | awk '{print $1}' | sort -u | awk 'NR == 1 {print}') \
@@ -198,7 +205,7 @@ down() {
 }
 
 status() {
-  local version state cluster service alb_dns task_definition desired running image tag group cidr rules
+  local version state cluster service alb_dns task_definition desired running task_settings image pool_max tag group cidr rules
   [[ $# == 0 ]] || die "Uso: status"
   require_commands aws node curl
   version=$(package_version) || exit 1
@@ -209,12 +216,15 @@ status() {
     return
   fi
   service_details
-  image=$(aws ecs describe-task-definition --task-definition "$task_definition" \
-    --query "taskDefinition.containerDefinitions[?name=='App'].image | [0]" --output text) \
+  task_settings=$(aws ecs describe-task-definition --task-definition "$task_definition" \
+    --query "taskDefinition.containerDefinitions[?name=='App'] | [0].[image, (environment[?name=='PG_POOL_MAX'].value | [0])]" --output text) \
     || die "No se pudo consultar la imagen de la definición de tarea."
+  read -r image pool_max <<< "$task_settings"
   [[ -n $image && $image != None ]] || die "La definición de tarea no tiene imagen para el contenedor App."
+  if [[ $pool_max == None ]]; then pool_max=; fi
   tag=${image##*:}
   printf 'Imagen: %s\nTareas deseadas/en ejecución: %s/%s\nDNS del ALB: %s\n' "$tag" "$desired" "$running" "$alb_dns"
+  printf 'PG_POOL_MAX en la definición de tarea: %s\n' "${pool_max:-no configurado}"
   if [[ $tag != "v$version" ]]; then
     printf 'Aviso: la versión local difiere de la imagen desplegada.\n'
   fi

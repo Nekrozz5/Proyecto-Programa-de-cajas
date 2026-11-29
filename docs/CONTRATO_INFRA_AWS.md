@@ -5,7 +5,7 @@ la red AWS, PostgreSQL y la aplicación.
 
 La topología objetivo se describe en
 [RED_AWS_VPC_SUBREDES_SG.md](RED_AWS_VPC_SUBREDES_SG.md). Este contrato detalla
-las interfaces que ya están en `main` para desarrollo en `us-east-2`.
+las interfaces CDK de desarrollo en `us-east-2` y la entrada pública aprobada.
 El [estado de migración](ESTADO_MIGRACION_CLOUD.md) registra el despliegue
 reportado y las verificaciones pendientes.
 
@@ -28,13 +28,18 @@ reportado y las verificaciones pendientes.
 1. `ProgramaCajasNetworkDev` expone la VPC y los grupos de seguridad que
    consumen los stacks de RDS y ECS.
 2. `ProgramaCajasDatabaseDev` define RDS y su secreto maestro.
-3. `ProgramaCajasEcsDev` define ECS Fargate, el ALB por HTTP, el grupo de
-   logs y los permisos de lectura para secretos de tenant. Consume un repositorio
-   ECR y un secreto de aplicación aprovisionados fuera de estos stacks.
+3. `ProgramaCajasEcsDev` consume la red y declara una dependencia de orden
+   sobre `ProgramaCajasDatabaseDev`. La aplicación obtiene `CONTROL_DATABASE_URL`
+   de su secreto externo y resuelve cada base operativa con el secreto del
+   tenant. La dependencia CDK ordena los stacks. El aprovisionamiento y las
+   migraciones de las bases se ejecutan por separado.
+4. La entrada pública aprobada es Cloudflare DNS → Cloudflare Tunnel →
+   `cloudflared` en la tarea ECS → Next.js. La configuración del conector,
+   el túnel y el dominio corresponde al corte público.
 
-Quedan por integrar respaldos lógicos por tenant en S3, alarmas operativas,
-dominio comercial, certificado ACM y listener HTTPS. Los cambios en interfaces
-compartidas se coordinan antes de modificar los stacks que las consumen.
+Quedan por integrar respaldos lógicos por tenant en S3 y alarmas operativas.
+Los cambios en interfaces compartidas se coordinan antes de modificar los
+stacks que las consumen.
 
 ## Contrato Red AWS -> RDS
 
@@ -82,17 +87,10 @@ El stack de RDS mantiene el contrato de red y define:
 - Secreto maestro generado `programa-cajas/dev/rds-master` y outputs
   `DatabaseEndpoint`, `DatabasePort` y `MasterSecretArn`.
 
-## Contrato de ECS Fargate y ALB
+## Contrato de ECS Fargate
 
-- `ProgramaCajasEcsDev` se despliega con `deploy/aws-dev.sh up`. La tarea
+- `ProgramaCajasEcsDev` está instanciado en `infra/bin/app.js`. La tarea
   Fargate usa 512 unidades de CPU (0,5 vCPU) y 1024 MiB de memoria.
-- ECS y ALB consumen la VPC y sus grupos de seguridad del stack de red.
-  El ALB y las tareas Fargate usan subredes públicas. Las tareas tienen IP
-  pública y solo reciben tráfico en `3000` desde el grupo del ALB.
-- El listener de desarrollo usa HTTP `80` desde `allowedCidr` y reenvía
-  a ECS en `3000`. El contenedor y el grupo de destinos verifican
-  `/api/health`. La regla de entrada para `443` prepara el grupo de
-  seguridad para un futuro listener HTTPS.
 - Para sintetizar la aplicación CDK, proporcionar `allowedCidr` en formato
   CIDR IPv4 y los valores de contexto `imageTag`, `appSecretArn`,
   `tenantHostSuffix` y `allowedOrigins`. `imageTag` debe identificar una
@@ -112,34 +110,46 @@ El stack de RDS mantiene el contrato de red y define:
   a `/ecs/programa-cajas-dev`, con retención de dos semanas (14 días) y
   `removalPolicy: DESTROY`. Al destruir el stack, se elimina el grupo y
   se pierden sus logs.
-- El flujo de desarrollo usa `cafeteria.pos.test` mediante el archivo
-  `hosts`. La integración comercial debe configurar DNS, ACM y HTTPS,
-  actualizar `tenantHostSuffix` y `allowedOrigins` y validar el acceso por
-  subdominio.
+## Dependencias del ALB de desarrollo
 
-## Evaluación de Cloudflare Tunnel en ECS
+La definición existente conserva los identificadores CDK `Alb`, `Http` y
+`AppTargets`. El listener HTTP en `80` acepta tráfico desde `allowedCidr` y
+reenvía a Next.js en `3000`. El target group consulta `/api/health`. El grupo
+de seguridad del ALB incluye reglas para `443`.
 
-**Decisión aplazada.** El túnel histórico instalado en la computadora del
-cliente queda retirado. La alternativa consiste en probar `cloudflared`
-como contenedor auxiliar de la tarea ECS Fargate, operado por el equipo en
-AWS. La definición actual de CDK incluye el ALB como entrada de desarrollo.
-El ALB sigue vigente mientras falten resultados y durante cualquier prueba.
+El 28 de noviembre de 2026, CloudFormation registró
+`ProgramaCajasEcsDev` en `DELETE_COMPLETE` en `us-east-2`. La última
+plantilla confirma los identificadores lógicos `Alb16C2F182`,
+`AlbHttp7966E42E` y `AlbHttpAppTargetsGroup3E862183`. El inventario de la
+Región no mostró un ALB activo y la exportación automática del grupo de
+seguridad del ALB carecía de consumidores.
 
-| Criterio | Evidencia requerida |
-| --- | --- |
-| Host y tenant | Verificar de extremo a extremo que el encabezado HTTP `Host` llega intacto a [`tenant-context.js`](../server/tenancy/tenant-context.js) y que el subdominio resuelve al tenant esperado. Comprobar también el rechazo de hosts fuera del sufijo configurado. |
-| Token | Guardar el token del túnel en Secrets Manager e inyectarlo solo en `cloudflared` mediante la definición de tarea. Verificar permisos limitados a ese secreto y que el valor quede fuera del repositorio, la imagen y los logs. |
-| Reconexión automática | Interrumpir el egreso temporalmente y reemplazar una tarea. Medir cuánto tarda en recuperarse el tráfico y comprobar que el conector vuelve a establecer el túnel sin intervención manual. |
-| Health check | Verificar por separado la salud del conector y la respuesta de `/api/health` a través del túnel. Comprobar que se detecta una caída del conector aunque Next.js siga sano. |
-| Rollback al ALB | Mantener disponible la ruta por ALB durante la prueba. Ensayar la reversión del tráfico de prueba, incluidos los cambios de DNS que apliquen, y comprobar el login y la resolución del tenant por el ALB. Registrar el tiempo de recuperación. |
-| Costo real | Comparar el costo observado del ALB con el de la prueba y estimar el costo recurrente de cada ruta para una carga equivalente. Incluir Fargate, direccionamiento y egreso, transferencia, logs y cargos de Cloudflare que apliquen. |
-| Dependencia de Cloudflare | Registrar quién operaría el túnel y el DNS, cómo afectaría una interrupción del proveedor al acceso web y en qué condiciones sería viable el retorno al ALB. |
-| Consumo de memoria | Medir la memoria de `cloudflared` y de la tarea completa en reposo y bajo carga. Comprobar el margen respecto de los 1024 MiB definidos hoy y el impacto de un eventual aumento de tamaño. |
-| IP pública y egreso | La tarea actual usa subredes públicas e IP pública en una VPC sin NAT. Verificar si esa salida sirve para la prueba y qué ruta de egreso sería necesaria para operar sin IP pública, incluido el acceso a Cloudflare y a los servicios AWS que requiere la tarea. Registrar costo y efecto sobre la red. |
+- ECS importa de la red el ID de la VPC, las subredes públicas y los grupos de
+  seguridad de aplicación y del ALB. La red permite ALB → ECS en `3000` y
+  ECS → RDS en `5432`. Las tareas usan IP pública para salida en la VPC sin NAT.
+- `deploy/aws-dev.sh` consume `AlbDnsName`, `ClusterName` y `ServiceName`,
+  y resuelve el ALB para el acceso de desarrollo por `cafeteria.pos.test`
+  mediante un archivo `hosts`.
+- Al preparar el corte, retirar la asociación del servicio al target group,
+  el listener y el ALB, y coordinar el retiro de `AlbDnsName`, las reglas y
+  exportaciones de red asociadas y la dependencia del script de desarrollo.
+  Revisar los consumidores de cada exportación de CloudFormation antes de
+  eliminarla.
 
-La documentación de Cloudflare detalla el egreso requerido y la opción
-`httpHostHeader`, que puede sobrescribir el encabezado del origen.
-[Configuración de Cloudflare Tunnel](https://developers.cloudflare.com/tunnel/configuration/)
+## Entrada pública con Cloudflare Tunnel
+
+Cloudflare DNS publica los subdominios de tenant a través de Cloudflare Tunnel.
+`cloudflared` se ejecutará junto a Next.js en la misma tarea Fargate y
+reenviará a `http://127.0.0.1:3000`. Configurar el origen para preservar el
+encabezado `Host` del subdominio. La conexión saliente del conector permite
+cerrar el ingreso al puerto de aplicación al retirar el ALB.
+
+Para el corte público, guardar el token en Secrets Manager e inyectarlo solo
+en `cloudflared`. Validar su egreso por `7844` (TCP/UDP), su reconexión y
+disponibilidad, `/api/health` desde Cloudflare, el inicio de sesión, el rechazo
+de hosts ajenos y la resolución del tenant. Actualizar `tenantHostSuffix` y
+`allowedOrigins` con el dominio aprobado. Medir el uso de recursos de la
+tarea con ambos contenedores. [Configuración de Cloudflare Tunnel](https://developers.cloudflare.com/tunnel/configuration/)
 
 ## Límites de archivos
 
@@ -198,11 +208,11 @@ sin registrar la decisión en la tarjeta y actualizar este contrato.
 ## Validación mínima
 
 Antes de fusionar infraestructura, ejecutar desde WSL con el contexto CDK
-documentado arriba:
+documentado arriba y con el perfil del proyecto autenticado en `us-east-2`.
 
 ```bash
-cdk synth --strict
-cdk diff
+npm run cdk:synth -- -c allowedCidr="$ALLOWED_CIDR" -c imageTag="$IMAGE_TAG" -c appSecretArn="$APP_SECRET_ARN" -c tenantHostSuffix=pos.test -c 'allowedOrigins=pos.test,*.pos.test'
+npm run cdk:diff -- ProgramaCajasEcsDev --app cdk.out --method=template --fail-on=never
 ```
 
 Los despliegues se realizan desde `main` en `us-east-2` después de ejecutar y

@@ -189,24 +189,17 @@ al usuario, pero no forma parte del objetivo inmediato.
 
 ## Infraestructura relacionada
 
-El entorno AWS de desarrollo ya cuenta con ECS Fargate, RDS PostgreSQL y un
-Application Load Balancer (ALB). Estos componentes forman la base de la
-arquitectura de producción en AWS:
+La arquitectura inicial en AWS comparte un servicio ECS Fargate y una
+instancia privada RDS PostgreSQL. La instancia aloja `control_plane` y una
+base operativa independiente por negocio. Las opciones de infraestructura
+dedicada de Premium y Empresarial quedan para fases posteriores.
 
-- ECS Fargate ejecuta la aplicación Next.js con Node.js dentro del contenedor.
-- Amazon ECR almacena las imágenes de la aplicación.
-- Amazon RDS aloja la base de control y una base PostgreSQL por negocio.
-- El ALB recibe el tráfico web y lo dirige al servicio ECS.
-- Secrets Manager gestiona las credenciales de la aplicación.
-
-El plan de AWS contempla S3 para respaldos y CloudWatch para logs y alarmas.
-El dominio comercial y HTTPS quedan pendientes.
-
-El ALB es la opción de entrada vigente. Cloudflare Tunnel dentro de ECS es
-una alternativa en la que el conector `cloudflared` se ejecutaría en AWS,
-bajo operación del equipo. Su adopción queda **aplazada** hasta contar
-con resultados de la evaluación técnica y de costos. Los criterios están en
-el [contrato de infraestructura](CONTRATO_INFRA_AWS.md#evaluación-de-cloudflare-tunnel-en-ecs).
+- ECS Fargate ejecuta Next.js con Node.js y Amazon ECR almacena sus imágenes.
+- Secrets Manager gestiona las credenciales de la aplicación y de cada tenant.
+- La entrada pública aprobada es Cloudflare DNS → Cloudflare Tunnel →
+  `cloudflared` en ECS → Next.js. La configuración del dominio y el túnel
+  corresponde al lanzamiento. La definición de desarrollo conserva el ALB.
+- El plan contempla S3 para respaldos y CloudWatch para logs y alarmas.
 
 La infraestructura detallada está en [PLAN_AWS.md](PLAN_AWS.md) y el contrato
 de integración entre ramas está en [CONTRATO_INFRA_AWS.md](CONTRATO_INFRA_AWS.md).
