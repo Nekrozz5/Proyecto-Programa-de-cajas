@@ -1,7 +1,9 @@
 const { spawn } = require('node:child_process');
-const { randomUUID } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
+const { createReadStream } = require('node:fs');
 const { chmod, mkdir, mkdtemp, readdir, rename, rm, stat, unlink, writeFile } = require('node:fs/promises');
-const { resolve, join } = require('node:path');
+const { basename, resolve, join } = require('node:path');
+const { PutObjectCommand, S3Client } = require('@aws-sdk/client-s3');
 const { Client } = require('pg');
 const { obtenerPool, cerrarPoolsPostgres } = require('../database/postgres');
 const { obtenerPoolTenant, obtenerTenantPorSlug, validarSlug } = require('../server/tenancy/tenant-registry');
@@ -59,8 +61,42 @@ async function podarRespaldos(directorio, prefijo, maximo) {
     for (const archivo of ordenados.slice(maximo)) await unlink(join(directorio, archivo));
 }
 
+async function subirRespaldoS3({ cliente, bucket, slug, archivo }) {
+    let cuerpo;
+    let respuesta;
+    let checksum;
+    try {
+        const key = `${validarSlug(slug)}/${basename(archivo)}`;
+        const { size } = await stat(archivo);
+        const hash = createHash('sha256');
+        for await (const bloque of createReadStream(archivo)) hash.update(bloque);
+        checksum = hash.digest('base64');
+        cuerpo = createReadStream(archivo);
+        respuesta = await cliente.send(new PutObjectCommand({
+            Bucket: bucket,
+            Key: key,
+            Body: cuerpo,
+            ContentLength: size,
+            ServerSideEncryption: 'AES256',
+            ChecksumAlgorithm: 'SHA256',
+            ChecksumSHA256: checksum
+        }));
+    } catch {
+        throw new ErrorBackup('No se pudo subir el respaldo PostgreSQL a S3.');
+    } finally {
+        cuerpo?.destroy();
+    }
+    if (respuesta?.ChecksumSHA256 !== checksum) {
+        throw new ErrorBackup('S3 no confirmó el SHA-256 del respaldo PostgreSQL.');
+    }
+}
+
 async function respaldarTenant(slug) {
     const normalizado = validarSlug(slug);
+    const bucket = process.env.BACKUP_S3_BUCKET?.trim();
+    const conservarLocal = !bucket || process.env.BACKUP_KEEP_LOCAL === 'true';
+    const region = process.env.AWS_REGION?.trim();
+    if (bucket && !region) throw new ErrorBackup('AWS_REGION es obligatoria para respaldar en S3.');
     const tenant = await obtenerTenantPorSlug(normalizado);
     if (!tenant) throw new ErrorBackup('El tenant solicitado debe estar registrado y activo.');
     const pool = await obtenerPoolTenant(tenant);
@@ -74,29 +110,49 @@ async function respaldarTenant(slug) {
         throw new ErrorBackup('La conexión operativa no coincide con el registro del tenant.');
     }
     const maximo = Number(process.env.MAX_BACKUPS_LOCAL ?? 30);
-    if (!Number.isSafeInteger(maximo) || maximo < 1) throw new ErrorBackup('MAX_BACKUPS_LOCAL debe ser un entero positivo.');
+    if (conservarLocal && (!Number.isSafeInteger(maximo) || maximo < 1)) {
+        throw new ErrorBackup('MAX_BACKUPS_LOCAL debe ser un entero positivo.');
+    }
 
     const directorio = resolve(process.env.BACKUP_DIR || 'backups');
     await mkdir(directorio, { recursive: true, mode: 0o700 });
     const temporal = await mkdtemp(join(directorio, '.pg-dump-'));
-    const archivo = join(temporal, 'respaldo.dump');
     const prefijo = `caja-backup-${normalizado}-`;
     const fecha = new Date().toISOString().replace(/[-:.]/g, '');
-    const destino = join(directorio, `${prefijo}${fecha}-${randomUUID()}.dump`);
+    const nombre = `${prefijo}${fecha}-${randomUUID()}.dump`;
+    const archivo = join(temporal, nombre);
+    const destino = join(directorio, nombre);
+    let generado = false;
+    let verificadoEnS3 = false;
     try {
         const { env, database } = await prepararConexion(pool.options.connectionString, temporal);
         if (database !== base.nombre) throw new ErrorBackup('La base de pg_dump no coincide con el registro del tenant.');
         await ejecutarPgDump(archivo, env);
         if (!(await stat(archivo)).size) throw new ErrorBackup('pg_dump generó un archivo vacío.');
         await chmod(archivo, 0o600);
-        await rename(archivo, destino);
+        generado = true;
+        if (bucket) {
+            const cliente = new S3Client({ region });
+            try {
+                await subirRespaldoS3({ cliente, bucket, slug: normalizado, archivo });
+                verificadoEnS3 = true;
+            } finally {
+                cliente.destroy();
+            }
+        }
     } finally {
-        await rm(temporal, { recursive: true, force: true });
+        try {
+            if (generado && (conservarLocal || !verificadoEnS3)) await rename(archivo, destino);
+        } finally {
+            await rm(temporal, { recursive: true, force: true });
+        }
     }
-    try {
-        await podarRespaldos(directorio, prefijo, maximo);
-    } catch {
-        console.warn('El respaldo se generó, pero no se completó la retención local.');
+    if (conservarLocal) {
+        try {
+            await podarRespaldos(directorio, prefijo, maximo);
+        } catch {
+            console.warn('El respaldo se generó, pero no se completó la retención local.');
+        }
     }
 
     const control = obtenerPool(process.env.CONTROL_DATABASE_URL);
@@ -106,7 +162,7 @@ async function respaldarTenant(slug) {
             actualizado_en = CURRENT_TIMESTAMP
         WHERE tenant_id = $1
     `, [tenant.tenant_id]);
-    return destino;
+    return conservarLocal ? destino : null;
 }
 
 if (require.main === module) {
@@ -119,7 +175,9 @@ if (require.main === module) {
             return respaldarTenant(process.argv[2]);
         })
             .finally(cerrarPoolsPostgres)
-            .then((archivo) => console.log(`Respaldo lógico PostgreSQL generado en ${archivo}`))
+            .then((archivo) => console.log(process.env.BACKUP_S3_BUCKET?.trim()
+                ? 'Respaldo lógico PostgreSQL verificado en S3.'
+                : `Respaldo lógico PostgreSQL generado en ${archivo}`))
             .catch((error) => {
                 console.error(error instanceof ErrorBackup ? error.message : 'No se pudo generar el respaldo PostgreSQL.');
                 process.exitCode = 1;
@@ -127,4 +185,4 @@ if (require.main === module) {
     }
 }
 
-module.exports = { respaldarTenant };
+module.exports = { respaldarTenant, subirRespaldoS3 };

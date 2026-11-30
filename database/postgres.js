@@ -19,6 +19,21 @@ function obtenerSslDesdeEntorno() {
     };
 }
 
+function resolverMaxPool(options = {}, env = process.env) {
+    if (options.max != null) return Number(options.max);
+
+    const valor = env.PG_POOL_MAX;
+    if (valor === undefined || valor === '') {
+        return env.NODE_ENV === 'production' ? 3 : 10;
+    }
+
+    const max = Number(valor);
+    if (!Number.isInteger(max) || max < 1) {
+        throw new Error('PG_POOL_MAX debe ser un entero mayor o igual a 1.');
+    }
+    return max;
+}
+
 function obtenerPool(databaseUrl, options = {}) {
     if (!databaseUrl || typeof databaseUrl !== 'string') {
         throw new Error('Se requiere una URL PostgreSQL para abrir la conexión.');
@@ -28,7 +43,7 @@ function obtenerPool(databaseUrl, options = {}) {
     if (!pools.has(clave)) {
         pools.set(clave, new Pool({
             connectionString: databaseUrl,
-            max: Number(options.max || process.env.PG_POOL_MAX || 10),
+            max: resolverMaxPool(options),
             idleTimeoutMillis: Number(options.idleTimeoutMillis || 30_000),
             connectionTimeoutMillis: Number(options.connectionTimeoutMillis || 5_000),
             ssl: options.ssl ?? obtenerSslDesdeEntorno()
@@ -62,4 +77,4 @@ async function enTransaccionPostgres(pool, ejecutar) {
     }
 }
 
-module.exports = { obtenerPool, cerrarPoolsPostgres, enTransaccionPostgres, obtenerSslDesdeEntorno };
+module.exports = { obtenerPool, cerrarPoolsPostgres, enTransaccionPostgres, obtenerSslDesdeEntorno, resolverMaxPool };

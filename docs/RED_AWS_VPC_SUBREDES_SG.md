@@ -1,9 +1,8 @@
 # Contrato de red AWS: VPC, subredes y Security Groups
 
 Este documento fija la topología de red que debe existir antes de crear o
-modificar RDS PostgreSQL. La arquitectura aprobada usa una VPC compartida por
-ALB, ECS/Fargate y RDS; la base de datos nunca se publica directamente en
-Internet.
+modificar RDS PostgreSQL. La VPC aloja el ALB de desarrollo, ECS/Fargate y
+RDS. La entrada pública aprobada para el dominio usa Cloudflare Tunnel.
 
 ## Parámetros aprobados
 
@@ -22,33 +21,28 @@ Las subredes `database` no tienen ruta hacia Internet Gateway ni NAT. Son las
 subredes públicas no convierte a RDS en público: RDS usa exclusivamente el
 grupo de subredes aisladas y `publiclyAccessible` debe permanecer en `false`.
 
-## Flujo permitido
+## Rutas de ingreso
 
 ```text
-Internet
-   |
-   | TCP 443 (y TCP 80 solo si se requiere redirección HTTPS)
-   v
-ALB público
-   |
-   | TCP 3000
-   v
-ECS/Fargate privado
-   |
-   | TCP 5432
-   v
-RDS PostgreSQL en subredes database aisladas
+Desarrollo: cliente en CIDR autorizado → HTTP:80 ALB → HTTP:3000 App
+Pendiente de dominio: navegador → HTTPS Cloudflare DNS/proxy → Cloudflare Tunnel
+                                          → cloudflared → HTTP:3000 App
+Datos: App → TLS:5432 RDS en subredes database aisladas
 ```
+
+La tarea Fargate usa subredes públicas con IP pública para el egreso por
+Internet Gateway. `cloudflared` inicia las conexiones a Cloudflare desde
+la tarea y reenvía las peticiones a Next.js por loopback. La publicación
+del túnel requiere el [dominio, DNS y ruta comodín](AWS-DEV.md#cuando-haya-dominio).
 
 ## Security Groups
 
 ### ALB
 
 - Nombre previsto: `programa-cajas-dev-alb`.
-- Entrada: TCP `443` desde Internet (`0.0.0.0/0` y `::/0`) cuando exista el
-  certificado HTTPS.
-- Entrada opcional: TCP `80` desde Internet únicamente para redirigir a HTTPS;
-  no debe servir tráfico de aplicación sin TLS.
+- Entrada TCP `443` desde Internet (`0.0.0.0/0` y `::/0`) en el SG.
+  El ALB de desarrollo tiene un listener HTTP en `80`.
+- Entrada TCP `80` limitada al `allowedCidr` configurado en CDK.
 - Salida: TCP `3000` hacia `programa-cajas-dev-app` (SG de ECS actual).
 - No debe tener entrada a PostgreSQL.
 
@@ -59,9 +53,8 @@ RDS PostgreSQL en subredes database aisladas
 - Entrada: TCP `3000` únicamente desde `programa-cajas-dev-alb`.
 - No se permite entrada directa desde Internet, desde `0.0.0.0/0` ni desde
   clientes administrativos.
-- Salida: TCP `5432` hacia `programa-cajas-dev-db` y únicamente los accesos
-  adicionales que requiera la ejecución (por ejemplo, HTTPS a AWS mediante
-  endpoints o una ruta de egreso aprobada).
+- Salida con `allowAllOutbound: true`. El túnel usa conexiones iniciadas
+  desde ECS y el enlace local al puerto `3000` en la misma tarea.
 
 ### RDS PostgreSQL
 
@@ -76,6 +69,24 @@ Durante la futura integración ECS, `programa-cajas-dev-app` podrá mantenerse
 como el SG de tareas o sustituirse por `programa-cajas-dev-ecs`, pero el cambio
 debe registrarse en el contrato Red AWS -> RDS y conservar la regla de origen
 por Security Group, nunca por CIDR público.
+
+## Egreso de la tarea ECS
+
+| Destino | Protocolo y puerto | Uso |
+| --- | --- | --- |
+| Amazon ECR, Secrets Manager y CloudWatch Logs | TCP `443` | Imagen de App, secretos y logs |
+| Amazon S3 | TCP `443` | Capas de ECR y respaldos |
+| Docker Hub y sus endpoints de descarga | TCP `443` | Imagen oficial de `cloudflared` |
+| RDS PostgreSQL | TCP `5432` | Base de control y bases de tenant con TLS |
+| Servidor SMTP configurado por el tenant | TCP `465` / `587` | Correo con TLS o STARTTLS según el proveedor |
+| Cloudflare Tunnel | UDP `7844` (QUIC), TCP `7844` (HTTP/2) | Conexiones del túnel, con selección automática de protocolo |
+
+Antes de restringir el egreso, validar cada dependencia desde una tarea con
+la red propuesta. Incluir DNS del VPC, descarga en frío de ambas imágenes,
+inyección de secretos, envío de logs, acceso a RDS, backups, SMTP y conexión
+del túnel por ambos protocolos. Revisar los destinos HTTPS opcionales del
+conector según su configuración.
+[Requisitos de firewall de Cloudflare](https://developers.cloudflare.com/tunnel/configuration/)
 
 ## Outputs que consume RDS
 
@@ -101,8 +112,8 @@ públicas y no modifica reglas de seguridad.
 - Implementado en CDK: ingreso de RDS `5432` únicamente desde el SG de
   aplicación.
 - Implementado en el stack de red: SG `programa-cajas-dev-alb`, SG de tareas
-  ECS `programa-cajas-dev-app` y regla ALB -> ECS en `3000`. El listener HTTPS
-  y el servicio ECS pertenecen a sus stacks respectivos.
+  ECS `programa-cajas-dev-app` y regla ALB → ECS en `3000`. El listener HTTP
+  de desarrollo y el servicio pertenecen al stack ECS.
 
 ## Validación previa a RDS
 

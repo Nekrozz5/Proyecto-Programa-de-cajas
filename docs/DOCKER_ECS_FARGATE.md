@@ -59,18 +59,29 @@ Ejemplo de health check de contenedor:
 }
 ```
 
-## Entrada pública
+## Contenedor auxiliar de Cloudflare Tunnel
 
-La ruta aprobada es Cloudflare DNS → Cloudflare Tunnel → `cloudflared` en ECS →
-Next.js. El corte de dominio incorpora el conector como contenedor auxiliar
-de la tarea, con origen `http://127.0.0.1:3000` y el token de Secrets Manager
-inyectado solo en `cloudflared`. La imagen de Next.js conserva su health check.
-La validación del túnel cubre la salud del conector, la respuesta de
-`/api/health` desde Cloudflare y la preservación de `Host`.
+Con `cloudflaredTokenSecretArn`, ECS agrega el contenedor esencial
+`Cloudflared` desde la imagen oficial `cloudflare/cloudflared:2026.11.2`
+para Linux amd64. Empieza cuando `App` pasa su health check y comparte con
+ella el loopback de la tarea `awsvpc`. La reserva de 128 MiB es un mínimo
+de planificación dentro de los 1024 MiB de la tarea. Los logs llegan al grupo
+`/ecs/programa-cajas-dev` bajo `cloudflared/Cloudflared/<task-id>`.
+[Imagen oficial](https://hub.docker.com/layers/cloudflare/cloudflared/2026.11.2/images/sha256-a402a90577df31aa392dbce73d056ece0fe9083642eeefff28a5a94656e9e4a2)
 
-El CDK de esta fase incluye el ALB de desarrollo. El vínculo con el servicio
-ECS, el grupo de destinos y los consumidores de `AlbDnsName` están registrados
-en el [contrato del ALB](CONTRATO_INFRA_AWS.md#dependencias-del-alb-de-desarrollo).
+El contenedor ejecuta `tunnel --no-autoupdate --metrics 127.0.0.1:20241 run`
+con `TUNNEL_TOKEN` inyectado por ECS desde Secrets Manager. ECS ejecuta
+`cloudflared tunnel --metrics 127.0.0.1:20241 ready` directamente con `CMD`
+porque la imagen carece de shell. El comando consulta `/ready` y mide la
+conexión a Cloudflare. El chequeo de `App` mide el HTTP local de Next.js.
+Si el conector esencial sale o queda `UNHEALTHY` de forma persistente, el
+servicio ECS puede reemplazar la tarea, lo que también afecta al ALB.
+[Comando ready en la versión fijada](https://github.com/cloudflare/cloudflared/blob/2026.11.2/cmd/cloudflared/tunnel/subcommands.go)
+
+Con dominio, Cloudflare DNS publicará los subdominios mediante el túnel con
+origen `http://localhost:3000` y `Host` preservado. El conector usa TCP/UDP
+`7844` de salida. Consultar los [egresos de la tarea ECS](RED_AWS_VPC_SUBREDES_SG.md#egreso-de-la-tarea-ecs)
+y la [validación de la ruta pública](AWS-DEV.md#cuando-haya-dominio).
 
 ## EPERM de `.next` en OneDrive
 

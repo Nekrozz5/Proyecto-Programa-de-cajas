@@ -5,8 +5,9 @@ export AWS_PAGER=""
 REGION=us-east-2
 DB_ID=programa-cajas-dev-db
 APP_SECRET_NAME=programa-cajas/dev/app
+CLOUDFLARED_TOKEN_SECRET_NAME=programa-cajas/dev/cloudflared-token
 TENANT_SECRET_PREFIX=programa-cajas/dev/tenants
-# cambiar al tener dominio
+# Usar el dominio y sus subdominios al habilitar la ruta pública en Cloudflare.
 TENANT_HOST_SUFFIX=pos.test
 ALLOWED_ORIGINS="pos.test,*.pos.test"
 DEFAULT_TENANT=cafeteria
@@ -15,6 +16,7 @@ LOG_GROUP=/ecs/programa-cajas-dev
 
 NETWORK_STACK=ProgramaCajasNetworkDev
 ECR_REPOSITORY=programa-cajas
+BACKUP_BUCKET=programa-cajas-dev-tenant-backups-919800783621
 export AWS_REGION="$REGION" AWS_DEFAULT_REGION="$REGION"
 
 die() {
@@ -103,7 +105,19 @@ cdk_context() {
   [[ $secret_arn == arn:* ]] || die "Secrets Manager no devolvió un ARN válido."
   cdk_args=(--app 'node infra/bin/app.js'
     -c "imageTag=$tag" -c "appSecretArn=$secret_arn" -c "allowedCidr=$cidr"
-    -c "tenantHostSuffix=$TENANT_HOST_SUFFIX" -c "allowedOrigins=$ALLOWED_ORIGINS")
+    -c "tenantHostSuffix=$TENANT_HOST_SUFFIX" -c "allowedOrigins=$ALLOWED_ORIGINS"
+    -c "backupBucketName=$BACKUP_BUCKET")
+}
+
+add_cloudflared_context() {
+  local result
+  if result=$(aws secretsmanager describe-secret --secret-id "$CLOUDFLARED_TOKEN_SECRET_NAME" \
+    --query ARN --output text 2>&1); then
+    [[ $result == arn:* ]] || die "Secrets Manager no devolvió un ARN válido para cloudflared."
+    cdk_args+=(-c "cloudflaredTokenSecretArn=$result")
+  elif [[ $result != *'(ResourceNotFoundException)'* ]]; then
+    die "No se pudo consultar el secreto de cloudflared en Secrets Manager."
+  fi
 }
 
 wait_for_rds() {
@@ -152,6 +166,7 @@ up() {
   aws sts get-caller-identity >/dev/null || die "No se pudieron verificar las credenciales de AWS."
   docker info >/dev/null 2>&1 || die "Docker no responde en WSL."
   cdk_context "$tag"
+  add_cloudflared_context
   wait_for_rds
   ensure_image "$tag"
   npx cdk deploy "$ECS_STACK" "${cdk_args[@]}" \
@@ -262,14 +277,20 @@ logs() {
     || die "No se pudieron leer los logs de $LOG_GROUP."
 }
 
-bootstrap() (
-  local slug=${1-$DEFAULT_TENANT} name=${2-${1-$DEFAULT_TENANT}}
+run_ecs_task() (
+  local operacion=$1 backup_bucket
+  shift
   local cluster service alb_dns task_definition desired running vpc group subnets overrides task_arn task_id exit_code log_status=0
   local -a subnet_ids
-  [[ $# -le 2 && -n $slug && -n $name ]] || die "Uso: bootstrap [slug] [nombre]"
   require_commands aws node mktemp sed
   ecs_outputs || die "El stack $ECS_STACK no está desplegado."
   service_details
+  if [[ $operacion == backup ]]; then
+    backup_bucket=$(aws ecs describe-task-definition --task-definition "$task_definition" \
+      --query "taskDefinition.containerDefinitions[?name=='App'] | [0].environment[?name=='BACKUP_S3_BUCKET'].value | [0]" \
+      --output text) || die "No se pudo comprobar la configuración S3 de App."
+    [[ $backup_bucket == "$BACKUP_BUCKET" ]] || die "La definición de tarea del servicio debe tener configurado el bucket de respaldos de dev."
+  fi
   vpc=$(network_output VpcId) || exit 1
   group=$(network_output ApplicationSecurityGroupId) || exit 1
   subnets=$(aws ec2 describe-subnets --filters "Name=vpc-id,Values=$vpc" \
@@ -282,17 +303,16 @@ bootstrap() (
   overrides=$(mktemp) || die "No se pudo crear el archivo temporal para ECS."
   trap 'rm -f -- "$overrides"' EXIT
   node -e '
-    const [slug, name] = process.argv.slice(1);
     process.stdout.write(JSON.stringify({
-      containerOverrides: [{ name: "App", command: ["node", "scripts/bootstrap-tenant.js", slug, name] }]
+      containerOverrides: [{ name: "App", command: process.argv.slice(1) }]
     }));
-  ' -- "$slug" "$name" > "$overrides" || die "No se pudo generar el override de la tarea."
+  ' -- "$@" > "$overrides" || die "No se pudo generar el override de la tarea."
   task_arn=$(aws ecs run-task --cluster "$cluster" --task-definition "$task_definition" \
     --launch-type FARGATE \
     --network-configuration "awsvpcConfiguration={subnets=[$subnets],securityGroups=[$group],assignPublicIp=ENABLED}" \
     --overrides "file://$overrides" --query 'tasks[0].taskArn' --output text) \
-    || die "No se pudo lanzar la tarea de bootstrap."
-  [[ $task_arn == arn:* ]] || die "ECS no devolvió una tarea de bootstrap."
+    || die "No se pudo lanzar la tarea de $operacion."
+  [[ $task_arn == arn:* ]] || die "ECS no devolvió una tarea de $operacion."
   task_id=${task_arn##*/}
   aws ecs wait tasks-stopped --cluster "$cluster" --tasks "$task_arn" \
     || die "No se pudo confirmar que terminó la tarea $task_id."
@@ -309,8 +329,20 @@ bootstrap() (
     --start-from-head --query 'events[].message' --output text | redact_logs || log_status=$?
   [[ $exit_code =~ ^[0-9]+$ ]] || die "La tarea terminó sin un código de salida de App."
   [[ $exit_code == 0 ]] || exit "$exit_code"
-  [[ $log_status == 0 ]] || die "El bootstrap terminó correctamente, pero no se pudo leer su log."
+  [[ $log_status == 0 ]] || die "La tarea de $operacion terminó correctamente, pero no se pudo leer su log."
 )
+
+bootstrap() {
+  local slug=${1-$DEFAULT_TENANT} name=${2-${1-$DEFAULT_TENANT}}
+  [[ $# -le 2 && -n $slug && -n $name ]] || die "Uso: bootstrap [slug] [nombre]"
+  run_ecs_task bootstrap node scripts/bootstrap-tenant.js "$slug" "$name"
+}
+
+backup() {
+  local slug=${1-$DEFAULT_TENANT}
+  [[ $# -le 1 && -n $slug ]] || die "Uso: backup [slug]"
+  run_ecs_task backup node scripts/backup-postgres.js "$slug"
+}
 
 help() {
   cat <<'EOF'
@@ -319,6 +351,7 @@ down [--yes]              Elimina el stack ECS y detiene RDS.
 status                    Muestra la versión, RDS, ECS y el ALB.
 logs [minutos]            Muestra los logs recientes (15 minutos por defecto).
 bootstrap [slug] [nombre] Crea un tenant mediante una tarea puntual de ECS.
+backup [slug]             Respalda un tenant en S3 mediante ECS (cafeteria por defecto).
 help                      Muestra esta ayuda.
 EOF
 }
@@ -326,6 +359,6 @@ EOF
 command_name=${1-help}
 if [[ $# -gt 0 ]]; then shift; fi
 case "$command_name" in
-  up|down|status|logs|bootstrap|help) "$command_name" "$@" ;;
+  up|down|status|logs|bootstrap|backup|help) "$command_name" "$@" ;;
   *) die "Subcomando desconocido: $command_name. Usa help." ;;
 esac

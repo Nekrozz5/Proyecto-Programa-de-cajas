@@ -22,6 +22,16 @@ ENV PORT=3000
 ENV HOSTNAME=0.0.0.0
 ENV PG_SSL_CA=/etc/ssl/certs/rds-global-bundle.pem
 
+ADD https://www.postgresql.org/media/keys/ACCC4CF8.asc /etc/apt/keyrings/postgresql.asc
+RUN chmod 0644 /etc/apt/keyrings/postgresql.asc \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && printf '%s\n' 'deb [signed-by=/etc/apt/keyrings/postgresql.asc] https://apt.postgresql.org/pub/repos/apt bookworm-pgdg main' \
+        > /etc/apt/sources.list.d/postgresql.list \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends postgresql-client-16 \
+    && rm -rf /var/lib/apt/lists/*
+
 ADD https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem /etc/ssl/certs/rds-global-bundle.pem
 RUN chmod 0644 /etc/ssl/certs/rds-global-bundle.pem
 
@@ -34,6 +44,7 @@ COPY --from=builder /app/next.config.js ./next.config.js
 COPY --from=builder /app/database ./database
 COPY --from=builder /app/server ./server
 COPY --from=builder /app/scripts/bootstrap-tenant.js ./scripts/bootstrap-tenant.js
+COPY --from=builder /app/scripts/backup-postgres.js ./scripts/backup-postgres.js
 
 RUN chown -R node:node /app
 USER node

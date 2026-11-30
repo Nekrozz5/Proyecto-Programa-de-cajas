@@ -97,6 +97,24 @@ Los reportes usan `America/La_Paz` para delimitar los días sobre instantes UTC.
 La suite verifica resultados financieros y Kardex con dos bases PostgreSQL
 temporales que tienen IDs de turno coincidentes y totales distintos.
 
+## Presupuesto de conexiones
+
+Con un proceso de aplicación por tarea, el presupuesto es
+`tareas simultáneas × (límite del pool de control + tenants activos por tarea × PG_POOL_MAX) + reserva operativa`.
+Cuenta el máximo de tareas simultáneas, incluido el solapamiento entre las
+tareas nuevas y las anteriores durante el despliegue. Reserva conexiones
+ordinarias para migraciones, respaldos, restauraciones y administración, y
+compara el total con la capacidad ordinaria de PostgreSQL.
+
+Si `PG_POOL_MAX` falta o está vacío, el límite por pool operativo es 3 con
+`NODE_ENV=production` y 10 en los demás entornos. Un máximo explícito del pool
+tiene prioridad, como en el registro de control. Un valor configurado de
+`PG_POOL_MAX` debe ser un entero mayor o igual a 1.
+
+Al superar unos 15 tenants activos, evaluar PgBouncer como contenedor auxiliar
+antes que RDS Proxy. El cálculo aplicado y los resultados de carga están
+registrados en [Evidencia RDS/ECS de desarrollo](EVIDENCIA_RDS_ECS_DEV.md#conexiones).
+
 ## Backups y restauración
 
 - La instancia inicial es Single-AZ con backups automáticos. Multi-AZ queda

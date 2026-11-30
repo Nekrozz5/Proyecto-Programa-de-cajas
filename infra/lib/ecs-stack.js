@@ -5,11 +5,14 @@ const ecs = require('aws-cdk-lib/aws-ecs');
 const elbv2 = require('aws-cdk-lib/aws-elasticloadbalancingv2');
 const iam = require('aws-cdk-lib/aws-iam');
 const logs = require('aws-cdk-lib/aws-logs');
+const s3 = require('aws-cdk-lib/aws-s3');
 const secretsmanager = require('aws-cdk-lib/aws-secretsmanager');
 
 const REGION = 'us-east-2';
 const APP_PORT = 3000;
 const HEALTH_PATH = '/api/health';
+const CLOUDFLARED_VERSION = '2026.11.2';
+const CLOUDFLARED_METRICS = '127.0.0.1:20241';
 
 function requireContext(app, key) {
     const value = app.node.tryGetContext(key);
@@ -32,6 +35,8 @@ class EcsStack extends cdk.Stack {
         const appSecretArn = requireContext(app, 'appSecretArn');
         const tenantHostSuffix = requireContext(app, 'tenantHostSuffix');
         const allowedOrigins = requireContext(app, 'allowedOrigins');
+        const backupBucketContext = app.node.tryGetContext('backupBucketName');
+        const backupBucketName = backupBucketContext === undefined ? undefined : requireContext(app, 'backupBucketName');
         if (imageTag === 'latest') {
             throw new Error('EcsStack requiere un imageTag distinto de "latest".');
         }
@@ -86,6 +91,14 @@ class EcsStack extends cdk.Stack {
             })]
         }));
 
+        if (backupBucketName) {
+            const backupBucket = s3.Bucket.fromBucketName(this, 'BackupBucket', backupBucketName);
+            taskDefinition.addToTaskRolePolicy(new iam.PolicyStatement({
+                actions: ['s3:PutObject', 's3:AbortMultipartUpload'],
+                resources: [backupBucket.arnForObjects('*')]
+            }));
+        }
+
         const container = taskDefinition.addContainer('App', {
             image: ecs.ContainerImage.fromEcrRepository(repository, imageTag),
             essential: true,
@@ -105,7 +118,8 @@ class EcsStack extends cdk.Stack {
                 PG_POOL_MAX: '3',
                 TRUST_PROXY: 'true',
                 TENANT_HOST_SUFFIX: tenantHostSuffix,
-                ALLOWED_ORIGINS: allowedOrigins
+                ALLOWED_ORIGINS: allowedOrigins,
+                ...(backupBucketName && { BACKUP_S3_BUCKET: backupBucketName })
             },
             secrets: {
                 SESSION_SECRET: ecs.Secret.fromSecretsManager(appSecret, 'SESSION_SECRET'),
@@ -126,6 +140,32 @@ class EcsStack extends cdk.Stack {
                 startPeriod: cdk.Duration.seconds(60)
             }
         });
+
+        if (app.node.tryGetContext('cloudflaredTokenSecretArn') !== undefined) {
+            const tokenSecretArn = requireContext(app, 'cloudflaredTokenSecretArn');
+            if (!/^arn:aws:secretsmanager:us-east-2:\d{12}:secret:[\w/+=.@-]+-[A-Za-z0-9]{6}$/.test(tokenSecretArn)) {
+                throw new Error('cloudflaredTokenSecretArn debe ser el ARN completo de un secreto en us-east-2.');
+            }
+            const tokenSecret = secretsmanager.Secret.fromSecretCompleteArn(this, 'CloudflaredTokenSecret', tokenSecretArn);
+            const cloudflared = taskDefinition.addContainer('Cloudflared', {
+                image: ecs.ContainerImage.fromRegistry(`cloudflare/cloudflared:${CLOUDFLARED_VERSION}`),
+                essential: true,
+                command: ['tunnel', '--no-autoupdate', '--metrics', CLOUDFLARED_METRICS, 'run'],
+                secrets: {
+                    TUNNEL_TOKEN: ecs.Secret.fromSecretsManager(tokenSecret)
+                },
+                logging: ecs.LogDriver.awsLogs({ logGroup, streamPrefix: 'cloudflared' }),
+                memoryReservationMiB: 128,
+                healthCheck: {
+                    command: ['CMD', 'cloudflared', 'tunnel', '--metrics', CLOUDFLARED_METRICS, 'ready'],
+                    interval: cdk.Duration.seconds(30),
+                    timeout: cdk.Duration.seconds(5),
+                    retries: 3,
+                    startPeriod: cdk.Duration.seconds(60)
+                }
+            });
+            cloudflared.addContainerDependencies({ container, condition: ecs.ContainerDependencyCondition.HEALTHY });
+        }
 
         const service = new ecs.FargateService(this, 'Service', {
             cluster,

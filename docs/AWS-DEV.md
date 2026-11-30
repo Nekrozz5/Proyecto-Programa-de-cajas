@@ -9,6 +9,7 @@ Ejecuta los comandos desde la raíz del repositorio en WSL.
 | Ver estado, imagen y `PG_POOL_MAX` de ECS | `bash deploy/aws-dev.sh status` |
 | Ver logs de los últimos 15 minutos | `bash deploy/aws-dev.sh logs` |
 | Crear un tenant nuevo | `bash deploy/aws-dev.sh bootstrap panaderia "Panadería Central"` |
+| Respaldar un tenant en S3 | `bash deploy/aws-dev.sh backup cafeteria` |
 
 `up --version X.Y.Z` despliega una versión específica. `down --yes` omite la confirmación de CDK. `logs 30` muestra los últimos 30 minutos. Pasa estas opciones después del subcomando correspondiente.
 
@@ -25,6 +26,12 @@ El servicio de desarrollo configura `PG_POOL_MAX=3` por base operativa. El
 pool de `control_plane` admite hasta cinco conexiones por proceso. El comando
 `up` despliega el stack ECS y su tarea puede leer secretos bajo
 `programa-cajas/dev/tenants/`.
+
+`backup` usa la definición de tarea del servicio ECS y toma `cafeteria` si
+omites el slug. Requiere RDS disponible y una imagen desplegada que incluya
+`pg_dump` y `scripts/backup-postgres.js`. La tarea escribe en el bucket de dev
+configurado por `up` y muestra el código de salida y los logs redactados.
+Consulta el [procedimiento de restauración y la propuesta de retención](RESPALDOS_S3.md).
 
 Si ECS está pausado con cero tareas, `up` arranca RDS y reanuda el servicio.
 El ALB conserva su costo mientras siga provisionado.
@@ -45,7 +52,98 @@ para ver las pruebas por tenant y los datos de reversión.
 
 ## Cuando haya dominio
 
-TODO. Habilitar HTTPS con un certificado de ACM, actualizar `TENANT_HOST_SUFFIX` y `ALLOWED_ORIGINS` en `deploy/aws-dev.sh` y retirar la entrada de `hosts`.
+Cloudflare servirá HTTPS para los tenants. `cloudflared` se conectará a
+Cloudflare desde ECS y enviará las peticiones a Next.js por loopback. Los
+[egresos de la tarea](RED_AWS_VPC_SUBREDES_SG.md#egreso-de-la-tarea-ecs)
+incluyen TCP/UDP `7844` para el túnel.
+
+### Crear el túnel y el secreto
+
+1. En Cloudflare, abre **Networking → Tunnels → Create Tunnel**, crea un
+   túnel administrado remotamente y elige Docker para localizar el token de
+   instalación. El comando que muestra la consola contiene la credencial.
+   [Crear un túnel](https://developers.cloudflare.com/tunnel/get-started/)
+2. En Secrets Manager, en `us-east-2`, crea un secreto de tipo **Other type
+   of secret** con la vista **Plaintext** y la clave administrada
+   `aws/secretsmanager`. Guárdalo como `programa-cajas/dev/cloudflared-token`.
+   El valor debe ser únicamente el token como texto plano, sin JSON,
+   comillas ni saltos de línea. Transfiere el valor entre las consolas y
+   mantenlo fuera de la terminal, el repositorio y los logs.
+3. En un despliegue futuro autorizado, `up` consulta `DescribeSecret` y
+   pasa a CDK el ARN completo del secreto si existe. Si Secrets Manager
+   devuelve `ResourceNotFoundException`, usa la definición con solo
+   `App`. Los demás errores de consulta interrumpen `up`.
+
+### Publicar los subdominios · pendiente de dominio
+
+1. Activa la zona en Cloudflare y comprueba que el certificado del borde
+   cubre `*.<dominio>`.
+2. En el túnel, agrega una ruta **Published application** con hostname
+   `*.<dominio>` y servicio `http://localhost:3000`. Deja vacío **HTTP Host
+   Header** para que Next.js reciba el `Host` original y resuelva el tenant.
+   [Rutas publicadas](https://developers.cloudflare.com/tunnel/concepts/routing/) · [Parámetros de origen](https://developers.cloudflare.com/tunnel/reference/origin-parameters/)
+3. En DNS, comprueba o crea el CNAME comodín `*.<dominio>` hacia
+   `<UUID-del-túnel>.cfargotunnel.com` en modo **Proxied**.
+   [Registros DNS comodín](https://developers.cloudflare.com/dns/manage-dns-records/reference/wildcard-dns-records/)
+4. En `deploy/aws-dev.sh`, configura `TENANT_HOST_SUFFIX` con el dominio
+   y `ALLOWED_ORIGINS` con el dominio y su comodín. Usa DNS público en
+   las pruebas HTTPS y retira cualquier entrada de `hosts` que interfiera
+   con esos nombres. El ALB sigue disponible para desarrollo.
+
+### Rotar o revocar el token
+
+- Para una rotación programada, selecciona **Rotate token** en el túnel,
+  actualiza el secreto existente con el nuevo valor y fuerza una nueva
+  implementación del servicio ECS desde su consola. Las tareas nuevas
+  reciben `AWSCURRENT` al iniciar. Comprueba que el conector nuevo se
+  registre y que las tareas anteriores terminen.
+  [Rotación en Cloudflare](https://developers.cloudflare.com/tunnel/reference/tunnel-tokens/) · [Inyección de secretos en ECS](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/secrets-envvar-secrets-manager.html)
+- Si el token se compromete, rota de inmediato y fuerza la desconexión de
+  los conectores existentes mediante la operación **Clean up Cloudflare
+  Tunnel connections**. La rotación invalida el token anterior para
+  conexiones nuevas. La desconexión revoca las sesiones activas, con
+  posible interrupción hasta que las tareas ECS arranquen con el secreto
+  actualizado. [Desconexión de conectores](https://developers.cloudflare.com/api/resources/zero_trust/subresources/tunnels/subresources/cloudflared/subresources/connections/methods/delete/)
+
+### Validar antes de retirar el ALB
+
+- [ ] En ECS, comprueba `App` en estado `HEALTHY`. Su chequeo ejecuta
+  `GET http://127.0.0.1:3000/api/health` desde el contenedor. Desde fuera
+  de AWS, sustituye el dominio del ejemplo en
+  `curl -fsS -w '\nHTTP %{http_code}\n' https://cafeteria.example.com/api/health`
+  y verifica HTTP 200 y `{"status":"ok"}`.
+- [ ] Inicia sesión por HTTPS en `cafeteria.<dominio>` y en un segundo
+  tenant activo, por ejemplo `panaderia.<dominio>`. Comprueba que cada
+  sesión acceda a los datos de su tenant y que la cookie lleve `Secure`.
+  Cloudflare comunica el HTTPS del navegador mediante `X-Forwarded-Proto`,
+  que lee `server/lib/sesion.js`.
+  [Cabeceras HTTP de Cloudflare](https://developers.cloudflare.com/fundamentals/reference/http-headers/)
+- [ ] En una ventana de pruebas, reemplaza la tarea desde el servicio ECS
+  y mide el tiempo hasta que el conector de la tarea nueva aparezca activo
+  en Cloudflare y se recupere `/api/health` por HTTPS.
+- [ ] Correlaciona los estados de `App` y `Cloudflared` en ECS, el estado del
+  conector en Cloudflare y los streams `app/App/<task-id>` y
+  `cloudflared/Cloudflared/<task-id>` en CloudWatch. Si `App` está saludable
+  pero el conector está desconectado o Cloudflare devuelve 1033, revisa
+  arranque, token, egreso y DNS. Si el conector está activo y Cloudflare
+  devuelve 502 por fallo de origen, revisa el HTTP local y la URL de la ruta.
+  [Diagnóstico de Cloudflare Tunnel](https://developers.cloudflare.com/tunnel/troubleshooting/)
+- [ ] Registra costos de Fargate, ALB, IPv4 pública, logs, transferencia y
+  Cloudflare según el plan. Compara latencia p50/p95 con la ruta ALB desde
+  los mismos clientes. Mide memoria y CPU de la tarea y de los contenedores
+  bajo carga, usando Container Insights si está habilitado. Revisa margen
+  frente a 1024 MiB y eventos de reinicio o falta de memoria.
+- [ ] Comprueba `bootstrap` y `backup` con la revisión de tarea que incluye
+  el conector. Estos comandos sustituyen el comando de `App` y comprueban
+  su código de salida sin esperar un conector activo.
+- [ ] Retira el ALB en un cambio posterior únicamente tras validar el túnel
+  y confirmar que el ALB carece de tráfico de clientes durante el periodo
+  de observación. Revisa `RequestCount` del ALB y sus consumidores antes
+  de preparar el cambio.
+- [ ] Antes de configurar `CLIENT_IP_HEADER=cf-connecting-ip`, confirma que
+  el ALB ya fue retirado o que su Security Group bloquea todo tráfico de
+  clientes. Valida por el túnel que el login y las consultas públicas de
+  caja reciben la IP esperada de Cloudflare.
 
 ### IP del cliente en el login y las consultas públicas de caja
 

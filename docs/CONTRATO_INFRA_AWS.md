@@ -34,8 +34,8 @@ reportado y las verificaciones pendientes.
    tenant. La dependencia CDK ordena los stacks. El aprovisionamiento y las
    migraciones de las bases se ejecutan por separado.
 4. La entrada pública aprobada es Cloudflare DNS → Cloudflare Tunnel →
-   `cloudflared` en la tarea ECS → Next.js. La configuración del conector,
-   el túnel y el dominio corresponde al corte público.
+   `cloudflared` en la tarea ECS → Next.js. El conector es opcional en CDK.
+   La publicación del túnel queda pendiente del dominio.
 
 Quedan por integrar respaldos lógicos por tenant en S3 y alarmas operativas.
 Los cambios en interfaces compartidas se coordinan antes de modificar los
@@ -105,11 +105,17 @@ El stack de RDS mantiene el contrato de red y define:
   configuración sensible. El parámetro de CloudFormation
   `TenantSecretPrefix` delimita el permiso `secretsmanager:GetSecretValue`
   del rol de tarea para leer secretos de tenant.
+- El contexto opcional `cloudflaredTokenSecretArn` recibe el ARN completo de
+  un secreto externo de texto plano en `us-east-2`. ECS lee el secreto al
+  iniciar la tarea mediante el rol de ejecución e inyecta `TUNNEL_TOKEN`
+  exclusivamente en `Cloudflared`. Al omitir el contexto se conserva la
+  plantilla con solo `App`.
 - El stack expone `ClusterName`, `ServiceName`, `AlbDnsName` y
   `LogGroupName`. El contenedor configura `awslogs` para enviar su salida
   a `/ecs/programa-cajas-dev`, con retención de dos semanas (14 días) y
   `removalPolicy: DESTROY`. Al destruir el stack, se elimina el grupo y
   se pierden sus logs.
+
 ## Dependencias del ALB de desarrollo
 
 La definición existente conserva los identificadores CDK `Alb`, `Http` y
@@ -130,7 +136,8 @@ seguridad del ALB carecía de consumidores.
 - `deploy/aws-dev.sh` consume `AlbDnsName`, `ClusterName` y `ServiceName`,
   y resuelve el ALB para el acceso de desarrollo por `cafeteria.pos.test`
   mediante un archivo `hosts`.
-- Al preparar el corte, retirar la asociación del servicio al target group,
+- Retirar el ALB en un cambio posterior, con el túnel validado y sin tráfico
+  de clientes en el ALB. En ese cambio, retirar la asociación al target group,
   el listener y el ALB, y coordinar el retiro de `AlbDnsName`, las reglas y
   exportaciones de red asociadas y la dependencia del script de desarrollo.
   Revisar los consumidores de cada exportación de CloudFormation antes de
@@ -138,18 +145,17 @@ seguridad del ALB carecía de consumidores.
 
 ## Entrada pública con Cloudflare Tunnel
 
-Cloudflare DNS publica los subdominios de tenant a través de Cloudflare Tunnel.
-`cloudflared` se ejecutará junto a Next.js en la misma tarea Fargate y
-reenviará a `http://127.0.0.1:3000`. Configurar el origen para preservar el
-encabezado `Host` del subdominio. La conexión saliente del conector permite
-cerrar el ingreso al puerto de aplicación al retirar el ALB.
+La ruta pública pendiente es `*.<dominio>` → Cloudflare Tunnel →
+`cloudflared` → Next.js por loopback en la misma tarea Fargate. El registro
+DNS comodín debe estar en modo **Proxied** y la ruta publicada debe apuntar a
+`http://localhost:3000` con `HTTP Host Header` vacío. La app deriva el tenant
+del `Host` original y exige un solo nivel de subdominio.
 
-Para el corte público, guardar el token en Secrets Manager e inyectarlo solo
-en `cloudflared`. Validar su egreso por `7844` (TCP/UDP), su reconexión y
-disponibilidad, `/api/health` desde Cloudflare, el inicio de sesión, el rechazo
-de hosts ajenos y la resolución del tenant. Actualizar `tenantHostSuffix` y
-`allowedOrigins` con el dominio aprobado. Medir el uso de recursos de la
-tarea con ambos contenedores. [Configuración de Cloudflare Tunnel](https://developers.cloudflare.com/tunnel/configuration/)
+El conector establece conexiones salientes en TCP/UDP `7844`. La tarea
+conserva `allowAllOutbound: true` y su entrada TCP `3000` desde el ALB.
+Validar cada dependencia antes de restringir el egreso. Consultar la
+[matriz de egreso](RED_AWS_VPC_SUBREDES_SG.md#egreso-de-la-tarea-ecs) y el
+[procedimiento de activación, rotación y validación](AWS-DEV.md#cuando-haya-dominio).
 
 ## Límites de archivos
 
