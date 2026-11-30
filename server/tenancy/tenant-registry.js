@@ -93,6 +93,11 @@ async function obtenerTenantPorSlug(slug) {
     return rows[0] || null;
 }
 
+async function listarTenantsActivos() {
+    const { rows } = await obtenerPoolControl().query("SELECT * FROM control_tenants WHERE estado = 'activo' ORDER BY tenant_id");
+    return rows;
+}
+
 async function obtenerPoolTenant(tenant) {
     if (!tenant || !tenant.tenant_id) throw new Error('Contexto de tenant requerido.');
     return obtenerPool(await obtenerTenantDatabaseUrl(tenant));
@@ -103,6 +108,7 @@ module.exports = {
     configurarResolverSecretoTenant,
     obtenerTenantPorId,
     obtenerTenantPorSlug,
+    listarTenantsActivos,
     obtenerPoolTenant,
     validarSlug
 };

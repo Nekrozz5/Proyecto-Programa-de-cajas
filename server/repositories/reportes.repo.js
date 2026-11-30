@@ -450,9 +450,12 @@ async function generarReporteCSV(cajaId = null, filtros = {}) {
 }
 
 async function generarReporteExcel(cajaId = null, filtros = {}) {
+    const datos = await obtenerDatosReporteExcel(cajaId, filtros);
+    return generarReporteExcelDesdeDatos(datos);
+}
+
+async function obtenerDatosReporteExcel(cajaId, filtros) {
     const negocio = await obtenerConfiguracionNegocio();
-    const ivaPorc = Number(negocio?.iva_porcentaje ?? 13);
-    const itPorc = Number(negocio?.it_porcentaje ?? 3);
     const usuarioGenerador = filtros?.usuarioGenerador || 'Administrador / Sistema';
 
     const { whereSql: whereMov, params: paramsMov } = construirClausulaFiltroMovimientos(cajaId, filtros, 'm', 'c');
@@ -827,6 +830,32 @@ async function generarReporteExcel(cajaId = null, filtros = {}) {
          ORDER BY p.nombre ASC`
     );
 
+    const periodoTexto = cajaId
+        ? `Turno de Caja #${cajaId}`
+        : (filtros?.desde || filtros?.hasta ? `Desde ${filtros.desde || 'Inicio'} hasta ${filtros.hasta || 'Hoy'}` : 'Histórico Completo');
+    return {
+        negocio,
+        usuarioGenerador,
+        periodoTexto,
+        movimientos,
+        cajas,
+        detallesVentas,
+        rentabilidadPorProducto,
+        comprasYMermasInsumos,
+        kardexCronologicoProductos,
+        kardexCronologicoInsumos,
+        insumosKardex,
+        directosKardex
+    };
+}
+
+async function generarReporteExcelDesdeDatos({
+    negocio, usuarioGenerador, periodoTexto, movimientos, cajas, detallesVentas,
+    rentabilidadPorProducto, comprasYMermasInsumos, kardexCronologicoProductos,
+    kardexCronologicoInsumos, insumosKardex, directosKardex
+}) {
+    const ivaPorc = Number(negocio?.iva_porcentaje ?? 13);
+    const itPorc = Number(negocio?.it_porcentaje ?? 3);
     const workbook = new ExcelJS.Workbook();
     workbook.creator = `Sistema POS - ${negocio?.nombre_negocio || 'Mi Negocio'}`;
     workbook.lastModifiedBy = usuarioGenerador;
@@ -1460,10 +1489,6 @@ async function generarReporteExcel(cajaId = null, filtros = {}) {
     const regimenTexto = negocio?.regimen_tributario === 'regimen_general'
         ? `Régimen General (IVA ${ivaPorc}% / IT ${itPorc}%)`
         : 'Control Interno / Régimen Simplificado (Sin IVA)';
-    const periodoTexto = cajaId
-        ? `Turno de Caja #${cajaId}`
-        : (filtros?.desde || filtros?.hasta ? `Desde ${filtros.desde || 'Inicio'} hasta ${filtros.hasta || 'Hoy'}` : 'Histórico Completo');
-
     hojaRes.addRow({ concepto: 'Nombre del Establecimiento', valor: negocio?.nombre_negocio || 'Mi Negocio' });
     hojaRes.addRow({ concepto: 'NIT del Establecimiento', valor: negocio?.nit_negocio || 'No registrado' });
     hojaRes.addRow({ concepto: 'Régimen Configurado', valor: regimenTexto });
@@ -1871,6 +1896,8 @@ module.exports = {
     construirClausulaFiltroMovimientos,
     generarReporteCSV,
     generarReporteExcel,
+    obtenerDatosReporteExcel,
+    generarReporteExcelDesdeDatos,
     obtenerComprasFacturadasRCV,
     generarRCVComprasTXT,
     generarRCVComprasExcel

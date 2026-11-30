@@ -520,6 +520,27 @@ const migraciones = [
             );
             CREATE INDEX IF NOT EXISTS dispositivos_pos_desafios_expira_idx ON dispositivos_pos_desafios (expira_en);
         `
+    },
+    {
+        version: 7,
+        sql: `
+            CREATE TABLE correos_cierre (
+                caja_id BIGINT NOT NULL REFERENCES cajas (id),
+                veces_reabierta INTEGER NOT NULL CHECK (veces_reabierta >= 0),
+                datos JSONB,
+                message_id TEXT NOT NULL UNIQUE,
+                intentos INTEGER NOT NULL DEFAULT 0,
+                disponible_en TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                reserva_token UUID,
+                destinatarios_pendientes TEXT[],
+                enviado_en TIMESTAMPTZ,
+                ultimo_error TEXT,
+                PRIMARY KEY (caja_id, veces_reabierta),
+                CHECK ((enviado_en IS NULL) = (datos IS NOT NULL))
+            );
+            CREATE INDEX correos_cierre_disponibles_idx
+                ON correos_cierre (disponible_en, caja_id, veces_reabierta) WHERE enviado_en IS NULL;
+        `
     }
 ];
 

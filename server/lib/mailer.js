@@ -355,29 +355,31 @@ function construirHtmlCierre({ caja, negocio, metricas }) {
 `;
 }
 
-async function enviarNotificacionCierreCaja(cajaId) {
+async function enviarNotificacionCierreCaja(cajaId, { trabajo, comprobarReserva } = {}) {
     try {
-        const cfg = await obtenerConfiguracionEmail();
+        const cfg = await obtenerConfiguracionEmail({ permitirSmtpInactivo: !trabajo });
+        if (trabajo && !cfg.activo) return { enviado: false, motivo: 'smtp_inactivo' };
         if (!tieneConfiguracionEmail(cfg)) {
             console.log(`[Mailer] Notificación de cierre omitida: Credenciales SMTP o destinatarios no configurados.`);
             return { enviado: false, motivo: 'no_configurado' };
         }
 
-        const { obtenerDatosCierreParaNotificacion, generarReporteExcel } = require('../queries');
-        const datos = await obtenerDatosCierreParaNotificacion(cajaId);
+        const { obtenerDatosCierreParaNotificacion } = require('../repositories/cajas.repo');
+        const { generarReporteExcel, generarReporteExcelDesdeDatos } = require('../repositories/reportes.repo');
+        const datos = trabajo ? trabajo.datos.cierre : await obtenerDatosCierreParaNotificacion(cajaId);
         if (!datos) {
             console.warn(`[Mailer] No se encontraron datos para la caja ID ${cajaId}`);
             return { enviado: false, motivo: 'caja_no_encontrada' };
         }
 
-        const bufferExcel = await generarReporteExcel(cajaId, { usuarioGenerador: datos.caja.cajero_nombre || 'Sistema Cierre' });
-        const transporter = crearTransporter(cfg);
-
         const nombreNegocio = datos.negocio?.nombre_negocio || 'POS';
         const asunto = `📊 Cierre de Caja - Turno #${datos.caja.id} (${datos.caja.caja_nombre}) - ${nombreNegocio}`;
         const remitente = cfg.remitente || `"${nombreNegocio}" <${cfg.user || 'pos@local.test'}>`;
 
-        const destino = cfg.destinatarios;
+        const pendientes = trabajo?.destinatarios_pendientes;
+        const destino = pendientes
+            ? cfg.destinatarios.split(', ').filter((correo) => pendientes.includes(correo)).join(', ')
+            : cfg.destinatarios;
         if (!destino) {
             console.log(`[Mailer] Notificación de cierre omitida: No hay destinatarios verificados.`);
             return { enviado: false, motivo: 'sin_destinatarios' };
@@ -387,9 +389,18 @@ async function enviarNotificacionCierreCaja(cajaId) {
             ? datos.caja.fecha_cierre.split(' ')[0].replace(/[^0-9-]/g, '')
             : 'cierre';
 
+        const bufferExcel = trabajo
+            ? await generarReporteExcelDesdeDatos(trabajo.datos.excel)
+            : await generarReporteExcel(cajaId, { usuarioGenerador: datos.caja.cajero_nombre || 'Sistema Cierre' });
+        const transporter = crearTransporter(cfg);
+        if (comprobarReserva && !await comprobarReserva()) {
+            return { enviado: false, motivo: 'reserva_perdida' };
+        }
+
         const info = await transporter.sendMail({
             from: remitente,
             to: destino,
+            ...(trabajo && { messageId: trabajo.message_id }),
             subject: asunto,
             html: construirHtmlCierre(datos),
             attachments: [
@@ -401,6 +412,10 @@ async function enviarNotificacionCierreCaja(cajaId) {
             ]
         });
 
+        if (trabajo && info.rejected?.length) {
+            console.warn(`[Mailer] Aceptación SMTP parcial para ${trabajo.message_id}. Destinatarios rechazados: ${info.rejected.length}`);
+            return { enviado: false, motivo: 'destinatarios_rechazados', rechazados: info.rejected };
+        }
         console.log(`[Mailer] Correo de cierre de turno #${cajaId} enviado a [${enmascararEmail(destino)}]. ID: ${info.messageId}`);
         return { enviado: true, messageId: info.messageId, info };
     } catch (err) {

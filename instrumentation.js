@@ -18,5 +18,10 @@ export async function register() {
         if (typeof configurarResolver === 'function') {
             configurarResolver();
         }
+
+        const correos = await import('./server/lib/procesador-correos-cierre.js');
+        const iniciarProcesador = correos.iniciarProcesadorCorreosCierre
+            || correos.default.iniciarProcesadorCorreosCierre;
+        iniciarProcesador();
     }
 }

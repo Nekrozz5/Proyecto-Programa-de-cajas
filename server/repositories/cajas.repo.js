@@ -8,6 +8,8 @@
 const { runQuery, getQuery, allQuery, enTransaccion, redondear2, numeroNoNegativo } = require('./db');
 const { obtenerUsuarioPorId, esRolAdministrativo } = require('./auth.repo');
 const { obtenerConfiguracionNegocio } = require('./configuracion.repo');
+const { obtenerDatosReporteExcel } = require('./reportes.repo');
+const { encolarCorreoCierre } = require('./correos-cierre.repo');
 
 const fechaLocal = (columna) => `TO_CHAR(${columna} AT TIME ZONE 'America/La_Paz', 'YYYY-MM-DD HH24:MI:SS')`;
 
@@ -331,7 +333,10 @@ async function reabrirCajaConPermiso(adminId, cajaId, motivo = 'Revisión admini
 // ARQUEO CIEGO Y CIERRE DE CAJA
 // ==========================================
 
-async function cerrarCaja(cajaId, efectivoRealFisico, usuarioId = null, qrRealConciliado = null, observacionesCierre = '') {
+async function cerrarCaja(
+    cajaId, efectivoRealFisico, usuarioId = null, qrRealConciliado = null, observacionesCierre = '',
+    { notificarCierre = false } = {}
+) {
     const efectivoRealValidado = redondear2(numeroNoNegativo(efectivoRealFisico, 'El efectivo real físico'));
     const tieneQrReal = qrRealConciliado !== null && qrRealConciliado !== undefined && qrRealConciliado !== '';
     const qrRealValidado = tieneQrReal ? redondear2(numeroNoNegativo(qrRealConciliado, 'El monto QR conciliado')) : null;
@@ -432,6 +437,15 @@ async function cerrarCaja(cajaId, efectivoRealFisico, usuarioId = null, qrRealCo
                 cajaId
             ]
         );
+
+        if (notificarCierre) {
+            // El mismo cliente ve el arqueo recién escrito y mantiene bloqueada la reapertura.
+            const cierre = await obtenerDatosCierreParaNotificacion(cajaId);
+            const excel = await obtenerDatosReporteExcel(cajaId, {
+                usuarioGenerador: cierre.caja.cajero_nombre || 'Sistema Cierre'
+            });
+            await encolarCorreoCierre(cajaId, Number(caja.veces_reabierta || 0), { cierre, excel });
+        }
 
         return {
             cajaId,

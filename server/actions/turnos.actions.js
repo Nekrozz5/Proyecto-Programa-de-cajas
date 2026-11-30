@@ -7,7 +7,6 @@ import {
     cerrarCaja,
     reabrirCajaConPermiso
 } from '../repositories/cajas.repo';
-import { enviarNotificacionCierreCaja } from '../lib/mailer';
 import { registrarEgresoAction as registrarEgresoActionVentas } from './ventas.actions';
 
 const ROLES_OPERADORES = ['user', 'admin', 'propietario', 'developer'];
@@ -30,7 +29,7 @@ export async function abrirTurnoAction(datos) {
 }
 
 /**
- * Cierra un turno de operación realizando el arqueo ciego y despachando notificación por correo en background.
+ * Cierra el turno y registra el correo pendiente junto con el arqueo ciego.
  */
 export async function cerrarTurnoAction(datos) {
     return ejecutarAction(ROLES_OPERADORES, async (usuario) => {
@@ -44,17 +43,9 @@ export async function cerrarTurnoAction(datos) {
             datos.efectivoReal,
             usuario.id,
             qrReal,
-            datos.observacionesCierre || ''
+            datos.observacionesCierre || '',
+            { notificarCierre: true }
         );
-
-        // Despacho asíncrono de correo en background sin bloquear la respuesta del arqueo
-        try {
-            enviarNotificacionCierreCaja(cajaIdNum).catch((errEmail) => {
-                console.error('[Cierre] Error en despacho asíncrono de correo:', errEmail);
-            });
-        } catch (errReq) {
-            console.error('[Cierre] Error al invocar módulo mailer:', errReq);
-        }
 
         revalidatePath('/caja');
         revalidatePath('/admin');
