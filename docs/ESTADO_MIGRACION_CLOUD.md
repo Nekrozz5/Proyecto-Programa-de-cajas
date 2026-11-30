@@ -86,7 +86,8 @@ no realiza llamadas externas si no se activa explícitamente `aws`.
 ### Dispositivos POS
 
 - `dispositivos_pos` para registrar terminales por negocio.
-- Emparejamiento mediante código temporal/QR.
+- Emparejamiento mediante código temporal de un solo uso o QR. El hash del código se guarda en PostgreSQL en la base de cada tenant, por lo que otra instancia puede canjearlo dentro de los 10 minutos de vigencia.
+- Límite persistente de canjes fallidos en la base del tenant, con un máximo de 5 por IP y 20 por tenant. La ventana y el bloqueo duran 15 minutos cada uno.
 - Cajeros requieren `deviceId` y prueba criptográfica.
 - Administradores y propietarios no requieren dispositivo POS.
 - Revocación de terminales y validación del estado en cada sesión.
@@ -163,7 +164,7 @@ No guardar contraseñas reales en este documento.
 ### Dispositivos
 
 - Verificar el inicio de sesión desde la pantalla de caja. Los casos E2E de autenticación POS ejercitan el flujo por API.
-- Mover los desafíos de emparejamiento desde memoria a Redis o PostgreSQL para soportar varias instancias AWS y reinicios.
+- [x] Persistir los desafíos de emparejamiento en PostgreSQL para soportar varias instancias AWS y reinicios (migración 6).
 - Validar claves públicas durante el emparejamiento, no solo durante el login.
 
 ## Comandos de desarrollo y pruebas

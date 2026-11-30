@@ -42,8 +42,8 @@ export async function listarDispositivosAction() {
 }
 
 export async function generarCodigoEmparejamientoAction() {
-    return ejecutarAction(ROLES_ADMIN, (usuario) => {
-        const desafio = crearDesafioEmparejamiento(usuario.tenantId, usuario.id);
+    return ejecutarAction(ROLES_ADMIN, async (usuario) => {
+        const desafio = await crearDesafioEmparejamiento(usuario.tenantId, usuario.id);
         return { desafio };
     });
 }

@@ -46,3 +46,26 @@ para ver las pruebas por tenant y los datos de reversión.
 ## Cuando haya dominio
 
 TODO. Habilitar HTTPS con un certificado de ACM, actualizar `TENANT_HOST_SUFFIX` y `ALLOWED_ORIGINS` en `deploy/aws-dev.sh` y retirar la entrada de `hosts`.
+
+### IP del cliente en el login y las consultas públicas de caja
+
+Con `TRUST_PROXY=true`, `CLIENT_IP_HEADER` define la única cabecera que se
+lee para obtener la IP del cliente.
+
+| Valor | IP utilizada |
+| --- | --- |
+| `x-forwarded-for` (predeterminado si la variable está ausente) | Última entrada de `X-Forwarded-For`, que añade el ALB. |
+| `cf-connecting-ip` | Dirección de `CF-Connecting-IP` enviada por Cloudflare. |
+| `x-real-ip` | Dirección de `X-Real-IP` escrita por el proxy de confianza. |
+
+Si falta la cabecera seleccionada o su valor no contiene una IP válida en
+la posición esperada, se usa `default`. Un valor de `CLIENT_IP_HEADER`
+desconocido también usa `default` y genera un aviso una sola vez. El límite
+de login por cuenta sigue activo.
+
+Mantén `x-forwarded-for` como valor predeterminado mientras el ALB acepte
+tráfico de clientes, incluso durante las pruebas del túnel. Si ambas rutas
+están activas, una petición directa al ALB puede falsear `CF-Connecting-IP`.
+Configura `CLIENT_IP_HEADER=cf-connecting-ip` solo tras retirar el ALB o
+bloquear todo tráfico de clientes en su Security Group.
+[Cabeceras HTTP de Cloudflare](https://developers.cloudflare.com/fundamentals/reference/http-headers/)

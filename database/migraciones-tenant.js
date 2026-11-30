@@ -504,6 +504,22 @@ const migraciones = [
             CREATE INDEX IF NOT EXISTS sesiones_admin_tenant_idx ON sesiones_admin (tenant_id, usuario_id, revocada_en);
             CREATE INDEX IF NOT EXISTS sesiones_admin_expira_idx ON sesiones_admin (expira_en);
         `
+    },
+    {
+        version: 6,
+        sql: `
+            CREATE TABLE IF NOT EXISTS dispositivos_pos_desafios (
+                tenant_id UUID NOT NULL,
+                hash_codigo TEXT NOT NULL,
+                administrador_id BIGINT NOT NULL,
+                creado_en TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                expira_en TIMESTAMPTZ NOT NULL,
+                usado_en TIMESTAMPTZ,
+                PRIMARY KEY (tenant_id, hash_codigo),
+                FOREIGN KEY (tenant_id, administrador_id) REFERENCES usuarios (tenant_id, id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS dispositivos_pos_desafios_expira_idx ON dispositivos_pos_desafios (expira_en);
+        `
     }
 ];
 
