@@ -77,7 +77,7 @@ class EcsStack extends cdk.Stack {
             id: 'CloudFormation-Validate::W2509',
             reason: 'TenantSecretPrefix contiene un prefijo de nombres de Secrets Manager para IAM.'
         });
-        taskDefinition.addToTaskRolePolicy(new iam.PolicyStatement({
+        const tenantSecretPolicy = (resourceName) => new iam.PolicyStatement({
             actions: ['secretsmanager:GetSecretValue'],
             conditions: {
                 StringEqualsIfExists: { 'secretsmanager:VersionStage': 'AWSCURRENT' },
@@ -86,21 +86,68 @@ class EcsStack extends cdk.Stack {
             resources: [this.formatArn({
                 service: 'secretsmanager',
                 resource: 'secret',
-                resourceName: `${tenantSecretPrefix.valueAsString}/*`,
+                resourceName,
                 arnFormat: cdk.ArnFormat.COLON_RESOURCE_NAME
             })]
-        }));
+        });
+        const tenantSecrets = tenantSecretPolicy(`${tenantSecretPrefix.valueAsString}/*`);
+        taskDefinition.addToTaskRolePolicy(tenantSecrets);
+        const image = ecs.ContainerImage.fromEcrRepository(repository, imageTag);
+        const controlDatabase = ecs.Secret.fromSecretsManager(appSecret, 'CONTROL_DATABASE_URL');
 
         if (backupBucketName) {
             const backupBucket = s3.Bucket.fromBucketName(this, 'BackupBucket', backupBucketName);
-            taskDefinition.addToTaskRolePolicy(new iam.PolicyStatement({
-                actions: ['s3:PutObject', 's3:AbortMultipartUpload'],
-                resources: [backupBucket.arnForObjects('*')]
+            const restoreAdmin = secretsmanager.Secret.fromSecretNameV2(
+                this, 'RestoreAdminSecret', 'programa-cajas/dev/restore-admin'
+            );
+            const restoreProbeSecretName = app.node.tryGetContext('restoreProbeSecretName') ||
+                `${tenantSecretPrefix.valueAsString}/verificacion-rds`;
+            if (app.node.tryGetContext('restoreProbeSecretName') !== undefined &&
+                !/^[A-Za-z0-9_+=.@-]+(?:\/[A-Za-z0-9_+=.@-]+)*$/.test(restoreProbeSecretName)) {
+                throw new Error('restoreProbeSecretName debe ser el nombre del secreto del segundo tenant.');
+            }
+
+            const addBackupTask = (id, output, script, secrets) => {
+                const task = new ecs.FargateTaskDefinition(this, id, {
+                    cpu: 512,
+                    memoryLimitMiB: 1024
+                });
+                task.addContainer('App', {
+                    image,
+                    command: ['node', script],
+                    environment: {
+                        NODE_ENV: 'production',
+                        AWS_REGION: REGION,
+                        TENANT_SECRETS_PROVIDER: 'aws',
+                        PG_SSL: 'true',
+                        PG_POOL_MAX: '1',
+                        BACKUP_S3_BUCKET: backupBucketName
+                    },
+                    secrets: { CONTROL_DATABASE_URL: controlDatabase, ...secrets },
+                    logging: ecs.LogDriver.awsLogs({ logGroup, streamPrefix: 'app' })
+                });
+                new cdk.CfnOutput(this, output, { value: task.taskDefinitionArn });
+                return task;
+            };
+            const backupTask = addBackupTask('BackupTask', 'BackupTaskDefinitionArn', 'scripts/backup-postgres.js');
+            backupTask.addToTaskRolePolicy(tenantSecretPolicy(`${tenantSecretPrefix.valueAsString}/*`));
+            backupTask.addToTaskRolePolicy(new iam.PolicyStatement({
+                actions: ['s3:PutObject'],
+                resources: [backupBucket.arnForObjects('*/caja-backup-*.dump')],
+                conditions: { StringEquals: { 's3:x-amz-server-side-encryption': 'AES256' } }
+            }));
+            const restoreTask = addBackupTask('RestoreTask', 'RestoreTaskDefinitionArn', 'scripts/restore-postgres.js', {
+                RESTORE_DATABASE_URL: ecs.Secret.fromSecretsManager(restoreAdmin, 'connectionString')
+            });
+            restoreTask.addToTaskRolePolicy(tenantSecretPolicy(`${restoreProbeSecretName}-??????`));
+            restoreTask.addToTaskRolePolicy(new iam.PolicyStatement({
+                actions: ['s3:GetObjectVersion'],
+                resources: [backupBucket.arnForObjects('cafeteria/caja-backup-cafeteria-*.dump')]
             }));
         }
 
         const container = taskDefinition.addContainer('App', {
-            image: ecs.ContainerImage.fromEcrRepository(repository, imageTag),
+            image,
             essential: true,
             portMappings: [{ containerPort: APP_PORT }],
             stopTimeout: cdk.Duration.seconds(30),
@@ -118,14 +165,13 @@ class EcsStack extends cdk.Stack {
                 PG_POOL_MAX: '3',
                 TRUST_PROXY: 'true',
                 TENANT_HOST_SUFFIX: tenantHostSuffix,
-                ALLOWED_ORIGINS: allowedOrigins,
-                ...(backupBucketName && { BACKUP_S3_BUCKET: backupBucketName })
+                ALLOWED_ORIGINS: allowedOrigins
             },
             secrets: {
                 SESSION_SECRET: ecs.Secret.fromSecretsManager(appSecret, 'SESSION_SECRET'),
                 DEVELOPER_PASSWORD: ecs.Secret.fromSecretsManager(appSecret, 'DEVELOPER_PASSWORD'),
                 SMTP_ENCRYPTION_KEY: ecs.Secret.fromSecretsManager(appSecret, 'SMTP_ENCRYPTION_KEY'),
-                CONTROL_DATABASE_URL: ecs.Secret.fromSecretsManager(appSecret, 'CONTROL_DATABASE_URL'),
+                CONTROL_DATABASE_URL: controlDatabase,
                 NEXT_SERVER_ACTIONS_ENCRYPTION_KEY: ecs.Secret.fromSecretsManager(appSecret, 'NEXT_SERVER_ACTIONS_ENCRYPTION_KEY')
             },
             logging: ecs.LogDriver.awsLogs({ logGroup, streamPrefix: 'app' }),

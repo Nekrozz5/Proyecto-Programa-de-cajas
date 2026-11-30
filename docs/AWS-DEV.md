@@ -10,6 +10,8 @@ Ejecuta los comandos desde la raíz del repositorio en WSL.
 | Ver logs de los últimos 15 minutos | `bash deploy/aws-dev.sh logs` |
 | Crear un tenant nuevo | `bash deploy/aws-dev.sh bootstrap panaderia "Panadería Central"` |
 | Respaldar un tenant en S3 | `bash deploy/aws-dev.sh backup cafeteria` |
+| Respaldar todas las bases operativas | `bash deploy/aws-dev.sh backup --all` |
+| Comprobar el bucket S3 | `bash deploy/aws-dev.sh backup-storage status` |
 
 `up --version X.Y.Z` despliega una versión específica. `down --yes` omite la confirmación de CDK. `logs 30` muestra los últimos 30 minutos. Pasa estas opciones después del subcomando correspondiente.
 
@@ -27,11 +29,11 @@ pool de `control_plane` admite hasta cinco conexiones por proceso. El comando
 `up` despliega el stack ECS y su tarea puede leer secretos bajo
 `programa-cajas/dev/tenants/`.
 
-`backup` usa la definición de tarea del servicio ECS y toma `cafeteria` si
-omites el slug. Requiere RDS disponible y una imagen desplegada que incluya
-`pg_dump` y `scripts/backup-postgres.js`. La tarea escribe en el bucket de dev
-configurado por `up` y muestra el código de salida y los logs redactados.
-Consulta el [procedimiento de restauración y la propuesta de retención](RESPALDOS_S3.md).
+`backup` usa una tarea puntual de ECS y respalda `cafeteria` si omites el slug.
+Requiere RDS disponible, el bucket de dev y una imagen con el cliente PostgreSQL
+y los scripts de respaldo y restauración. La tarea muestra el código de salida
+y los resultados por tenant. El stack de S3 se administra por separado con
+`backup-storage`. Consulta el [procedimiento de respaldo, retención y restauración](RESPALDOS_S3.md).
 
 Si ECS está pausado con cero tareas, `up` arranca RDS y reanuda el servicio.
 El ALB conserva su costo mientras siga provisionado.
@@ -133,9 +135,9 @@ incluyen TCP/UDP `7844` para el túnel.
   los mismos clientes. Mide memoria y CPU de la tarea y de los contenedores
   bajo carga, usando Container Insights si está habilitado. Revisa margen
   frente a 1024 MiB y eventos de reinicio o falta de memoria.
-- [ ] Comprueba `bootstrap` y `backup` con la revisión de tarea que incluye
-  el conector. Estos comandos sustituyen el comando de `App` y comprueban
-  su código de salida sin esperar un conector activo.
+- [ ] Comprueba `bootstrap` con la revisión de tarea que incluye el conector.
+  Comprueba también el código de salida de `backup --all`, que usa su propia
+  definición de tarea.
 - [ ] Retira el ALB en un cambio posterior únicamente tras validar el túnel
   y confirmar que el ALB carece de tráfico de clientes durante el periodo
   de observación. Revisa `RequestCount` del ALB y sus consumidores antes

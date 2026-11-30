@@ -17,6 +17,7 @@ LOG_GROUP=/ecs/programa-cajas-dev
 NETWORK_STACK=ProgramaCajasNetworkDev
 ECR_REPOSITORY=programa-cajas
 BACKUP_BUCKET=programa-cajas-dev-tenant-backups-919800783621
+BACKUP_STACK=ProgramaCajasBackupDev
 export AWS_REGION="$REGION" AWS_DEFAULT_REGION="$REGION"
 
 die() {
@@ -107,6 +108,9 @@ cdk_context() {
     -c "imageTag=$tag" -c "appSecretArn=$secret_arn" -c "allowedCidr=$cidr"
     -c "tenantHostSuffix=$TENANT_HOST_SUFFIX" -c "allowedOrigins=$ALLOWED_ORIGINS"
     -c "backupBucketName=$BACKUP_BUCKET")
+  if [[ -n ${RESTORE_PROBE_SECRET_NAME-} ]]; then
+    cdk_args+=(-c "restoreProbeSecretName=$RESTORE_PROBE_SECRET_NAME")
+  fi
 }
 
 add_cloudflared_context() {
@@ -278,18 +282,22 @@ logs() {
 }
 
 run_ecs_task() (
-  local operacion=$1 backup_bucket
+  local operacion=$1 output=
   shift
   local cluster service alb_dns task_definition desired running vpc group subnets overrides task_arn task_id exit_code log_status=0
   local -a subnet_ids
   require_commands aws node mktemp sed
   ecs_outputs || die "El stack $ECS_STACK no está desplegado."
-  service_details
-  if [[ $operacion == backup ]]; then
-    backup_bucket=$(aws ecs describe-task-definition --task-definition "$task_definition" \
-      --query "taskDefinition.containerDefinitions[?name=='App'] | [0].environment[?name=='BACKUP_S3_BUCKET'].value | [0]" \
-      --output text) || die "No se pudo comprobar la configuración S3 de App."
-    [[ $backup_bucket == "$BACKUP_BUCKET" ]] || die "La definición de tarea del servicio debe tener configurado el bucket de respaldos de dev."
+  case "$operacion" in
+    backup) output=BackupTaskDefinitionArn ;;
+    restore) output=RestoreTaskDefinitionArn ;;
+    *) service_details ;;
+  esac
+  if [[ -n $output ]]; then
+    task_definition=$(stack_query "$ECS_STACK" "Stacks[0].Outputs[?OutputKey=='$output'].OutputValue | [0]") \
+      || die "No se pudo comprobar la definición ECS de $operacion."
+    [[ $task_definition == arn:*:ecs:us-east-2:*:task-definition/* ]] \
+      || die "Despliega la revisión de ECS que declara la tarea de $operacion."
   fi
   vpc=$(network_output VpcId) || exit 1
   group=$(network_output ApplicationSecurityGroupId) || exit 1
@@ -314,6 +322,7 @@ run_ecs_task() (
     || die "No se pudo lanzar la tarea de $operacion."
   [[ $task_arn == arn:* ]] || die "ECS no devolvió una tarea de $operacion."
   task_id=${task_arn##*/}
+  printf 'Tarea ECS %s: %s\n' "$operacion" "$task_id"
   aws ecs wait tasks-stopped --cluster "$cluster" --tasks "$task_arn" \
     || die "No se pudo confirmar que terminó la tarea $task_id."
   sleep 8
@@ -340,8 +349,50 @@ bootstrap() {
 
 backup() {
   local slug=${1-$DEFAULT_TENANT}
-  [[ $# -le 1 && -n $slug ]] || die "Uso: backup [slug]"
+  [[ $# -le 1 && ( $slug == --all || $slug =~ ^[a-z0-9][a-z0-9-]{0,62}$ ) ]] || die "Uso: backup [slug|--all]"
+  backup_preflight
   run_ecs_task backup node scripts/backup-postgres.js "$slug"
+}
+
+backup_preflight() {
+  require_commands aws docker
+  docker info >/dev/null 2>&1 || die "Docker no responde en WSL."
+  aws sts get-caller-identity --region "$REGION" >/dev/null || die "No se pudo verificar la identidad de AWS."
+}
+
+backup_storage() {
+  local operacion=${1-} consulta
+  local -a args=(--app 'node infra/bin/backup.js' --no-version-reporting -c "backupBucketName=$BACKUP_BUCKET")
+  [[ $# == 1 ]] || die "Uso: backup-storage status|diff|adopt|deploy"
+  backup_preflight
+  case "$operacion" in
+    status)
+      for consulta in get-bucket-location get-public-access-block get-bucket-policy-status \
+        get-bucket-policy get-bucket-ownership-controls get-bucket-versioning get-bucket-encryption \
+        get-bucket-lifecycle-configuration; do
+        printf '%s\n' "$consulta"
+        aws s3api "$consulta" --bucket "$BACKUP_BUCKET" --expected-bucket-owner "${BACKUP_BUCKET##*-}" || return 1
+      done
+      ;;
+    diff|adopt|deploy)
+      require_commands node npx
+      case "$operacion" in
+        diff) npx --no-install cdk diff "$BACKUP_STACK" "${args[@]}" --no-change-set ;;
+        adopt) npx --no-install cdk import "$BACKUP_STACK" "${args[@]}" -c backupImportBaseline=true ;;
+        deploy) npx --no-install cdk deploy "$BACKUP_STACK" "${args[@]}" ;;
+      esac
+      ;;
+    *) die "Uso: backup-storage status|diff|adopt|deploy" ;;
+  esac
+}
+
+backup_restore() {
+  [[ $# == 3 && $3 == --apply &&
+     $1 =~ ^cafeteria/caja-backup-cafeteria-[0-9]{8}T[0-9]{9}Z-[a-f0-9-]{36}\.dump$ &&
+     $2 != null && $2 =~ ^[a-zA-Z0-9_./+=~-]{1,1024}$ ]] \
+    || die "Uso: backup-restore <clave cafeteria> <VersionId> --apply"
+  backup_preflight
+  run_ecs_task restore node scripts/restore-postgres.js "$@"
 }
 
 help() {
@@ -351,7 +402,9 @@ down [--yes]              Elimina el stack ECS y detiene RDS.
 status                    Muestra la versión, RDS, ECS y el ALB.
 logs [minutos]            Muestra los logs recientes (15 minutos por defecto).
 bootstrap [slug] [nombre] Crea un tenant mediante una tarea puntual de ECS.
-backup [slug]             Respalda un tenant en S3 mediante ECS (cafeteria por defecto).
+backup [slug|--all]       Respalda uno o todos los tenants en S3 mediante ECS.
+backup-storage <acción>  Consulta, compara, adopta o despliega el stack S3 (status|diff|adopt|deploy).
+backup-restore <clave> <VersionId> --apply   Ensaya la restauración aislada de cafeteria mediante ECS.
 help                      Muestra esta ayuda.
 EOF
 }
@@ -360,5 +413,7 @@ command_name=${1-help}
 if [[ $# -gt 0 ]]; then shift; fi
 case "$command_name" in
   up|down|status|logs|bootstrap|backup|help) "$command_name" "$@" ;;
+  backup-storage) backup_storage "$@" ;;
+  backup-restore) backup_restore "$@" ;;
   *) die "Subcomando desconocido: $command_name. Usa help." ;;
 esac

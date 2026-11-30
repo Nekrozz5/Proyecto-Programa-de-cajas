@@ -45,6 +45,7 @@ COPY --from=builder /app/database ./database
 COPY --from=builder /app/server ./server
 COPY --from=builder /app/scripts/bootstrap-tenant.js ./scripts/bootstrap-tenant.js
 COPY --from=builder /app/scripts/backup-postgres.js ./scripts/backup-postgres.js
+COPY --from=builder /app/scripts/restore-postgres.js ./scripts/restore-postgres.js
 
 RUN chown -R node:node /app
 USER node

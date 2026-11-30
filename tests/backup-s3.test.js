@@ -37,11 +37,24 @@ test('sube el dump con prefijo del tenant, SSE-S3 y SHA-256', async (t) => {
         const bloques = [];
         for await (const bloque of Body) bloques.push(bloque);
         assert.deepEqual(Buffer.concat(bloques), contenido);
-        return { ChecksumSHA256: checksum };
+        return { ChecksumSHA256: checksum, VersionId: 'version-1' };
     });
 
-    await subirRespaldoS3({ cliente: { send }, bucket, slug, archivo });
+    assert.deepEqual(await subirRespaldoS3({ cliente: { send }, bucket, slug, archivo }), {
+        key: `${slug}/${nombre}`, versionId: 'version-1'
+    });
     assert.equal(send.mock.callCount(), 1);
+});
+
+test('rechaza una subida a un bucket sin versionado efectivo', async (t) => {
+    const archivo = await prepararArchivo(t);
+    for (const VersionId of [undefined, 'null']) {
+        const cliente = { async send() { return { ChecksumSHA256: checksum, VersionId }; } };
+        await assert.rejects(
+            subirRespaldoS3({ cliente, bucket, slug, archivo }),
+            { message: 'S3 no confirmó una versión del respaldo PostgreSQL.' }
+        );
+    }
 });
 
 test('rechaza el fallo de subida y oculta rutas, URLs y credenciales', async (t) => {

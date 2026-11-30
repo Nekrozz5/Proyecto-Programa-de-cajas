@@ -169,3 +169,78 @@ reinicio automático de RDS el 6 de diciembre de 2026 a las `00:25:15 UTC`.
 El rol IAM temporal fue eliminado y las dos revisiones del ejecutor quedaron
 en `DELETE_IN_PROGRESS`, sin tareas en ejecución. Se conservaron los dos
 tenants y el respaldo versionado. El ALB de desarrollo sigue provisionado.
+
+## Validación de respaldos por tenant en S3 del 30 de noviembre de 2026
+
+Las horas de esta sección se expresan en UTC. La operación se ejecutó desde
+WSL2 en `/home/jairo/proyectos/programa-cajas` con Docker 29.9.3 y el perfil
+del proyecto para `us-east-2`.
+
+### Almacenamiento y despliegue
+
+- S3 devolvió `NoSuchLifecycleConfiguration` antes del cambio. El bucket
+  contenía una versión histórica de `cafeteria` del 29 de noviembre.
+- Se importaron el bucket y su política `RequireTLS` en
+  `ProgramaCajasBackupDev`. Se corrigió el primer intento de actualización,
+  que había intentado crear la política ya existente. El diff posterior a la
+  importación de la política solo añadió el lifecycle al bucket.
+- A las 16:30:08 CloudFormation registró la actualización. Terminó en
+  `UPDATE_COMPLETE` con protección de terminación. S3 confirmó las cuatro
+  opciones de bloqueo público, `IsPublic=false`, `RequireTLS`, versionado
+  `Enabled`, `AES256`, bloqueo de SSE-C y lifecycle de 90/30/7 días con
+  limpieza de marcadores expirados.
+- Next.js compiló dentro del build Docker autorizado. ECR publicó `v3.3.3`
+  a las 16:28:59 con digest
+  `sha256:9359c29ee2806f2bbb2eade61b42406481f941582e87663affbac1f17a83a178`.
+- Pasaron `bash -n`, `node --check`, la síntesis de ambos stacks y
+  `git diff --check`. Las comprobaciones de entrada rechazaron la restauración
+  sin `--apply` y el lote sin `BACKUP_S3_BUCKET` antes de conectarse.
+- La revisión de ECS se desplegó y el servicio alcanzó una tarea deseada y una
+  activa. Se verificó por `HeadObject` que la versión histórica de
+  `cafeteria` sigue accesible, con 101.269 bytes y SSE-S3.
+- La tarea `8c1bf72a9a4c4d4a97a02d90508d2fb5` verificó a las 16:35:13.749
+  que el rol de mantenimiento se conecta a `postgres` con `CREATEDB` y
+  carece de acceso de lectura a la tabla del registro central.
+
+### Respaldo de las bases operativas
+
+La tarea `94949284b01d44f19d8b36181cca89df` terminó con código 0. Registró
+2 éxitos y 0 fallos bajo la ejecución
+`20261130T163510170Z-d5d36a86-906e-4f8c-8475-04d48cba30ff`.
+Ambos objetos tienen la clave `<slug>/caja-backup-<slug>-<ejecución>.dump`.
+Una consulta independiente a S3 confirmó las versiones, `AES256` y el
+SHA-256 almacenado. S3 registró ambos objetos a las 16:35:12.
+
+| Tenant | VersionId | Bytes | SHA-256 en base64 |
+| --- | --- | ---: | --- |
+| `cafeteria` | `ECs_HJORKgNS33tTAE0lpucUzzHsS77i` | 101357 | `+XtKIR6Lv8/ri2xts/YeSCeOGdoL5GinPgqFcOcf+VQ=` |
+| `verificacion-rds` | `1tUN36jeNUS5yyKi5xfdVbiWaLgWLndU` | 138719 | `x7TImuwbC/bEj+YUJlhJNWbt1GfQyFztWwD17cJkMuM=` |
+
+### Restauración aislada y continuidad
+
+La tarea `29a9d13814b848e49c8295f92d541b9b` terminó con código 0. A las
+16:37:25.689 verificó el SHA-256 de la versión `ECs_HJORKgNS33tTAE0lpucUzzHsS77i`
+descargada de S3. Restauró en
+`restore_cafeteria_27e0d5812dae49b6913eb7449cec6a15`,
+con `pg_restore` entre las 16:37:26.092 y las 16:37:26.665. El resultado
+confirmó cinco migraciones, presencia de cajas, un usuario muestreado de
+`cafeteria` y cero usuarios de otros tenants. La base temporal se eliminó a
+las 16:37:26.796.
+
+La consulta con el rol de aplicación de `verificacion-rds` verificó la
+identidad de la base, una caja activa y la presencia de usuarios propios.
+
+| Fase | Inicio UTC | Fin UTC | Resultado |
+| --- | --- | --- | --- |
+| Antes de la restauración | 16:37:25.727 | 16:37:25.760 | OK |
+| Durante la transacción de restauración | 16:37:26.369 | 16:37:26.370 | OK |
+| Durante la misma transacción de restauración | 16:37:26.624 | 16:37:26.625 | OK |
+| Después de la restauración | 16:37:26.698 | 16:37:26.701 | OK |
+| Después de eliminar la base temporal | 16:37:26.829 | 16:37:26.859 | OK |
+
+### Estado al cierre
+
+ECS quedó con 0 tareas deseadas y 0 activas. RDS quedó en `stopped` a las
+16:44:05. Una consulta posterior confirmó que las dos versiones nuevas
+seguían accesibles en S3 con RDS detenido. Se conservaron los stacks,
+las definiciones de tarea y el rol de mantenimiento.

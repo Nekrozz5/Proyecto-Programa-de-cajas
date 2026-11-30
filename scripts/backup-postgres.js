@@ -62,12 +62,13 @@ async function podarRespaldos(directorio, prefijo, maximo) {
 }
 
 async function subirRespaldoS3({ cliente, bucket, slug, archivo }) {
+    const key = `${validarSlug(slug)}/${basename(archivo)}`;
     let cuerpo;
     let respuesta;
     let checksum;
     try {
-        const key = `${validarSlug(slug)}/${basename(archivo)}`;
         const { size } = await stat(archivo);
+        if (size > 5 * 1024 ** 3) throw new ErrorBackup('El dump supera el límite de 5 GiB de una subida individual a S3.');
         const hash = createHash('sha256');
         for await (const bloque of createReadStream(archivo)) hash.update(bloque);
         checksum = hash.digest('base64');
@@ -81,7 +82,8 @@ async function subirRespaldoS3({ cliente, bucket, slug, archivo }) {
             ChecksumAlgorithm: 'SHA256',
             ChecksumSHA256: checksum
         }));
-    } catch {
+    } catch (error) {
+        if (error instanceof ErrorBackup) throw error;
         throw new ErrorBackup('No se pudo subir el respaldo PostgreSQL a S3.');
     } finally {
         cuerpo?.destroy();
@@ -89,24 +91,32 @@ async function subirRespaldoS3({ cliente, bucket, slug, archivo }) {
     if (respuesta?.ChecksumSHA256 !== checksum) {
         throw new ErrorBackup('S3 no confirmó el SHA-256 del respaldo PostgreSQL.');
     }
+    if (!respuesta.VersionId || respuesta.VersionId === 'null') {
+        throw new ErrorBackup('S3 no confirmó una versión del respaldo PostgreSQL.');
+    }
+    return { key, versionId: respuesta.VersionId };
 }
 
-async function respaldarTenant(slug) {
-    const normalizado = validarSlug(slug);
+function nuevaEjecucion() {
+    return `${new Date().toISOString().replace(/[-:.]/g, '')}-${randomUUID()}`;
+}
+
+async function generarRespaldo(tenant, ejecucion) {
+    const normalizado = validarSlug(tenant.slug);
     const bucket = process.env.BACKUP_S3_BUCKET?.trim();
     const conservarLocal = !bucket || process.env.BACKUP_KEEP_LOCAL === 'true';
     const region = process.env.AWS_REGION?.trim();
     if (bucket && !region) throw new ErrorBackup('AWS_REGION es obligatoria para respaldar en S3.');
-    const tenant = await obtenerTenantPorSlug(normalizado);
-    if (!tenant) throw new ErrorBackup('El tenant solicitado debe estar registrado y activo.');
     const pool = await obtenerPoolTenant(tenant);
     if (pool === obtenerPool(process.env.CONTROL_DATABASE_URL)) {
         throw new ErrorBackup('El tenant requiere una base operativa separada del registro de control.');
     }
-    const { rows: [base] } = await pool.query(
-        "SELECT current_database() AS nombre, to_regclass('control_tenants') IS NOT NULL AS control"
-    );
-    if (base.control || base.nombre !== tenant.database_name) {
+    const { rows: [base] } = await pool.query(`
+        SELECT current_database() AS nombre,
+               to_regclass('public.control_tenants') IS NOT NULL AS control,
+               EXISTS (SELECT 1 FROM public.usuarios WHERE tenant_id <> $1) AS usuarios_ajenos
+    `, [tenant.tenant_id]);
+    if (base.control || base.usuarios_ajenos || base.nombre !== tenant.database_name) {
         throw new ErrorBackup('La conexión operativa no coincide con el registro del tenant.');
     }
     const maximo = Number(process.env.MAX_BACKUPS_LOCAL ?? 30);
@@ -118,12 +128,11 @@ async function respaldarTenant(slug) {
     await mkdir(directorio, { recursive: true, mode: 0o700 });
     const temporal = await mkdtemp(join(directorio, '.pg-dump-'));
     const prefijo = `caja-backup-${normalizado}-`;
-    const fecha = new Date().toISOString().replace(/[-:.]/g, '');
-    const nombre = `${prefijo}${fecha}-${randomUUID()}.dump`;
+    const nombre = `${prefijo}${ejecucion}.dump`;
     const archivo = join(temporal, nombre);
     const destino = join(directorio, nombre);
     let generado = false;
-    let verificadoEnS3 = false;
+    let objeto;
     try {
         const { env, database } = await prepararConexion(pool.options.connectionString, temporal);
         if (database !== base.nombre) throw new ErrorBackup('La base de pg_dump no coincide con el registro del tenant.');
@@ -134,15 +143,14 @@ async function respaldarTenant(slug) {
         if (bucket) {
             const cliente = new S3Client({ region });
             try {
-                await subirRespaldoS3({ cliente, bucket, slug: normalizado, archivo });
-                verificadoEnS3 = true;
+                objeto = await subirRespaldoS3({ cliente, bucket, slug: normalizado, archivo });
             } finally {
                 cliente.destroy();
             }
         }
     } finally {
         try {
-            if (generado && (conservarLocal || !verificadoEnS3)) await rename(archivo, destino);
+            if (generado && (conservarLocal || !objeto)) await rename(archivo, destino);
         } finally {
             await rm(temporal, { recursive: true, force: true });
         }
@@ -151,33 +159,80 @@ async function respaldarTenant(slug) {
         try {
             await podarRespaldos(directorio, prefijo, maximo);
         } catch {
-            console.warn('El respaldo se generó, pero no se completó la retención local.');
+            console.warn(`[${normalizado}] No se completó la retención local.`);
         }
     }
 
     const control = obtenerPool(process.env.CONTROL_DATABASE_URL);
-    await control.query(`
+    const { rowCount } = await control.query(`
         UPDATE control_tenants
         SET ultimo_backup_exitoso = CURRENT_TIMESTAMP,
             actualizado_en = CURRENT_TIMESTAMP
-        WHERE tenant_id = $1
-    `, [tenant.tenant_id]);
-    return conservarLocal ? destino : null;
+        WHERE tenant_id = $1 AND slug = $2 AND database_name = $3
+    `, [tenant.tenant_id, normalizado, base.nombre]);
+    if (rowCount !== 1) throw new ErrorBackup('El registro del tenant cambió durante el respaldo.');
+    return { archivo: conservarLocal ? destino : null, objeto };
+}
+
+async function buscarTenant(slug) {
+    const tenant = await obtenerTenantPorSlug(slug);
+    if (!tenant) throw new ErrorBackup('El tenant solicitado debe estar registrado y activo.');
+    return tenant;
+}
+
+async function respaldarTenant(slug) {
+    const { archivo } = await generarRespaldo(await buscarTenant(slug), nuevaEjecucion());
+    return archivo;
+}
+
+async function ejecutarRespaldos(argumento) {
+    const todos = argumento === '--all';
+    if (todos && !process.env.BACKUP_S3_BUCKET?.trim()) {
+        throw new ErrorBackup('El respaldo de todos los tenants requiere BACKUP_S3_BUCKET.');
+    }
+    const ejecucion = nuevaEjecucion();
+    const tenants = todos
+        ? (await obtenerPool(process.env.CONTROL_DATABASE_URL).query(`
+            SELECT tenant_id, slug, database_name, database_secret_ref
+            FROM public.control_tenants
+            WHERE estado IN ('activo', 'suspendido') OR schema_version > 0
+            ORDER BY slug
+        `)).rows
+        : [await buscarTenant(validarSlug(argumento))];
+    if (!tenants.length) throw new ErrorBackup('El registro no contiene bases operativas para respaldar.');
+
+    let exitosos = 0;
+    for (const tenant of tenants) {
+        let slug = '(slug inválido)';
+        try {
+            slug = validarSlug(tenant.slug);
+            const { archivo, objeto } = await generarRespaldo(tenant, ejecucion);
+            console.log(JSON.stringify({
+                ejecucion, tenant: slug, estado: 'ok',
+                ...(objeto || { archivo: basename(archivo) })
+            }));
+            exitosos += 1;
+        } catch (error) {
+            console.error(JSON.stringify({
+                ejecucion, tenant: slug, estado: 'error',
+                motivo: error instanceof ErrorBackup ? error.message : 'Falló el respaldo PostgreSQL.'
+            }));
+        }
+    }
+    console.log(JSON.stringify({ ejecucion, total: tenants.length, exitosos, fallidos: tenants.length - exitosos }));
+    if (exitosos !== tenants.length) process.exitCode = 1;
 }
 
 if (require.main === module) {
     if (process.argv.length !== 3) {
-        console.error('Uso: npm run backup -- <slug>');
+        console.error('Uso: npm run backup -- <slug|--all>');
         process.exitCode = 1;
     } else {
         Promise.resolve().then(() => {
             configurarResolverSecretsManagerDesdeEntorno();
-            return respaldarTenant(process.argv[2]);
+            return ejecutarRespaldos(process.argv[2]);
         })
             .finally(cerrarPoolsPostgres)
-            .then((archivo) => console.log(process.env.BACKUP_S3_BUCKET?.trim()
-                ? 'Respaldo lógico PostgreSQL verificado en S3.'
-                : `Respaldo lógico PostgreSQL generado en ${archivo}`))
             .catch((error) => {
                 console.error(error instanceof ErrorBackup ? error.message : 'No se pudo generar el respaldo PostgreSQL.');
                 process.exitCode = 1;
@@ -185,4 +240,4 @@ if (require.main === module) {
     }
 }
 
-module.exports = { respaldarTenant, subirRespaldoS3 };
+module.exports = { prepararConexion, respaldarTenant, subirRespaldoS3 };
