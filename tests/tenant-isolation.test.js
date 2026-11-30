@@ -4,14 +4,17 @@ const crypto = require('node:crypto');
 const bcrypt = require('bcryptjs');
 const { setTimeout: esperar } = require('node:timers/promises');
 const { conBasesPostgres } = require('./postgres-fixture');
+const { ejecutarMigracionesControl } = require('../database/migraciones-control');
 const { ejecutarMigracionesEnPool } = require('../database/migraciones-tenant');
+const { crearTenant } = require('../server/tenancy/tenant-registry');
 
 const {
     verificarPruebaDispositivo,
     obtenerEstadoDispositivoParaSesion,
-    verificarUsuarioEnTenant
+    verificarUsuarioEnTenant,
+    crearUsuarioEnTenant
 } = require('../server/repositories/auth.repo');
-const { crearTokenSesion, verificarTokenSesion } = require('../server/lib/sesion');
+const { crearTokenSesion, verificarTokenSesion, revocarSesionesAdministrativas } = require('../server/lib/sesion');
 
 const TENANT_A = '11111111-1111-4111-8111-111111111111';
 const TENANT_B = '22222222-2222-4222-8222-222222222222';
@@ -107,14 +110,42 @@ prueba('3. un cajero no puede reutilizar credenciales o dispositivo en otro tena
     );
 });
 
-prueba('4. el propietario puede iniciar sesión sin dispositivo POS registrado', async () => {
-    const { tenantId, id } = { tenantId: TENANT_A, id: 99 };
-    const token = await crearTokenSesion({ id, nombre: 'Propietario A', rol: 'propietario', tenantId });
-    const payload = await verificarTokenSesion(token);
+test('4. el propietario puede iniciar sesión sin dispositivo POS registrado', { timeout: 30_000 }, async (t) => {
+    const variables = ['CONTROL_DATABASE_URL', 'TENANT_DATABASE_URLS_JSON', 'SESSION_SECRET'];
+    const entornoAnterior = variables.map((nombre) => [nombre, process.env[nombre]]);
+    t.after(() => {
+        for (const [nombre, valor] of entornoAnterior) {
+            if (valor === undefined) delete process.env[nombre];
+            else process.env[nombre] = valor;
+        }
+    });
 
-    assert.equal(payload.id, id);
-    assert.equal(payload.tenantId, tenantId);
-    assert.equal(payload.deviceId, undefined);
+    await conBasesPostgres(['control', 'a'], async ({ a }, plan) => {
+        const slug = 'propietario-prueba';
+        process.env.CONTROL_DATABASE_URL = plan.control.url;
+        process.env.TENANT_DATABASE_URLS_JSON = JSON.stringify({ [slug]: plan.a.url });
+        process.env.SESSION_SECRET = crypto.randomBytes(32).toString('hex');
+        await ejecutarMigracionesControl();
+        await ejecutarMigracionesEnPool(a);
+
+        const { tenant_id: tenantId } = await crearTenant({ nombre: 'Negocio A', slug, databaseName: plan.a.base });
+        const nombre = 'Propietario A';
+        const rol = 'propietario';
+        const clave = `A1${crypto.randomBytes(16).toString('hex')}`;
+        const id = Number(await crearUsuarioEnTenant(a, tenantId, nombre, 'propietario-a', clave, rol));
+        const usuario = { id, nombre, rol, tenantId };
+        await assert.rejects(crearTokenSesion({ ...usuario, tenantId: TENANT_B }), /sin acceso al tenant/);
+
+        const token = await crearTokenSesion(usuario);
+        const payload = await verificarTokenSesion(token);
+        assert.equal(payload?.id, id);
+        assert.equal(payload.tenantId, tenantId);
+        assert.equal(payload.deviceId, undefined);
+        assert.ok(payload.sid);
+
+        await revocarSesionesAdministrativas(tenantId, id);
+        assert.equal(await verificarTokenSesion(token), null);
+    });
 });
 
 prueba('5. revocar el dispositivo invalida una sesión de cajero previamente abierta', async ({ pool, terminalA }) => {
