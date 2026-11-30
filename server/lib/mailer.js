@@ -15,7 +15,7 @@ function configurarTransporterPrueba(transporter = null) {
     transporterOverride = transporter;
 }
 
-async function obtenerConfiguracionEmail() {
+async function obtenerConfiguracionEmail({ permitirSmtpInactivo = true } = {}) {
     const [dbSmtp, dbDestinatarios] = await Promise.all([
         obtenerConfiguracionSmtp(),
         listarCorreosNotificacionVerificados()
@@ -33,7 +33,11 @@ async function obtenerConfiguracionEmail() {
     const user = (dbSmtp && dbSmtp.usuario && String(dbSmtp.usuario).trim())
         ? String(dbSmtp.usuario).trim()
         : String(process.env.SMTP_USER || '').trim();
-    const pass = dbSmtp?.password ? await obtenerPasswordSmtp() : String(process.env.SMTP_PASS || '').trim();
+    const activo = dbSmtp ? (dbSmtp.activo === 1) : true;
+    let pass = '';
+    if (activo || permitirSmtpInactivo) {
+        pass = dbSmtp?.password ? await obtenerPasswordSmtp() : String(process.env.SMTP_PASS || '').trim();
+    }
     const remitenteNombre = (dbSmtp && dbSmtp.remitente_nombre && String(dbSmtp.remitente_nombre).trim())
         ? String(dbSmtp.remitente_nombre).trim()
         : '';
@@ -43,8 +47,6 @@ async function obtenerConfiguracionEmail() {
     const remitente = remitenteNombre
         ? `"${remitenteNombre}" <${user || 'pos@local.test'}>`
         : String(process.env.EMAIL_REMITENTE || '').trim();
-
-    const activo = dbSmtp ? (dbSmtp.activo === 1) : true;
 
     return { host, port, secure, user, pass, destinatarios, remitente, remitenteNombre, activo };
 }
@@ -73,9 +75,9 @@ function enmascararEmail(emailStr) {
 }
 
 async function verificarEstadoEmail() {
-    const cfg = await obtenerConfiguracionEmail();
+    const cfg = await obtenerConfiguracionEmail({ permitirSmtpInactivo: false });
     return {
-        configurado: tieneConfiguracionEmail(cfg),
+        configurado: cfg.activo && tieneConfiguracionEmail(cfg),
         host: cfg.host,
         port: cfg.port,
         user: cfg.user ? enmascararEmail(cfg.user) : '',
