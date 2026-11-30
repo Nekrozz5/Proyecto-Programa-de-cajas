@@ -2,8 +2,8 @@ import { NextResponse } from 'next/server';
 import { obtenerIpCliente } from '../../../../server/lib/ip-cliente';
 import { exigirUsuarioSesion } from '../../../../server/lib/sesion';
 import { obtenerContextoTenantDesdeRequest, ejecutarConContextoTenant } from '../../../../server/tenancy/tenant-context';
-import { crearDesafioEmparejamiento, canjearDesafioEmparejamientoConLimite } from '../../../../server/tenancy/device-auth';
-import { emparejarDispositivo, obtenerEstadoDispositivo } from '../../../../server/repositories/dispositivos.repo';
+import { crearDesafioEmparejamiento, confirmarEmparejamiento } from '../../../../server/tenancy/device-auth';
+import { obtenerEstadoDispositivo } from '../../../../server/repositories/dispositivos.repo';
 
 export const dynamic = 'force-dynamic';
 
@@ -35,15 +35,15 @@ export async function POST(request) {
         if (accion === 'emparejar' || accion === 'activar') {
             const codigo = body.codigo || body.codigoEmparejamiento;
             const ip = obtenerIpCliente(request);
-            const dispositivo = await ejecutarConContextoTenant(contexto, async () => {
-                const desafio = await canjearDesafioEmparejamientoConLimite({ codigo, tenantId: contexto.tenantId, ip });
-                return emparejarDispositivo({
+            const dispositivo = await ejecutarConContextoTenant(contexto, () =>
+                confirmarEmparejamiento({
+                    codigo,
                     tenantId: contexto.tenantId,
-                    administradorId: desafio.administradorId,
+                    ip,
                     nombre: body.nombre,
                     clavePublica: body.clavePublica || body.clave_publica
-                });
-            });
+                })
+            );
             return respuesta({ ok: true, dispositivo });
         }
 

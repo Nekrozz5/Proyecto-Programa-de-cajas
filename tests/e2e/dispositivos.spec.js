@@ -75,6 +75,24 @@ function loginCajero(request, datos = {}) {
 }
 
 test.describe('Aislamiento de tenants y dispositivos POS', () => {
+  test('una confirmación fallida permite activar con el mismo código', async ({ api, playwright, baseURL }) => {
+    const codigo = await crearCodigoEmparejamiento(playwright, baseURL);
+    const { publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+    const datos = {
+      accion: 'emparejar',
+      codigo,
+      clavePublica: publicKey.export({ type: 'spki', format: 'pem' }),
+    };
+
+    const fallida = await api.post('/api/auth/device', { data: datos });
+    expect(fallida.status()).toBe(400);
+    expect(await fallida.json()).toMatchObject({ ok: false, error: 'El nombre de la terminal es obligatorio.' });
+
+    const exitosa = await api.post('/api/auth/device', { data: { ...datos, nombre: 'Terminal tras corregir nombre' } });
+    expect(exitosa.status()).toBe(200);
+    expect(await exitosa.json()).toMatchObject({ ok: true, dispositivo: { estado: 'activo' } });
+  });
+
   test('la pantalla de caja inicia sesión con nombre de usuario y prueba del dispositivo', async ({ page, playwright, baseURL }) => {
     await page.goto('/');
     await expect(page.getByRole('link', { name: 'Ir a Caja (Ventas)' })).toBeVisible({ timeout: 15_000 });

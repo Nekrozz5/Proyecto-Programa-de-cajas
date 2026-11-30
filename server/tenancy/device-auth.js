@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const { esProduccion, exigirSecretoSesionProduccion } = require('../lib/secretos');
 const { getQuery, runQuery, enTransaccion } = require('../repositories/db');
+const { emparejarDispositivo } = require('../repositories/dispositivos.repo');
 const {
     consultarEnTenantActual,
     verificarBloqueoPersistente,
@@ -12,6 +13,7 @@ const { exigirContextoTenant } = require('./tenant-context');
 const CHALLENGE_TTL_MS = 10 * 60 * 1000;
 const CHALLENGE_LENGTH = 8;
 const MAX_DESAFIOS_VIGENTES = 50;
+const LOTE_LIMPIEZA_DESAFIOS = 100;
 const MAX_REINTENTOS_COLISION = 5;
 const ADMINISTRADOR_INVALIDO = 'Administrador inválido para el desafío de emparejamiento.';
 const CODIGO_NO_CANJEABLE = 'Código de emparejamiento inválido, expirado o perteneciente a otro tenant.';
@@ -49,9 +51,17 @@ function hashCodigo(tenant, codigo, secreto) {
 
 function purgarDesafios(tenant) {
     return runQuery(`
-        DELETE FROM dispositivos_pos_desafios
-        WHERE tenant_id = $1 AND expira_en <= CURRENT_TIMESTAMP
-    `, [tenant]);
+        DELETE FROM dispositivos_pos_desafios AS desafio
+        USING (
+            SELECT hash_codigo
+            FROM dispositivos_pos_desafios
+            WHERE tenant_id = $1 AND expira_en <= statement_timestamp()
+            ORDER BY expira_en
+            LIMIT $2
+            FOR UPDATE SKIP LOCKED
+        ) AS vencido
+        WHERE desafio.tenant_id = $1 AND desafio.hash_codigo = vencido.hash_codigo
+    `, [tenant, LOTE_LIMPIEZA_DESAFIOS]);
 }
 
 async function crearDesafioEmparejamiento(tenantId, administradorId) {
@@ -73,15 +83,16 @@ async function crearDesafioEmparejamiento(tenantId, administradorId) {
             await purgarDesafios(tenant);
             const { total } = await getQuery(`
                 SELECT COUNT(*)::int AS total FROM dispositivos_pos_desafios
-                WHERE tenant_id = $1 AND usado_en IS NULL AND expira_en > CURRENT_TIMESTAMP
+                WHERE tenant_id = $1 AND usado_en IS NULL AND expira_en > statement_timestamp()
             `, [tenant]);
             if (total >= MAX_DESAFIOS_VIGENTES) return null;
 
             for (let intento = 0; intento <= MAX_REINTENTOS_COLISION; intento += 1) {
                 const codigo = String(crypto.randomInt(0, 10 ** CHALLENGE_LENGTH)).padStart(CHALLENGE_LENGTH, '0');
                 const fila = await getQuery(`
-                    INSERT INTO dispositivos_pos_desafios (tenant_id, hash_codigo, administrador_id, expira_en)
-                    VALUES ($1, $2, $3, CURRENT_TIMESTAMP + $4::double precision * INTERVAL '1 millisecond')
+                    INSERT INTO dispositivos_pos_desafios (tenant_id, hash_codigo, administrador_id, creado_en, expira_en)
+                    VALUES ($1, $2, $3, statement_timestamp(),
+                            statement_timestamp() + $4::double precision * INTERVAL '1 millisecond')
                     ON CONFLICT DO NOTHING
                     RETURNING expira_en
                 `, [tenant, hashCodigo(tenant, codigo, secreto), adminId, CHALLENGE_TTL_MS]);
@@ -103,20 +114,17 @@ async function crearDesafioEmparejamiento(tenantId, administradorId) {
     return desafio;
 }
 
-async function consumirDesafioEmparejamiento(codigo, tenantId) {
-    const codigoNormalizado = normalizarCodigo(codigo);
-    const tenant = normalizarTenantId(tenantId);
-    if (tenant !== exigirContextoTenant().tenantId.toLowerCase()) throw new Error(CODIGO_NO_CANJEABLE);
-    const hash = hashCodigo(tenant, codigoNormalizado, obtenerClaveHmac());
-    const desafio = await enTransaccion(async () => {
-        await purgarDesafios(tenant);
-        return getQuery(`
-            UPDATE dispositivos_pos_desafios
-            SET usado_en = CURRENT_TIMESTAMP
-            WHERE tenant_id = $1 AND hash_codigo = $2 AND usado_en IS NULL AND expira_en > CURRENT_TIMESTAMP
-            RETURNING administrador_id, creado_en, expira_en
-        `, [tenant, hash]);
-    });
+function marcarDesafioUsado(codigo, tenant) {
+    const hash = hashCodigo(tenant, codigo, obtenerClaveHmac());
+    return getQuery(`
+        UPDATE dispositivos_pos_desafios
+        SET usado_en = clock_timestamp()
+        WHERE tenant_id = $1 AND hash_codigo = $2 AND usado_en IS NULL AND expira_en > clock_timestamp()
+        RETURNING administrador_id, creado_en, expira_en
+    `, [tenant, hash]);
+}
+
+function identificarDesafio(desafio, tenant) {
     if (!desafio) throw new Error(CODIGO_NO_CANJEABLE);
 
     return {
@@ -127,7 +135,18 @@ async function consumirDesafioEmparejamiento(codigo, tenantId) {
     };
 }
 
-async function canjearDesafioEmparejamientoConLimite({ codigo, tenantId, ip = 'default' }) {
+async function consumirDesafioEmparejamiento(codigo, tenantId) {
+    const codigoNormalizado = normalizarCodigo(codigo);
+    const tenant = normalizarTenantId(tenantId);
+    if (tenant !== exigirContextoTenant().tenantId.toLowerCase()) throw new Error(CODIGO_NO_CANJEABLE);
+    const desafio = await enTransaccion(async () => {
+        await purgarDesafios(tenant);
+        return marcarDesafioUsado(codigoNormalizado, tenant);
+    });
+    return identificarDesafio(desafio, tenant);
+}
+
+async function canjearDesafioEmparejamientoConLimite({ codigo, tenantId, ip = 'default' }, confirmar = (desafio) => desafio) {
     const tenant = normalizarTenantId(tenantId);
     if (tenant !== exigirContextoTenant().tenantId.toLowerCase()) throw new Error(CODIGO_NO_CANJEABLE);
     const claveTenant = `emparejar:tenant:${tenant}`;
@@ -141,11 +160,12 @@ async function canjearDesafioEmparejamientoConLimite({ codigo, tenantId, ip = 'd
             await verificarBloqueoPersistente(consultarEnTenantActual, claveIp, LIMITE_EMPAREJAMIENTO_IP, MENSAJE_BLOQUEO);
         }
 
-        // Permite registrar el fallo incluso si una consulta del canje aborta la transacción.
+        await purgarDesafios(tenant);
+        // Permite registrar el fallo incluso si la consulta del canje aborta la transacción.
         await runQuery('SAVEPOINT consumir_desafio_pos');
         let desafio;
         try {
-            desafio = await consumirDesafioEmparejamiento(codigo, tenant);
+            desafio = identificarDesafio(await marcarDesafioUsado(normalizarCodigo(codigo), tenant), tenant);
         } catch (error) {
             await runQuery('ROLLBACK TO SAVEPOINT consumir_desafio_pos');
             await registrarFalloPersistente(consultarEnTenantActual, claveTenant, LIMITE_EMPAREJAMIENTO_TENANT);
@@ -153,18 +173,27 @@ async function canjearDesafioEmparejamientoConLimite({ codigo, tenantId, ip = 'd
             return { error };
         }
 
+        // La vinculación usa el mismo cliente transaccional que marcó el desafío.
+        const confirmado = await confirmar(desafio);
         await limpiarIntentosPersistentes(consultarEnTenantActual, claveIp);
-        return { desafio };
+        return { confirmado };
     });
 
     // Relanza el error una vez confirmados los contadores.
     if (resultado.error) throw resultado.error;
-    return resultado.desafio;
+    return resultado.confirmado;
+}
+
+function confirmarEmparejamiento({ codigo, tenantId, ip, nombre, clavePublica }) {
+    return canjearDesafioEmparejamientoConLimite({ codigo, tenantId, ip }, (desafio) =>
+        emparejarDispositivo({ tenantId, administradorId: desafio.administradorId, nombre, clavePublica })
+    );
 }
 
 module.exports = {
     CHALLENGE_TTL_MS,
     crearDesafioEmparejamiento,
     consumirDesafioEmparejamiento,
-    canjearDesafioEmparejamientoConLimite
+    canjearDesafioEmparejamientoConLimite,
+    confirmarEmparejamiento
 };

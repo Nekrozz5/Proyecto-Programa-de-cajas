@@ -1,17 +1,49 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createHmac, randomBytes } = require('node:crypto');
+const { createHmac, generateKeyPairSync, randomBytes } = require('node:crypto');
+const { fork } = require('node:child_process');
+const { once } = require('node:events');
 
 const { conBasesPostgres } = require('./postgres-fixture');
-const { cerrarPoolsPostgres } = require('../database/postgres');
 const { ejecutarMigracionesControl } = require('../database/migraciones-control');
 const { ejecutarMigracionesEnPool } = require('../database/migraciones-tenant');
 const { crearTenant } = require('../server/tenancy/tenant-registry');
 const { ejecutarConContextoTenant } = require('../server/tenancy/tenant-context');
 const { crearUsuario } = require('../server/repositories/auth.repo');
 
-const moduloDesafios = require.resolve('../server/tenancy/device-auth');
+const {
+    crearDesafioEmparejamiento,
+    consumirDesafioEmparejamiento,
+    confirmarEmparejamiento
+} = require('../server/tenancy/device-auth');
 const codigoNoCanjeable = /Código de emparejamiento inválido, expirado o perteneciente a otro tenant\./;
+
+async function ejecutarEnOtroProceso(peticion) {
+    const proceso = fork(require.resolve('./proceso-desafios-pos'), {
+        execArgv: [], stdio: ['ignore', 'ignore', 'inherit', 'ipc']
+    });
+    const salida = once(proceso, 'close');
+    try {
+        const mensaje = once(proceso, 'message', { signal: AbortSignal.timeout(10_000) });
+        proceso.send(peticion);
+        const [{ resultado, error }] = await Promise.race([
+            mensaje,
+            salida.then(() => { throw new Error('El proceso POS terminó sin responder.'); })
+        ]);
+        const [codigoSalida] = await salida;
+        assert.equal(codigoSalida, 0);
+        if (error) throw new Error(error);
+        return resultado;
+    } finally {
+        if (proceso.connected) proceso.kill();
+        await salida;
+    }
+}
+
+function datosTerminal(nombre, codigo) {
+    const { publicKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+    return { nombre, codigo, clavePublica: publicKey.export({ format: 'pem', type: 'spki' }).trim() };
+}
 
 test('desafíos POS persistidos en PostgreSQL', {
     timeout: 60_000,
@@ -19,6 +51,8 @@ test('desafíos POS persistidos en PostgreSQL', {
 }, async (t) => {
     await conBasesPostgres(['control', 'a', 'b'], async ({ a, b }, plan) => {
         process.env.CONTROL_DATABASE_URL = plan.control.url;
+        process.env.TENANCY_MODE = 'AWS_MULTI_TENANT';
+        process.env.TENANT_HOST_SUFFIX = 'localhost';
         process.env.TENANT_DATABASE_URLS_JSON = JSON.stringify({ cafeteria: plan.a.url, 'otro-negocio': plan.b.url });
         const secreto = randomBytes(32).toString('hex');
         process.env.SESSION_SECRET = secreto;
@@ -34,14 +68,18 @@ test('desafíos POS persistidos en PostgreSQL', {
             crearUsuario('Titular POS', `A1${randomBytes(12).toString('hex')}`, 'propietario')
         );
 
-        let modulo = require(moduloDesafios);
-        const crear = () => conTenant(tenantA, () => modulo.crearDesafioEmparejamiento(tenantId, administradorId));
+        const crear = () => conTenant(tenantA, () => crearDesafioEmparejamiento(tenantId, administradorId));
         const consumir = (codigo, tenant = tenantA) => conTenant(tenant, () =>
-            modulo.consumirDesafioEmparejamiento(codigo, tenant.tenant_id)
+            consumirDesafioEmparejamiento(codigo, tenant.tenant_id)
         );
+        const confirmar = (datos, tenant = tenantA) => conTenant(tenant, () =>
+            confirmarEmparejamiento({ ...datos, tenantId: tenant.tenant_id })
+        );
+        const confirmarEnOtroProceso = (datos, tenant = tenantA) =>
+            ejecutarEnOtroProceso({ accion: 'confirmar', slug: tenant.slug, datos });
         const hash = (codigo) => createHmac('sha256', secreto).update(`${tenantId}:${codigo}`).digest('hex');
 
-        await t.test('guarda solo el HMAC y permite canjear tras cerrar pools y recargar el módulo', async () => {
+        await t.test('guarda solo el HMAC y confirma en otro proceso mientras el emisor sigue activo', async () => {
             const desafio = await crear();
             assert.ok(/^\d{8}$/.test(desafio.codigo));
             assert.equal(Date.parse(desafio.expiraEn), desafio.expiraEnEpochMs);
@@ -52,23 +90,22 @@ test('desafíos POS persistidos en PostgreSQL', {
             assert.equal(rows[0].hash_codigo, hash(desafio.codigo));
             assert.equal(rows[0].usado_en, null);
 
-            await cerrarPoolsPostgres();
-            delete require.cache[moduloDesafios];
-            const moduloRecargado = require(moduloDesafios);
-            assert.notEqual(moduloRecargado, modulo);
-            modulo = moduloRecargado;
-
-            const registro = await consumir(desafio.codigo);
-            assert.deepEqual(registro, {
-                tenantId,
-                administradorId: Number(administradorId),
-                creadoEn: rows[0].creado_en.getTime(),
-                expiraEn: desafio.expiraEnEpochMs
-            });
-            assert.equal(registro.expiraEn - registro.creadoEn, 10 * 60 * 1000);
+            assert.equal(desafio.expiraEnEpochMs - rows[0].creado_en.getTime(), 10 * 60 * 1000);
+            const terminal = datosTerminal('Terminal en otro proceso', desafio.codigo);
+            const dispositivo = await confirmarEnOtroProceso(terminal);
+            assert.equal(dispositivo.tenantId, tenantId);
+            assert.equal(dispositivo.estado, 'activo');
+            assert.equal(dispositivo.clavePublica, terminal.clavePublica);
         });
 
-        await t.test('rechaza un código vencido y elimina su fila', async () => {
+        await t.test('confirma en un proceso nuevo después de que el emisor termine', async () => {
+            const { codigo } = await ejecutarEnOtroProceso({ accion: 'crear', slug: tenantA.slug, administradorId });
+            const dispositivo = await confirmarEnOtroProceso(datosTerminal('Terminal tras reinicio', codigo));
+            assert.equal(dispositivo.tenantId, tenantId);
+            assert.equal(dispositivo.estado, 'activo');
+        });
+
+        await t.test('rechaza un código vencido aunque su fila quede fuera del primer lote de limpieza', async () => {
             const { codigo } = await crear();
             const params = [tenantId, hash(codigo)];
             const vencido = await a.query(`
@@ -76,39 +113,80 @@ test('desafíos POS persistidos en PostgreSQL', {
                 WHERE tenant_id = $1 AND hash_codigo = $2
             `, params);
             assert.equal(vencido.rowCount, 1);
-            await assert.rejects(consumir(codigo), codigoNoCanjeable);
-            const { rowCount } = await a.query(`
-                SELECT 1 FROM dispositivos_pos_desafios WHERE tenant_id = $1 AND hash_codigo = $2
-            `, params);
-            assert.equal(rowCount, 0);
+            await a.query(`
+                INSERT INTO dispositivos_pos_desafios (tenant_id, hash_codigo, administrador_id, expira_en)
+                SELECT $1, lpad(n::text, 64, '0'), $2, CURRENT_TIMESTAMP - INTERVAL '2 minutes'
+                FROM generate_series(1, 101) AS lote(n)
+            `, [tenantId, administradorId]);
+            const filasVencidas = async () => (await a.query(`
+                SELECT hash_codigo FROM dispositivos_pos_desafios
+                WHERE tenant_id = $1 AND expira_en <= CURRENT_TIMESTAMP
+            `, [tenantId])).rows.map(({ hash_codigo }) => hash_codigo);
+            const terminal = datosTerminal('Terminal con código vencido', codigo);
+            await assert.rejects(confirmar(terminal), codigoNoCanjeable);
+            const pendientes = await filasVencidas();
+            assert.equal(pendientes.length, 2);
+            assert.ok(pendientes.includes(hash(codigo)));
+            await assert.rejects(confirmar(terminal), codigoNoCanjeable);
+            assert.deepEqual(await filasVencidas(), []);
         });
 
         await t.test('rechaza la reutilización de un código canjeado', async () => {
             const { codigo } = await crear();
-            await consumir(codigo);
-            await assert.rejects(consumir(codigo), codigoNoCanjeable);
+            await confirmar(datosTerminal('Primera terminal', codigo));
+            await assert.rejects(confirmar(datosTerminal('Segunda terminal', codigo)), codigoNoCanjeable);
         });
 
         await t.test('el código de A se rechaza en B y continúa vigente en A', async () => {
             const { codigo } = await crear();
-            await assert.rejects(consumir(codigo, tenantB), codigoNoCanjeable);
-            assert.equal((await consumir(codigo)).tenantId, tenantId);
+            const terminal = datosTerminal('Terminal aislada', codigo);
+            await assert.rejects(confirmarEnOtroProceso(terminal, tenantB), codigoNoCanjeable);
+            assert.equal((await confirmarEnOtroProceso(terminal)).tenantId, tenantId);
+            assert.equal((await b.query('SELECT id FROM dispositivos_pos')).rowCount, 0);
         });
 
-        await t.test('exactamente un canje concurrente tiene éxito', async () => {
+        await t.test('dos confirmaciones concurrentes solo vinculan una terminal', async () => {
             const { codigo } = await crear();
-            const resultados = await Promise.allSettled([consumir(codigo), consumir(codigo)]);
+            const terminales = [datosTerminal('Terminal paralela 1', codigo), datosTerminal('Terminal paralela 2', codigo)];
+            const resultados = await Promise.allSettled(terminales.map((terminal) => confirmarEnOtroProceso(terminal)));
             const canjeados = resultados.filter(({ status }) => status === 'fulfilled');
             const rechazados = resultados.filter(({ status }) => status === 'rejected');
             assert.equal(canjeados.length, 1);
             assert.equal(canjeados[0].value.tenantId, tenantId);
             assert.equal(rechazados.length, 1);
             assert.match(rechazados[0].reason.message, codigoNoCanjeable);
+            const { rows } = await a.query('SELECT clave_publica, estado FROM dispositivos_pos WHERE clave_publica = ANY($1)', [
+                terminales.map(({ clavePublica }) => clavePublica)
+            ]);
+            assert.deepEqual(rows, [{ clave_publica: canjeados[0].value.clavePublica, estado: 'activo' }]);
+        });
+
+        await t.test('un fallo al activar revierte el dispositivo pendiente y conserva el código', async () => {
+            const { codigo } = await crear();
+            const terminal = datosTerminal('Terminal con activación fallida', codigo);
+            await a.query(`
+                CREATE FUNCTION simular_fallo_activacion() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN RETURN NULL; END;
+                $$;
+                CREATE TRIGGER simular_fallo_activacion BEFORE UPDATE OF estado ON dispositivos_pos
+                FOR EACH ROW WHEN (NEW.estado = 'activo') EXECUTE FUNCTION simular_fallo_activacion()
+            `);
+            try {
+                await assert.rejects(confirmar(terminal), /La terminal no pudo alcanzar el estado activo/);
+                const { rows: [desafio] } = await a.query(`
+                    SELECT usado_en FROM dispositivos_pos_desafios WHERE tenant_id = $1 AND hash_codigo = $2
+                `, [tenantId, hash(codigo)]);
+                assert.equal(desafio.usado_en, null);
+                assert.equal((await a.query('SELECT id FROM dispositivos_pos WHERE clave_publica = $1', [terminal.clavePublica])).rowCount, 0);
+            } finally {
+                await a.query('DROP TRIGGER simular_fallo_activacion ON dispositivos_pos');
+            }
+            assert.equal((await confirmar(terminal)).estado, 'activo');
         });
 
         await t.test('traduce el error de la clave foránea para un administrador inexistente', async () => {
             await assert.rejects(
-                conTenant(tenantA, () => modulo.crearDesafioEmparejamiento(tenantId, Number(administradorId) + 1)),
+                conTenant(tenantA, () => crearDesafioEmparejamiento(tenantId, Number(administradorId) + 1)),
                 { message: 'Administrador inválido para el desafío de emparejamiento.' }
             );
         });

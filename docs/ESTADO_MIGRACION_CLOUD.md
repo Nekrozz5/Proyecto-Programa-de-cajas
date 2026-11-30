@@ -1,6 +1,6 @@
 # Estado de migración cloud multi-tenant
 
-Última actualización: 2026-11-28
+Última actualización: 2026-11-30
 
 ## Decisión arquitectónica
 
@@ -86,13 +86,21 @@ no realiza llamadas externas si no se activa explícitamente `aws`.
 ### Dispositivos POS
 
 - `dispositivos_pos` para registrar terminales por negocio.
-- Emparejamiento mediante código temporal de un solo uso o QR. El hash del código se guarda en PostgreSQL en la base de cada tenant, por lo que otra instancia puede canjearlo dentro de los 10 minutos de vigencia.
+- Emparejamiento mediante código temporal de un solo uso o QR. El HMAC del código se guarda en PostgreSQL en la base de cada tenant, por lo que otra instancia puede canjearlo dentro de los 10 minutos de vigencia.
 - Límite persistente de canjes fallidos en la base del tenant, con un máximo de 5 por IP y 20 por tenant. La ventana y el bloqueo duran 15 minutos cada uno.
 - Cajeros requieren `deviceId` y prueba criptográfica.
 - Administradores y propietarios no requieren dispositivo POS.
 - Revocación de terminales y validación del estado en cada sesión.
 - UI administrativa para listar, emparejar y revocar terminales.
 - Pruebas unitarias de aislamiento en `tests/tenant-isolation.test.js`.
+
+#### Riesgo 3. Emparejamiento POS en PostgreSQL
+
+- **Resuelto.** La migración aditiva 6 crea `dispositivos_pos_desafios` en la base PostgreSQL del tenant. La tabla almacena el HMAC-SHA256 del código en `hash_codigo`.
+- La confirmación consume el desafío vigente y vincula la terminal en una sola transacción del tenant. Si falla la vinculación, la transacción se revierte y el código puede volver a usarse mientras siga vigente.
+- La limpieza elimina hasta 100 desafíos vencidos por operación de emisión o canje.
+- Validación reportada por el usuario. La salida de `npm run test:all` registró 37 de 37 pasos del simulador y 9 de 9 pruebas E2E. En la ejecución específica de dispositivos POS pasaron 5 de 5 pruebas.
+- Tarjeta completada en Trello. [Emparejamiento POS en PostgreSQL](https://trello.com/c/CPaK41sK)
 
 ### PostgreSQL operativo
 
@@ -164,7 +172,6 @@ No guardar contraseñas reales en este documento.
 ### Dispositivos
 
 - Verificar el inicio de sesión desde la pantalla de caja. Los casos E2E de autenticación POS ejercitan el flujo por API.
-- [x] Persistir los desafíos de emparejamiento en PostgreSQL para soportar varias instancias AWS y reinicios (migración 6).
 - Validar claves públicas durante el emparejamiento, no solo durante el login.
 
 ## Comandos de desarrollo y pruebas
@@ -184,4 +191,4 @@ sus bases temporales.
 
 - El runtime y las pruebas del repositorio usan PostgreSQL; no se mantiene una ruta operativa para el motor anterior.
 - El tenant `demo` dispone de un flujo reproducible para demostraciones sin modificar `cafeteria`.
-- La validación ejecutable se mantiene en [docs/PRUEBAS.md](PRUEBAS.md); los resultados generados por una ejecución no se versionan como documentación permanente.
+- La validación ejecutable se mantiene en [docs/PRUEBAS.md](PRUEBAS.md). Las salidas completas de las ejecuciones no se versionan como documentación permanente.
