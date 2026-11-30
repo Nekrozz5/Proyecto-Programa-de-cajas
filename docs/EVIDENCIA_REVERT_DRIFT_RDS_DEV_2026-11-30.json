@@ -1,0 +1,130 @@
+{
+    "Changes": [
+        {
+            "Type": "Resource",
+            "ResourceChange": {
+                "PolicyAction": "Delete",
+                "Action": "Remove",
+                "LogicalResourceId": "CDKMetadata",
+                "PhysicalResourceId": "d0e15020-e76b-11f1-ab02-0afff2016a09",
+                "ResourceType": "AWS::CDK::Metadata",
+                "Replacement": "False",
+                "Scope": [],
+                "ResourceDriftStatus": "UNSUPPORTED",
+                "ResourceDriftIgnoredAttributes": [],
+                "Details": [],
+                "BeforeContext": "{\"Properties\":{\"Analytics\":\"v2:deflate64:H4sIAAAAAAAA/22LQQuCQBBGf0v3dZIlqGslRKciu8e4jqblJDuzeRD/e5QFEZ0+eO97Fux8AfEEO4lcfomuVQZ9quguBjs59T4X6PfosSElv/G30Jp1wcnqhyWomKHQlkWRHZk0ZEz6FXyDzzsl50lH/ykHIy8qDTKW5KFfF/w+jnNEX5IuVdGdG+JX/98Mw9PtgrZBB8O3nKCW6d3OwFqIJ7VUVeQDa9UQHMZ9ANLe+fYRAQAA\"},\"Metadata\":{\"aws:cdk:path\":\"ProgramaCajasDatabaseDev/CDKMetadata/Default\"}}"
+            }
+        },
+        {
+            "Type": "Resource",
+            "ResourceChange": {
+                "Action": "SyncWithActual",
+                "LogicalResourceId": "Postgres9DC8BB04",
+                "PhysicalResourceId": "programa-cajas-dev-db",
+                "ResourceType": "AWS::RDS::DBInstance",
+                "Scope": [
+                    "Properties"
+                ],
+                "ResourceDriftStatus": "MODIFIED",
+                "ResourceDriftIgnoredAttributes": [],
+                "Details": [
+                    {
+                        "Target": {
+                            "Attribute": "Properties",
+                            "Name": "BackupRetentionPeriod",
+                            "RequiresRecreation": "Conditionally",
+                            "Path": "/Properties/BackupRetentionPeriod",
+                            "BeforeValue": "7",
+                            "AfterValue": "7",
+                            "BeforeValueFrom": "ACTUAL_STATE",
+                            "AfterValueFrom": "TEMPLATE",
+                            "Drift": {
+                                "PreviousValue": "1",
+                                "ActualValue": "7",
+                                "DriftDetectionTimestamp": "2026-11-30T20:38:27.521000+00:00"
+                            },
+                            "AttributeChangeType": "SyncWithActual"
+                        },
+                        "Evaluation": "Static",
+                        "ChangeSource": "DirectModification"
+                    }
+                ],
+                "BeforeContext": "{\"Properties\":{\"AllocatedStorage\":\"20\",\"AutoMinorVersionUpgrade\":\"true\",\"BackupRetentionPeriod\":\"7\",\"CopyTagsToSnapshot\":\"true\",\"DBInstanceClass\":\"db.t4g.micro\",\"DBInstanceIdentifier\":\"programa-cajas-dev-db\",\"DBName\":\"control_plane\",\"DBParameterGroupName\":\"programacajasdatabasedev-postgresparameters8ea48b37-d0jpxzokgdmp\",\"DBSubnetGroupName\":\"programacajasdatabasedev-postgressubnetgroup9f8a4d6e-wicltlxbycz4\",\"DeleteAutomatedBackups\":\"false\",\"DeletionProtection\":\"true\",\"Engine\":\"postgres\",\"EngineVersion\":\"16.13\",\"MasterUserPassword\":\"{{changeSet:SENSITIVE}}\",\"MasterUsername\":\"posadmin\",\"MaxAllocatedStorage\":\"50\",\"MultiAZ\":\"false\",\"PubliclyAccessible\":\"false\",\"StorageEncrypted\":\"true\",\"StorageType\":\"gp3\",\"VPCSecurityGroups\":[\"sg-031986f22ddd80e1a\"]},\"DeletionPolicy\":\"Snapshot\",\"Metadata\":{\"aws:cdk:path\":\"ProgramaCajasDatabaseDev/Postgres/Resource\"},\"UpdateReplacePolicy\":\"Snapshot\"}",
+                "AfterContext": "{\"Properties\":{\"AllocatedStorage\":\"20\",\"AutoMinorVersionUpgrade\":\"true\",\"BackupRetentionPeriod\":\"7\",\"CopyTagsToSnapshot\":\"true\",\"DBInstanceClass\":\"db.t4g.micro\",\"DBInstanceIdentifier\":\"programa-cajas-dev-db\",\"DBName\":\"control_plane\",\"DBParameterGroupName\":\"programacajasdatabasedev-postgresparameters8ea48b37-d0jpxzokgdmp\",\"DBSubnetGroupName\":\"programacajasdatabasedev-postgressubnetgroup9f8a4d6e-wicltlxbycz4\",\"DeleteAutomatedBackups\":\"false\",\"DeletionProtection\":\"true\",\"Engine\":\"postgres\",\"EngineVersion\":\"16.13\",\"MasterUserPassword\":\"{{changeSet:SENSITIVE}}\",\"MasterUsername\":\"posadmin\",\"MaxAllocatedStorage\":\"50\",\"MultiAZ\":\"false\",\"PubliclyAccessible\":\"false\",\"StorageEncrypted\":\"true\",\"StorageType\":\"gp3\",\"VPCSecurityGroups\":[\"sg-031986f22ddd80e1a\"]},\"DeletionPolicy\":\"Snapshot\",\"Metadata\":{\"aws:cdk:path\":\"ProgramaCajasDatabaseDev/Postgres/Resource\"},\"UpdateReplacePolicy\":\"Snapshot\"}",
+                "PreviousDeploymentContext": "{\"Properties\":{\"AllocatedStorage\":\"20\",\"AutoMinorVersionUpgrade\":\"true\",\"BackupRetentionPeriod\":\"1\",\"CopyTagsToSnapshot\":\"true\",\"DBInstanceClass\":\"db.t4g.micro\",\"DBInstanceIdentifier\":\"programa-cajas-dev-db\",\"DBName\":\"control_plane\",\"DBParameterGroupName\":\"programacajasdatabasedev-postgresparameters8ea48b37-d0jpxzokgdmp\",\"DBSubnetGroupName\":\"programacajasdatabasedev-postgressubnetgroup9f8a4d6e-wicltlxbycz4\",\"DeleteAutomatedBackups\":\"false\",\"DeletionProtection\":\"true\",\"Engine\":\"postgres\",\"EngineVersion\":\"16.13\",\"MasterUserPassword\":\"{{changeSet:SENSITIVE}}\",\"MasterUsername\":\"posadmin\",\"MaxAllocatedStorage\":\"50\",\"MultiAZ\":\"false\",\"PubliclyAccessible\":\"false\",\"StorageEncrypted\":\"true\",\"StorageType\":\"gp3\",\"VPCSecurityGroups\":[\"sg-031986f22ddd80e1a\"]},\"DeletionPolicy\":\"Snapshot\",\"Metadata\":{\"aws:cdk:path\":\"ProgramaCajasDatabaseDev/Postgres/Resource\"},\"UpdateReplacePolicy\":\"Snapshot\"}"
+            }
+        },
+        {
+            "Type": "Resource",
+            "ResourceChange": {
+                "Action": "Modify",
+                "LogicalResourceId": "PostgresParameters8EA48B37",
+                "PhysicalResourceId": "programacajasdatabasedev-postgresparameters8ea48b37-d0jpxzokgdmp",
+                "ResourceType": "AWS::RDS::DBParameterGroup",
+                "Replacement": "False",
+                "Scope": [
+                    "Properties"
+                ],
+                "ResourceDriftStatus": "MODIFIED",
+                "ResourceDriftIgnoredAttributes": [],
+                "Details": [
+                    {
+                        "Target": {
+                            "Attribute": "Properties",
+                            "Name": "Parameters",
+                            "RequiresRecreation": "Never",
+                            "Path": "/Properties/Parameters",
+                            "BeforeValue": "{}",
+                            "AfterValue": "{\"rds.force_ssl\":\"1\"}",
+                            "BeforeValueFrom": "ACTUAL_STATE",
+                            "AfterValueFrom": "TEMPLATE",
+                            "Drift": {
+                                "PreviousValue": "{\"rds.force_ssl\":\"1\"}",
+                                "ActualValue": "{}",
+                                "DriftDetectionTimestamp": "2026-11-30T20:38:27.521000+00:00"
+                            },
+                            "AttributeChangeType": "Modify"
+                        },
+                        "Evaluation": "Static",
+                        "ChangeSource": "DirectModification"
+                    }
+                ],
+                "BeforeContext": "{\"Properties\":{\"Description\":\"Parameter group for postgres16\",\"Family\":\"postgres16\",\"Parameters\":{},\"Tags\":[]},\"Metadata\":{\"aws:cdk:path\":\"ProgramaCajasDatabaseDev/PostgresParameters/Resource\"}}",
+                "AfterContext": "{\"Properties\":{\"Description\":\"Parameter group for postgres16\",\"Family\":\"postgres16\",\"Parameters\":{\"rds.force_ssl\":\"1\"},\"Tags\":[]},\"Metadata\":{\"aws:cdk:path\":\"ProgramaCajasDatabaseDev/PostgresParameters/Resource\"}}",
+                "PreviousDeploymentContext": "{\"Properties\":{\"Description\":\"Parameter group for postgres16\",\"Family\":\"postgres16\",\"Parameters\":{\"rds.force_ssl\":\"1\"}},\"Metadata\":{\"aws:cdk:path\":\"ProgramaCajasDatabaseDev/PostgresParameters/Resource\"}}"
+            }
+        }
+    ],
+    "ChangeSetName": "rds-seven-revert-drift-20261130",
+    "ChangeSetId": "arn:aws:cloudformation:us-east-2:919800783621:changeSet/rds-seven-revert-drift-20261130/512d198a-1f3a-4853-bf9b-a2c2333487c5",
+    "StackId": "arn:aws:cloudformation:us-east-2:919800783621:stack/ProgramaCajasDatabaseDev/d0e15020-e76b-11f1-ab02-0afff2016a09",
+    "StackName": "ProgramaCajasDatabaseDev",
+    "Description": null,
+    "Parameters": [
+        {
+            "ParameterKey": "BootstrapVersion",
+            "ParameterValue": "/cdk-bootstrap/hnb659fds/version",
+            "ResolvedValue": "34"
+        }
+    ],
+    "CreationTime": "2026-11-30T20:38:23.705000+00:00",
+    "ExecutionStatus": "AVAILABLE",
+    "Status": "CREATE_COMPLETE",
+    "StatusReason": null,
+    "NotificationARNs": [],
+    "RollbackConfiguration": {},
+    "Capabilities": [],
+    "Tags": null,
+    "ParentChangeSetId": null,
+    "IncludeNestedStacks": false,
+    "RootChangeSetId": null,
+    "OnStackFailure": null,
+    "ImportExistingResources": null,
+    "StackDriftStatus": "DRIFTED",
+    "DeploymentMode": "REVERT_DRIFT",
+    "DeploymentConfig": {
+        "Mode": "STANDARD",
+        "DisableRollback": false
+    }
+}

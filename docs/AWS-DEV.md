@@ -29,6 +29,13 @@ pool de `control_plane` admite hasta cinco conexiones por proceso. El comando
 `up` despliega el stack ECS y su tarea puede leer secretos bajo
 `programa-cajas/dev/tenants/`.
 
+El stack de base de datos de desarrollo declara **7 días de retención** para
+`programa-cajas-dev-db` aun cuando se omita `RDS_BACKUP_RETENTION_DAYS`.
+Desplegar una plantilla anterior que declare 1 día puede reducir la retención
+efectiva y acortar la ventana restaurable. Antes de reconciliar el stack,
+revisa el drift y una vista previa `REVERT_DRIFT`, incluida la posible
+recreación de RDS y los cambios en la asociación del secreto.
+
 `backup` usa una tarea puntual de ECS y respalda `cafeteria` si omites el slug.
 Requiere RDS disponible, el bucket de dev y una imagen con el cliente PostgreSQL
 y los scripts de respaldo y restauración. La tarea muestra el código de salida

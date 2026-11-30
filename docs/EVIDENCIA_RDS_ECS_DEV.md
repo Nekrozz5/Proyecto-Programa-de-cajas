@@ -159,6 +159,40 @@ set marcó que `Postgres9DC8BB04` podría reemplazarse. Se mantuvo la retención
 efectiva de un día y quedó pendiente la prueba de recuperación a un punto en
 el tiempo con siete días de retención.
 
+### Diagnóstico del 30 de noviembre de 2026
+
+`aws freetier get-account-plan-state` devolvió `PAID` y `ACTIVE`.
+En `us-east-2`, `programa-cajas-dev-db` conservaba un día de retención,
+`DbiResourceId=db-FNWKNDRORI4NLJ7XU7XRT43SRQ` y el endpoint
+`programa-cajas-dev-db.cvya26aya3i8.us-east-2.rds.amazonaws.com:5432`.
+La instancia estaba en `stopped`, con `DeletionProtection=true` y
+`PendingModifiedValues={}`.
+
+La plantilla del stack anterior `ProgramaCajasDatabaseDev` con ID
+`92939b20-e76b-11f1-b00d-06ffec011bbf` tenía `BackupRetentionPeriod: 7`.
+El 23 de noviembre a las 18:28:00.909 UTC, CloudFormation registró
+`CREATE_FAILED` en `Postgres9DC8BB04`, con `HandlerErrorCode=InternalFailure`,
+HTTP 400 de RDS y Request ID `c3f562fd-7eab-4b6f-8771-87ce876471e1`.
+El mensaje de RDS fue:
+
+> The specified backup retention period exceeds the maximum available to free tier customers. To remove all limitations, upgrade your account plan.
+
+La plantilla desplegada y la síntesis de un día tienen las mismas propiedades
+de RDS. Sus diferencias se limitan a `CDKMetadata.Analytics` y a los acentos
+del output `SslMode`. Entre las síntesis de uno y siete días solo cambian
+`Postgres9DC8BB04.Properties.BackupRetentionPeriod` y el output
+`BackupRetentionDays`.
+
+`cdk diff --method=change-set --exclusively` reprodujo el aviso de posible
+reemplazo. El change set de inspección `rds-fase1-detalle-rHKMY5` (ID
+`923dceed-7640-4cc6-b8cd-9039c9249f89`) quedó en `CREATE_COMPLETE` y
+`AVAILABLE`, sin ejecutarse. Para `Postgres9DC8BB04`, CloudFormation informó
+`Action=Modify` y `Replacement=Conditional`. El único detalle de la instancia
+fue `BackupRetentionPeriod` de 1 a 7, con `ChangeSource=DirectModification`,
+`Evaluation=Static` y `RequiresRecreation=Conditionally`. La evaluación del
+valor es estática y la recreación es condicional. La respuesta no expone la
+condición interna que resolvería si este cambio recrearía la instancia.
+
 ## Estado al cierre
 
 AWS confirmó `desiredCount=0`, `runningCount=0` y `pendingCount=0` en ECS, y
@@ -244,3 +278,191 @@ ECS quedó con 0 tareas deseadas y 0 activas. RDS quedó en `stopped` a las
 16:44:05. Una consulta posterior confirmó que las dos versiones nuevas
 seguían accesibles en S3 con RDS detenido. Se conservaron los stacks,
 las definiciones de tarea y el rol de mantenimiento.
+
+## Cambio directo de retención de RDS del 30 de noviembre de 2026
+
+Desde WSL se verificaron `docker info` y `aws.exe sts get-caller-identity` antes
+de operar. La consulta inicial en `us-east-2` confirmó que
+`programa-cajas-dev-db` estaba en `stopped`, con retención de 1 día,
+`DbiResourceId=db-FNWKNDRORI4NLJ7XU7XRT43SRQ`, endpoint
+`programa-cajas-dev-db.cvya26aya3i8.us-east-2.rds.amazonaws.com:5432`,
+`DeletionProtection=true` y `PendingModifiedValues={}`. Se presentó el impacto
+de costos y se obtuvo autorización explícita antes de arrancar la instancia.
+
+RDS aceptó `StartDBInstance` y se esperó hasta `available`. En ese estado se
+confirmaron de nuevo la retención de 1 día, el identificador, el endpoint,
+la protección contra eliminación y la ausencia de cambios pendientes.
+Se llamó a `ModifyDBInstance` con `DBInstanceIdentifier`,
+`BackupRetentionPeriod=7` y `ApplyImmediately=true`, sin solicitar cambios en
+otras propiedades. Una consulta posterior confirmó 7 días efectivos,
+`available`, el mismo identificador y endpoint, `DeletionProtection=true` y
+`PendingModifiedValues={}`.
+
+Luego RDS aceptó `StopDBInstance`. La consulta final, realizada alrededor de
+las 19:38 UTC, confirmó `stopped`, retención efectiva de 7 días,
+`DbiResourceId=db-FNWKNDRORI4NLJ7XU7XRT43SRQ`, el mismo endpoint,
+`DeletionProtection=true` y `PendingModifiedValues={}`. No hubo bloqueos.
+
+No se ejecutó el change set de CloudFormation. El cambio directo crea drift
+respecto de la plantilla desplegada que declara 1 día de retención. Queda
+pendiente una revisión separada para reconciliar CDK y CloudFormation.
+
+## Ventana restaurable y PITR del 30 de noviembre de 2026
+
+Consulta de solo lectura en `us-east-2` mediante `DescribeDBInstances` y
+`DescribeDBInstanceAutomatedBackups`, alrededor de las 19:55 UTC:
+
+| Dato | Valor observado |
+| --- | --- |
+| Instancia original | `programa-cajas-dev-db` (`db-FNWKNDRORI4NLJ7XU7XRT43SRQ`) |
+| Estado original | `stopped`; endpoint sin cambios; `DeletionProtection=true`; sin modificaciones pendientes |
+| Retención configurada y efectiva | 7 días en ambas respuestas de RDS |
+| Estado de respaldos automáticos | `active` |
+| Primer punto restaurable UTC | `2026-11-23T18:36:08.479Z` |
+| Último punto restaurable UTC | `2026-11-30T16:36:21Z` |
+| Cobertura histórica observada | 6 días, 22 horas y 12,521 segundos entre ambos límites |
+
+Los siete días son la **política de retención** de la instancia original; no
+constituyen por sí solos siete días completos de historial. El intervalo
+anterior es la **cobertura disponible** que RDS informó en esta consulta.
+La última hora restaurable precede la consulta porque la instancia original
+está detenida.
+
+Se seleccionó `2026-11-29T12:00:00Z` para la prueba PITR. Está dentro del
+intervalo publicado y, a las 19:55 UTC del 30 de noviembre, tenía 31 horas y
+55 minutos de antigüedad. Con autorización explícita se creó
+`programa-cajas-dev-pitr-20261129-1200` en `us-east-2`, identificador físico
+`db-XYUITJ5ZB6KN5FBIYFTOUSAX3U`. RDS registró el evento de restauración
+para ese punto a las `2026-11-30T20:04:31.794Z`.
+
+La instancia restaurada usó el grupo de subredes aisladas de la original,
+`PubliclyAccessible=false`, cifrado de almacenamiento y el mismo grupo de
+parámetros. Un security group exclusivo solo permitió TCP 5432 desde el grupo
+exclusivo de una tarea ECS puntual. La aplicación y sus DNS no apuntaron al
+destino temporal. RDS llegó a `available` antes de ejecutar la verificación.
+
+La primera tarea de lectura (`fdd1d51cfff944d19b61d04379321a45`) terminó
+con código 1 y PostgreSQL `28P01`. El secreto de mantenimiento se creó después
+del punto restaurado, lo que es compatible con ese rechazo de autenticación;
+no se determinó la causa exacta. La segunda tarea
+(`ba7c4626863b43408207aa1dce8a9c76`) utilizó el secreto de aplicación
+creado antes de ese punto y terminó con código 0. La tarea sustituyó el host
+por el endpoint temporal sin mostrar credenciales y verificó TLS y
+`BEGIN READ ONLY` en las tres bases.
+
+| Base restaurada | Lectura UTC | Resultado |
+| --- | --- | --- |
+| `control_plane` | `2026-11-30T20:13:05.366Z` | Dos tenants esperados, ambos con `schema_version=5` |
+| `negocio_cafeteria` | `2026-11-30T20:13:05.489Z` | Cinco migraciones, 1 usuario propio, 0 ajenos, 1 caja física |
+| `negocio_verificacion_rds` | `2026-11-30T20:13:05.607Z` | Cinco migraciones, 2 usuarios propios, 0 ajenos, 1 caja física |
+
+**PITR exitosa:** el punto de más de 24 horas se restauró y las tres bases
+pasaron la verificación de solo lectura. Se solicitó `DeleteDBInstance` con
+`SkipFinalSnapshot=true` y `DeleteAutomatedBackups=true` para el destino
+temporal. La consulta final encontró solamente la instancia original,
+`stopped`, con el mismo `DbiResourceId` y siete días de retención. RDS ya no
+encontró la instancia PITR; ambos security groups temporales se eliminaron y
+la tarea verificadora quedó `STOPPED` con código 0. El estado final del recurso
+temporal es **eliminado**. La restauración lógica de dumps versionados en S3,
+documentada arriba, es evidencia independiente de esta prueba PITR.
+
+## CDK y vista previa de reconciliación del 30 de noviembre de 2026
+
+Se cambió el valor predeterminado de `RDS_BACKUP_RETENTION_DAYS` en
+`infra/lib/database-stack.js` de 1 a 7. Con la variable ausente, la síntesis
+de `ProgramaCajasDatabaseDev` declara `BackupRetentionPeriod: 7` en
+`Postgres9DC8BB04` y `BackupRetentionDays: "7"`. Conserva el ID lógico,
+`DBInstanceIdentifier=programa-cajas-dev-db`, `DeletionProtection=true`,
+`DeletionPolicy=Snapshot`, `UpdateReplacePolicy=Snapshot`, el secreto
+`programa-cajas/dev/rds-master` y `PostgresSecretAttachment75CD6F6F` con
+`TargetId: Ref Postgres9DC8BB04`. Frente a la plantilla desplegada, la
+síntesis cambia la retención y su output, omite `CDKMetadata` y corrige los
+acentos del output `SslMode`. Desplegar de nuevo una plantilla que declare
+1 día puede reducir la retención efectiva de RDS y acortar la ventana PITR.
+
+La detección formal `DetectStackDrift` en `us-east-2` terminó con
+`DETECTION_COMPLETE`, `StackDriftStatus=DRIFTED` y dos recursos modificados;
+ID `5e034670-ecfd-11f1-9e4f-06475fccde81`, marca UTC
+`2026-11-30T20:33:57.335Z`:
+
+| Recurso | Estado y diferencia formal |
+| --- | --- |
+| `Postgres9DC8BB04` | `MODIFIED`; `/BackupRetentionPeriod`: esperado `1`, real `7`; las demás propiedades comprobadas coinciden. |
+| `PostgresParameters8EA48B37` | `MODIFIED`; `/Parameters`: CloudFormation informó esperado `{}` y real `null` en la diferencia, aunque `ExpectedProperties` contiene `rds.force_ssl=1` y `ActualProperties` omite `Parameters`. Una consulta directa `DescribeDBParameters` devolvió `rds.force_ssl=1`, `Source=system`. |
+| `PostgresSubnetGroup9F8A4D6E` | `IN_SYNC`, sin diferencias. |
+| Secreto `ProgramaCajasDatabaseDevPostgresSecretE6AE770B3fdaad7efa858a3daf9490cf0a702aeb` | `IN_SYNC`, sin diferencias. |
+| `PostgresSecretAttachment75CD6F6F` | `NOT_CHECKED` en `DescribeStackResource`; no aparece entre los recursos evaluados por `DescribeStackResourceDrifts`. |
+
+Se creó **solo para inspección** el change set
+`rds-seven-revert-drift-20261130`, ID
+`512d198a-1f3a-4853-bf9b-a2c2333487c5`, con
+`ChangeSetType=UPDATE`, `DeploymentMode=REVERT_DRIFT`, plantilla sintetizada
+y valor anterior del parámetro `BootstrapVersion`. `DescribeChangeSet` devolvió
+`CREATE_COMPLETE`, `ExecutionStatus=AVAILABLE`, `StackDriftStatus=DRIFTED` y
+las siguientes tres entradas de recursos. La [respuesta JSON completa](EVIDENCIA_REVERT_DRIFT_RDS_DEV_2026-11-30.json)
+conserva los contextos anteriores, posteriores y de la última plantilla:
+
+| Recurso | Acción, reemplazo y detalle |
+| --- | --- |
+| `CDKMetadata` | `Remove`, `PolicyAction=Delete`, `Replacement=False`, `ResourceDriftStatus=UNSUPPORTED`; sin `Scope` ni detalles. Se debe a que la síntesis local omite ese recurso. |
+| `Postgres9DC8BB04` | `SyncWithActual`, `ResourceDriftStatus=MODIFIED`, `Scope=[Properties]`. Único detalle: `/Properties/BackupRetentionPeriod`, `BeforeValue=7` desde `ACTUAL_STATE`, `AfterValue=7` desde `TEMPLATE`, `PreviousValue=1`, `ActualValue=7`, `AttributeChangeType=SyncWithActual`, `ChangeSource=DirectModification`, `Evaluation=Static`, **`RequiresRecreation=Conditionally`**. `ResourceChange.Replacement` no fue informado. |
+| `PostgresParameters8EA48B37` | `Modify`, `Replacement=False`, `ResourceDriftStatus=MODIFIED`, `Scope=[Properties]`. Único detalle: `/Properties/Parameters`, `BeforeValue={}` desde `ACTUAL_STATE`, `AfterValue={"rds.force_ssl":"1"}` desde `TEMPLATE`, `PreviousValue={"rds.force_ssl":"1"}`, `ActualValue={}`, `AttributeChangeType=Modify`, `ChangeSource=DirectModification`, `Evaluation=Static`, `RequiresRecreation=Never`. |
+
+El change set no contiene entradas para `PostgresSecretAttachment75CD6F6F`,
+el secreto ni el grupo de subredes. La asociación existente sigue en
+`CREATE_COMPLETE` y su plantilla conserva `SecretId: Ref` del mismo secreto y
+`TargetId: Ref Postgres9DC8BB04`. Esto no elimina el riesgo de un efecto
+indirecto sobre la asociación si RDS se recreara.
+
+**Ejecución bloqueada:** la vista previa todavía marca la recreación de RDS
+como condicional y afecta al grupo de parámetros y a `CDKMetadata`. Por tanto,
+no hay evidencia suficiente de una reconciliación ejecutable que garantice
+conservar `DbiResourceId=db-FNWKNDRORI4NLJ7XU7XRT43SRQ`. No se ejecutó el
+change set, `cdk deploy` ni ninguna operación que arranque o modifique RDS.
+
+### Análisis adicional de la vista previa, sin cambios en AWS
+
+El grupo `PostgresParameters8EA48B37` tiene la misma definición en la
+plantilla desplegada y en la síntesis: `Family=postgres16`, la misma
+descripción y `Parameters={"rds.force_ssl":"1"}`. En el change set,
+`PreviousDeploymentContext` y `AfterContext` conservan esa propiedad;
+`BeforeContext` informa `Parameters={}`. RDS devolvió el valor efectivo
+`rds.force_ssl=1` con `Source=system`, ningún parámetro con `Source=user` y
+`ParameterApplyStatus=in-sync` en la instancia. Por ello, la modificación
+procede de la comparación del drift, no de un cambio de plantilla. La
+interpretación de que CloudFormation compara ajustes de usuario y omite el
+valor del sistema es una inferencia compatible con estas respuestas; la
+respuesta de drift no explica su implementación interna.
+
+`CDKMetadata` no representa una configuración física de RDS. La plantilla
+desplegada contiene `Analytics` y la vista previa anterior propuso `Remove`
+porque la síntesis se hizo con `--no-version-reporting`, que omitió el
+recurso. Al sintetizar de nuevo sin esa opción, `CDKMetadata` reaparece,
+pero su cadena `Analytics` difiere de la desplegada. El recurso figura como
+`UNSUPPORTED` para drift; no hay un valor real independiente de `Analytics`
+con el cual compararlo. Conservar exactamente el recurso desplegado en la
+plantilla candidata evitaría esta diferencia de metadatos. También difieren
+los acentos del output `SslMode`; esa diferencia no generó una entrada de
+recurso en el change set.
+
+No se creó otra vista previa `REVERT_DRIFT`: conservar la declaración explícita
+`rds.force_ssl=1` mantiene la modificación del grupo en la reconciliación de
+drift. Omitir `Parameters` igualaría lo que CloudFormation ve hoy, pero
+eliminaría la garantía declarativa de TLS y dependería del valor predeterminado
+del motor. Eliminar solo la diferencia de `CDKMetadata` no satisface el
+criterio de una vista previa limitada a RDS.
+
+El esquema del tipo `AWS::RDS::DBInstance` obtenido con `DescribeType` incluye
+`/properties/BackupRetentionPeriod` en `conditionalCreateOnlyProperties`.
+Esto coincide con `RequiresRecreation=Conditionally` para
+`Postgres9DC8BB04`, incluso cuando el valor real y el deseado son 7. La
+[referencia de la propiedad](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-rds-dbinstance.html#cfn-rds-dbinstance-backupretentionperiod)
+indica que su actualización puede causar interrupciones, pero esa referencia
+no elimina la condición del change set concreto. `GetStackPolicy` no devolvió
+una política de stack. Una barrera concreta antes de cualquier ejecución sería
+una política de CloudFormation con `Deny` para `Update:Replace` y
+`Update:Delete` sobre `LogicalResourceId/Postgres9DC8BB04`, comprobada con
+`GetStackPolicy` y sin una política temporal que la sustituya. Esa barrera
+impediría el reemplazo; no garantizaría que el change set termine bien.
+Hasta entonces, el riesgo de reemplazo y los cambios del grupo siguen
+bloqueando la ejecución.

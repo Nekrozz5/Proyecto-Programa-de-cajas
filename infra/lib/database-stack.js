@@ -18,7 +18,7 @@ class DatabaseStack extends cdk.Stack {
                 'rds.force_ssl': '1'
             }
         });
-        const backupRetentionDays = Number(process.env.RDS_BACKUP_RETENTION_DAYS || 1);
+        const backupRetentionDays = Number(process.env.RDS_BACKUP_RETENTION_DAYS || 7);
         if (!Number.isInteger(backupRetentionDays) || backupRetentionDays < 1) {
             throw new Error('RDS_BACKUP_RETENTION_DAYS debe ser un entero mayor o igual a 1.');
         }
