@@ -43,27 +43,21 @@ function planificarBases(...nombres) {
     }));
 }
 
-async function abrirBases(plan, opcionesPool) {
+async function conBasesPostgres(nombres, ejecutar, opcionesPool = {}) {
+    const plan = planificarBases(...nombres);
     const ssl = process.env.PG_SSL === 'true' ? { rejectUnauthorized: false } : undefined;
     const admin = new Pool({ connectionString: urlPruebas().toString(), ssl, connectionTimeoutMillis: 5000 });
     const creadas = [];
     const pools = {};
+    const erroresOperacion = [];
+    const erroresLimpieza = [];
 
-    async function cerrar() {
-        const cierres = await Promise.allSettled(Object.values(pools).map((pool) => pool.end()));
+    async function limpiar(accion, ejecutarLimpieza) {
         try {
-            for (const base of creadas.reverse()) {
-                try {
-                    await admin.query(`DROP DATABASE ${base} WITH (FORCE)`);
-                } catch (error) {
-                    cierres.push({ status: 'rejected', reason: error });
-                }
-            }
-        } finally {
-            await admin.end();
-        }
-        if (cierres.some(({ status }) => status === 'rejected')) {
-            throw new Error('Falló la limpieza de las bases temporales PostgreSQL.');
+            await ejecutarLimpieza();
+        } catch (error) {
+            const codigo = /^[A-Z0-9]{5}$/.test(error?.code) ? ` (${error.code})` : '';
+            erroresLimpieza.push(new Error(`${accion}${codigo}.`));
         }
     }
 
@@ -77,23 +71,29 @@ async function abrirBases(plan, opcionesPool) {
             creadas.push(base);
             pools[nombre] = new Pool({ ...opcionesPool, connectionString: url, ssl, connectionTimeoutMillis: 5000 });
         }
-        return { pools, cerrar };
-    } catch (error) {
-        await cerrar();
-        throw error;
-    }
-}
-
-async function conBasesPostgres(nombres, ejecutar, opcionesPool = {}) {
-    const plan = planificarBases(...nombres);
-    const { pools, cerrar } = await abrirBases(plan, opcionesPool);
-    try {
         return await ejecutar(pools, plan);
+    } catch (error) {
+        erroresOperacion.push(error);
+        throw error;
     } finally {
-        try {
-            await cerrarPoolsPostgres();
-        } finally {
-            await cerrar();
+        await limpiar('No se pudieron cerrar los pools de la aplicación', cerrarPoolsPostgres);
+        await Promise.all(Object.entries(pools).map(([nombre, pool]) =>
+            limpiar(`No se pudo cerrar el pool temporal ${nombre}`, () => pool.end())
+        ));
+        for (const base of creadas.reverse()) {
+            await limpiar(`No se pudo eliminar la base temporal ${base}`, async () => {
+                try {
+                    await admin.query(`DROP DATABASE ${base}`);
+                } catch (error) {
+                    if (error.code !== '55006') throw error;
+                    await admin.query(`DROP DATABASE ${base} WITH (FORCE)`);
+                }
+            });
+        }
+        await limpiar('No se pudo cerrar el pool de mantenimiento', () => admin.end());
+        if (erroresLimpieza.length) {
+            const detalle = erroresLimpieza.map(({ message }) => message).join(' ');
+            throw new AggregateError([...erroresOperacion, ...erroresLimpieza], `Falló la limpieza de PostgreSQL. ${detalle}`);
         }
     }
 }

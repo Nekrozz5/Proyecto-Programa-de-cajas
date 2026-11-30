@@ -22,6 +22,13 @@ const VENTANA_INTENTOS_CUENTA_MS = 15 * 60 * 1000;
 const TIEMPO_BLOQUEO_CUENTA_MS = 15 * 60 * 1000;
 const PRUEBA_DISPOSITIVO_TTL_MS = 5 * 60 * 1000;
 
+const LIMITE_LOGIN_IP = { maxIntentos: MAX_INTENTOS_LOGIN, bloqueoMs: TIEMPO_BLOQUEO_LOGIN_MS };
+const LIMITE_LOGIN_CUENTA = {
+    maxIntentos: MAX_INTENTOS_CUENTA,
+    ventanaMs: VENTANA_INTENTOS_CUENTA_MS,
+    bloqueoMs: TIEMPO_BLOQUEO_CUENTA_MS
+};
+
 function esHashBcrypt(valor) {
     return typeof valor === 'string' && /^\$2[aby]\$\d{2}\$/.test(valor);
 }
@@ -180,7 +187,9 @@ async function verificarUsuarioPostgres(consultar, tenant, nombreUsuario, pin, i
     const claveCuentaIntento = `cuenta:${tenant}:usuario:${usuario.toLowerCase()}`;
     const usaProxy = String(process.env.TRUST_PROXY || '').trim().toLowerCase() === 'true';
     const claveRL = usaProxy ? `ip:${String(ip || 'local').trim().toLowerCase()}` : null;
-    if (claveRL) await verificarBloqueoPersistente(consultar, claveRL, MAX_INTENTOS_LOGIN, TIEMPO_BLOQUEO_LOGIN_MS, 'ip');
+    if (claveRL) await verificarBloqueoPersistente(
+        consultar, claveRL, LIMITE_LOGIN_IP, `Acceso bloqueado temporalmente por ${MAX_INTENTOS_LOGIN} intentos fallidos.`
+    );
 
     const candidato = await consultar(`
         SELECT id, tenant_id, nombre AS nombre_visible, nombre_usuario, rol,
@@ -192,10 +201,13 @@ async function verificarUsuarioPostgres(consultar, tenant, nombreUsuario, pin, i
         LIMIT 1
     `, [tenant, usuario]).then((resultado) => resultado.rows[0]);
     const claveCuenta = claveCuentaIntento;
-    await verificarBloqueoPersistente(consultar, claveCuenta, MAX_INTENTOS_CUENTA, TIEMPO_BLOQUEO_CUENTA_MS, 'cuenta', VENTANA_INTENTOS_CUENTA_MS);
+    await verificarBloqueoPersistente(
+        consultar, claveCuenta, LIMITE_LOGIN_CUENTA, 'Acceso bloqueado temporalmente por exceso de intentos fallidos.'
+    );
 
     if (!candidato || !(await compararPassword(pin, candidato.pin_o_password))) {
-        await registrarFalloPersistente(consultar, claveCuenta, claveRL);
+        await registrarFalloPersistente(consultar, claveCuenta, LIMITE_LOGIN_CUENTA);
+        if (claveRL) await registrarFalloPersistente(consultar, claveRL, LIMITE_LOGIN_IP);
         return undefined;
     }
 
@@ -270,7 +282,7 @@ function formatearMinutosYSegundos(segundosTotales) {
     return `${mins}:${segs < 10 ? '0' : ''}${segs}`;
 }
 
-async function verificarBloqueoPersistente(consultar, clave, maxIntentos, bloqueoMs, tipo, ventanaMs = bloqueoMs) {
+async function verificarBloqueoPersistente(consultar, clave, { maxIntentos, bloqueoMs, ventanaMs = bloqueoMs }, mensaje) {
     const r = (await consultar('SELECT contador, primer_intento, bloqueado_hasta FROM login_intentos WHERE clave = $1', [clave])).rows[0];
     if (!r) return;
     const ahora = Date.now();
@@ -278,8 +290,7 @@ async function verificarBloqueoPersistente(consultar, clave, maxIntentos, bloque
     const primer = new Date(r.primer_intento).getTime();
     if (bloqueadoHasta > ahora || (!bloqueadoHasta && ahora - primer <= ventanaMs && Number(r.contador) >= maxIntentos)) {
         const segundos = Math.ceil(((bloqueadoHasta || ahora + bloqueoMs) - ahora) / 1000);
-        const texto = tipo === 'cuenta' ? 'exceso de intentos fallidos' : `${maxIntentos} intentos fallidos`;
-        const error = new Error(`Acceso bloqueado temporalmente por ${texto}. Intenta nuevamente en ${formatearMinutosYSegundos(segundos)} (min:seg).`);
+        const error = new Error(`${mensaje} Intenta nuevamente en ${formatearMinutosYSegundos(segundos)} (min:seg).`);
         error.status = 429;
         throw error;
     }
@@ -288,24 +299,19 @@ async function verificarBloqueoPersistente(consultar, clave, maxIntentos, bloque
     }
 }
 
-async function registrarFalloPersistente(consultar, claveCuenta, claveIp) {
-    const claves = [claveCuenta, claveIp].filter(Boolean);
-    for (const clave of claves) {
-        const max = clave.startsWith('ip:') ? MAX_INTENTOS_LOGIN : MAX_INTENTOS_CUENTA;
-        const ventana = clave.startsWith('ip:') ? TIEMPO_BLOQUEO_LOGIN_MS : VENTANA_INTENTOS_CUENTA_MS;
-        await consultar(`
-            INSERT INTO login_intentos (clave, contador, primer_intento, bloqueado_hasta)
-            VALUES ($1, 1, CURRENT_TIMESTAMP, NULL)
-            ON CONFLICT (clave) DO UPDATE SET
-                contador = CASE WHEN login_intentos.primer_intento < CURRENT_TIMESTAMP - ($2 * INTERVAL '1 millisecond') THEN 1 ELSE login_intentos.contador + 1 END,
-                primer_intento = CASE WHEN login_intentos.primer_intento < CURRENT_TIMESTAMP - ($2 * INTERVAL '1 millisecond') THEN CURRENT_TIMESTAMP ELSE login_intentos.primer_intento END,
-                bloqueado_hasta = CASE WHEN login_intentos.contador + 1 >= $3 THEN CURRENT_TIMESTAMP + INTERVAL '15 minutes' ELSE login_intentos.bloqueado_hasta END
-        `, [clave, ventana, max]);
-    }
+async function registrarFalloPersistente(consultar, clave, { maxIntentos, bloqueoMs, ventanaMs = bloqueoMs }) {
+    await consultar(`
+        INSERT INTO login_intentos (clave, contador, primer_intento, bloqueado_hasta)
+        VALUES ($1, 1, CURRENT_TIMESTAMP, NULL)
+        ON CONFLICT (clave) DO UPDATE SET
+            contador = CASE WHEN login_intentos.primer_intento < CURRENT_TIMESTAMP - ($2 * INTERVAL '1 millisecond') THEN 1 ELSE login_intentos.contador + 1 END,
+            primer_intento = CASE WHEN login_intentos.primer_intento < CURRENT_TIMESTAMP - ($2 * INTERVAL '1 millisecond') THEN CURRENT_TIMESTAMP ELSE login_intentos.primer_intento END,
+            bloqueado_hasta = CASE WHEN login_intentos.contador + 1 >= $3 THEN CURRENT_TIMESTAMP + ($4 * INTERVAL '1 millisecond') ELSE login_intentos.bloqueado_hasta END
+    `, [clave, ventanaMs, maxIntentos, bloqueoMs]);
 }
 
-async function limpiarIntentosPersistentes(consultar, claveCuenta, claveIp) {
-    for (const clave of [claveCuenta, claveIp].filter(Boolean)) await consultar('DELETE FROM login_intentos WHERE clave = $1', [clave]);
+async function limpiarIntentosPersistentes(consultar, ...claves) {
+    for (const clave of claves.filter(Boolean)) await consultar('DELETE FROM login_intentos WHERE clave = $1', [clave]);
 }
 
 function obtenerClaveCuenta(candidato, identificadorIntentado) {
@@ -355,16 +361,17 @@ function esRolAdministrativo(rol) {
     return rol === 'admin' || rol === 'propietario' || rol === 'developer';
 }
 
+async function consultarEnTenantActual(sql, params) {
+    if (/^\s*SELECT/i.test(sql)) {
+        const rows = await allQuery(sql, params);
+        return { rows, rowCount: rows.length };
+    }
+    const resultado = await runQuery(sql, params);
+    return { rows: [], rowCount: resultado.changes };
+}
+
 async function verificarUsuario(nombre, pin, ip = 'local') {
-    const consultar = async (sql, params) => {
-        if (/^\s*SELECT/i.test(sql)) {
-            const rows = await allQuery(sql, params);
-            return { rows, rowCount: rows.length };
-        }
-        const resultado = await runQuery(sql, params);
-        return { rows: [], rowCount: resultado.changes };
-    };
-    return verificarUsuarioPostgres(consultar, obtenerTenantId(), nombre, pin, ip);
+    return verificarUsuarioPostgres(consultarEnTenantActual, obtenerTenantId(), nombre, pin, ip);
 }
 
 async function autenticarUsuarioPorId(usuarioId, pin, nombreUsuario = null, ip = 'local') {
@@ -581,6 +588,10 @@ module.exports = {
     obtenerEstadoDispositivoParaSesion,
     verificarUsuarioEnTenant,
     verificarLimitePublicoIp,
+    consultarEnTenantActual,
+    verificarBloqueoPersistente,
+    registrarFalloPersistente,
+    limpiarIntentosPersistentes,
     crearUsuarioEnTenant,
     obtenerUsuarioPorIdEnTenant
 };

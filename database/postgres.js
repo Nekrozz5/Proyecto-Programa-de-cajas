@@ -39,9 +39,11 @@ function obtenerPool(databaseUrl, options = {}) {
 }
 
 async function cerrarPoolsPostgres() {
-    const cierres = Array.from(pools.values(), (pool) => pool.end());
-    await Promise.all(cierres);
+    const abiertos = [...pools.values()];
     pools.clear();
+    const cierres = await Promise.allSettled(abiertos.map((pool) => pool.end()));
+    const fallo = cierres.find(({ status }) => status === 'rejected');
+    if (fallo) throw fallo.reason;
 }
 
 async function enTransaccionPostgres(pool, ejecutar) {

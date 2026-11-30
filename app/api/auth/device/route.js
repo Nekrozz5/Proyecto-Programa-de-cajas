@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server';
+import { obtenerIpCliente } from '../../../../server/lib/ip-cliente';
 import { exigirUsuarioSesion } from '../../../../server/lib/sesion';
 import { obtenerContextoTenantDesdeRequest, ejecutarConContextoTenant } from '../../../../server/tenancy/tenant-context';
-import { crearDesafioEmparejamiento, consumirDesafioEmparejamiento } from '../../../../server/tenancy/device-auth';
+import { crearDesafioEmparejamiento, canjearDesafioEmparejamientoConLimite } from '../../../../server/tenancy/device-auth';
 import { emparejarDispositivo, obtenerEstadoDispositivo } from '../../../../server/repositories/dispositivos.repo';
 
 export const dynamic = 'force-dynamic';
@@ -25,19 +26,24 @@ export async function POST(request) {
         if (accion === 'crear-desafio' || accion === 'desafio') {
             const usuario = await exigirUsuarioSesion(request, ['admin', 'propietario', 'developer']);
             if (usuario.tenantId !== contexto.tenantId) return respuesta({ ok: false, error: 'Tenant no válido.' }, 403);
-            const desafio = crearDesafioEmparejamiento(contexto.tenantId, usuario.id);
+            const desafio = await ejecutarConContextoTenant(contexto, () =>
+                crearDesafioEmparejamiento(contexto.tenantId, usuario.id)
+            );
             return respuesta({ ok: true, desafio });
         }
 
         if (accion === 'emparejar' || accion === 'activar') {
             const codigo = body.codigo || body.codigoEmparejamiento;
-            const desafio = consumirDesafioEmparejamiento(codigo, contexto.tenantId);
-            const dispositivo = await ejecutarConContextoTenant(contexto, () => emparejarDispositivo({
-                tenantId: contexto.tenantId,
-                administradorId: desafio.administradorId,
-                nombre: body.nombre,
-                clavePublica: body.clavePublica || body.clave_publica
-            }));
+            const ip = obtenerIpCliente(request);
+            const dispositivo = await ejecutarConContextoTenant(contexto, async () => {
+                const desafio = await canjearDesafioEmparejamientoConLimite({ codigo, tenantId: contexto.tenantId, ip });
+                return emparejarDispositivo({
+                    tenantId: contexto.tenantId,
+                    administradorId: desafio.administradorId,
+                    nombre: body.nombre,
+                    clavePublica: body.clavePublica || body.clave_publica
+                });
+            });
             return respuesta({ ok: true, dispositivo });
         }
 

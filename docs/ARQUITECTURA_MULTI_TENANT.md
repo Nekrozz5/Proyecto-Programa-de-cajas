@@ -82,6 +82,14 @@ acciones, repositorios y reportes deberán adquirir la conexión a través del
 contexto autenticado; no se permitirá seleccionar un tenant mediante un parámetro
 del cliente.
 
+### Límite de emparejamiento POS
+
+El canje del código usa `login_intentos` en la base operativa del tenant.
+`emparejar:ip:<ip>` admite 5 fallos y `emparejar:tenant:<tenantId>` admite 20.
+Cada contador tiene una ventana de 15 minutos y un bloqueo de 15 minutos.
+Cuando falta una IP válida, se aplica solo el contador del tenant. Un canje
+exitoso borra únicamente el contador de su IP.
+
 ### Reportes y analíticas
 
 Los repositorios de reportes y analíticas usan la conexión del tenant activo.

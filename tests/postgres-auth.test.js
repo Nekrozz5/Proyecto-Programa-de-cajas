@@ -162,10 +162,10 @@ prueba('emparejamiento, prueba y revocación del POS se limitan al tenant', asyn
     const { administradorId, dispositivo, token, prueba } = await conTenant(tenantA, async () => {
         const administradorId = await crearUsuario('Titular POS', claveAdmin, 'propietario');
         await crearUsuarioConPermiso(administradorId, 'Cajero POS', pin, 'user');
-        const desafio = crearDesafioEmparejamiento(tenantA.tenant_id, administradorId);
-        assert.throws(() => consumirDesafioEmparejamiento(desafio.codigo, tenantB.tenant_id), /otro tenant/);
-        const registro = consumirDesafioEmparejamiento(desafio.codigo, tenantA.tenant_id);
-        assert.throws(() => consumirDesafioEmparejamiento(desafio.codigo, tenantA.tenant_id), /inválido/);
+        const desafio = await crearDesafioEmparejamiento(tenantA.tenant_id, administradorId);
+        await assert.rejects(conTenant(tenantB, () => consumirDesafioEmparejamiento(desafio.codigo, tenantB.tenant_id)), /otro tenant/);
+        const registro = await consumirDesafioEmparejamiento(desafio.codigo, tenantA.tenant_id);
+        await assert.rejects(consumirDesafioEmparejamiento(desafio.codigo, tenantA.tenant_id), /inválido/);
         const datos = { administradorId: registro.administradorId, nombre: 'zeta POS', clavePublica };
         const dispositivo = await emparejarDispositivo(datos);
         assert.equal(dispositivo.estado, 'activo');
