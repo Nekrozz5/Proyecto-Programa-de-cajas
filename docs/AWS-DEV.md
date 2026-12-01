@@ -12,6 +12,7 @@ Ejecuta los comandos desde la raíz del repositorio en WSL.
 | Respaldar un tenant en S3 | `bash deploy/aws-dev.sh backup cafeteria` |
 | Respaldar todas las bases operativas | `bash deploy/aws-dev.sh backup --all` |
 | Comprobar el bucket S3 | `bash deploy/aws-dev.sh backup-storage status` |
+| Revisar la auditoría de objetos S3 sin desplegar | `bash deploy/aws-dev.sh backup-audit synth` |
 
 `up --version X.Y.Z` despliega una versión específica. `down --yes` omite la confirmación de CDK. `logs 30` muestra los últimos 30 minutos. Pasa estas opciones después del subcomando correspondiente.
 
@@ -41,6 +42,10 @@ Requiere RDS disponible, el bucket de dev y una imagen con el cliente PostgreSQL
 y los scripts de respaldo y restauración. La tarea muestra el código de salida
 y los resultados por tenant. El stack de S3 se administra por separado con
 `backup-storage`. Consulta el [procedimiento de respaldo, retención y restauración](RESPALDOS_S3.md).
+La auditoría de operaciones sobre esos objetos se prepara en el stack separado
+`ProgramaCajasBackupAuditDev`. `backup-audit synth` sintetiza solo ese stack;
+`backup-audit diff` compara contra AWS sin crear un change set. Consulta el
+[alcance, costo y procedimiento de verificación](RESPALDOS_S3.md#auditoría-de-objetos).
 
 Si ECS está pausado con cero tareas, `up` arranca RDS y reanuda el servicio.
 El ALB conserva su costo mientras siga provisionado.
