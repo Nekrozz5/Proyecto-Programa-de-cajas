@@ -17,6 +17,7 @@ const {
 } = require('./db');
 const { obtenerUsuarioPorId, esRolAdministrativo } = require('./auth.repo');
 const { prorratearDescuentoTicket } = require('../domain/costos');
+const { agruparItemsVenta, validarVigenciaCombo, planificarLineaConsumo } = require('../domain/consumo');
 const {
     validarRegimenYPermisosVenta,
     validarRegimenYPermisosEgreso,
@@ -108,41 +109,7 @@ async function registrarVentaCompleta(
     const referenciaExterna = refExtRaw ? String(refExtRaw).trim() : null;
 
     // 1. Validar ítems y agrupar por (productoId + modificadores) sumando cantidades
-    const mapaItemsAgrupados = new Map();
-    for (const item of items) {
-        if (!item || item.productoId === undefined || item.productoId === null) {
-            throw new Error('Cada ítem debe especificar un productoId válido.');
-        }
-        const prodId = Number(item.productoId);
-        if (!Number.isFinite(prodId) || prodId <= 0) {
-            throw new Error('ID de producto inválido.');
-        }
-        const cant = numeroPositivo(item.cantidad, `La cantidad del producto ID ${prodId}`);
-
-        // Normalizar modificadores ordenados numéricamente
-        const modsNormalizados = Array.isArray(item.modificadores)
-            ? item.modificadores
-                .map((m) => (typeof m === 'object' && m !== null ? Number(m.id || m.opcionId) : Number(m)))
-                .filter((id) => Number.isFinite(id) && id > 0)
-                .sort((a, b) => a - b)
-            : [];
-
-        const loteId = (item.loteId && Number(item.loteId) > 0)
-            ? Number(item.loteId)
-            : ((item.lote_id && Number(item.lote_id) > 0) ? Number(item.lote_id) : null);
-
-        const claveAgrupacion = `${prodId}_${loteId || 'auto'}__${modsNormalizados.join('_')}`;
-        if (!mapaItemsAgrupados.has(claveAgrupacion)) {
-            mapaItemsAgrupados.set(claveAgrupacion, {
-                productoId: prodId,
-                loteId,
-                modificadoresIds: modsNormalizados,
-                cantidadTotal: 0
-            });
-        }
-        const agrupado = mapaItemsAgrupados.get(claveAgrupacion);
-        agrupado.cantidadTotal = Number((agrupado.cantidadTotal + cant).toFixed(4));
-    }
+    const mapaItemsAgrupados = agruparItemsVenta(items);
 
     return await enTransaccion(async () => {
         const operador = await obtenerUsuarioPorId(usuarioId);
@@ -172,30 +139,16 @@ async function registrarVentaCompleta(
 
         let subtotalBruto = 0;
         const itemsProcesados = [];
-        const consumoAcumuladoInsumos = {};
-        const consumoAcumuladoDirecto = {};
+        let consumoAcumuladoInsumos = {};
+        let consumoAcumuladoDirecto = {};
 
         for (const itemAgrupado of mapaItemsAgrupados.values()) {
-            const { productoId: prodId, loteId, modificadoresIds, cantidadTotal } = itemAgrupado;
+            const { productoId: prodId, modificadoresIds } = itemAgrupado;
             const prod = await getQuery(`SELECT * FROM productos WHERE id = $1 AND activo = 1`, [prodId]);
             if (!prod) throw new Error(`Producto con ID ${prodId} no existe.`);
 
             // Validar vigencia temporal en caso de combos
-            if (prod.tipo_inventario === 'combo') {
-                const ahora = new Date();
-                if (prod.fecha_inicio_vigencia) {
-                    const fInicio = new Date(prod.fecha_inicio_vigencia);
-                    if (!isNaN(fInicio.getTime()) && ahora < fInicio) {
-                        throw new Error(`La promoción "${prod.nombre}" aún no está vigente (inicia el ${fInicio.toLocaleString()}).`);
-                    }
-                }
-                if (prod.fecha_fin_vigencia) {
-                    const fFin = new Date(prod.fecha_fin_vigencia);
-                    if (!isNaN(fFin.getTime()) && ahora > fFin) {
-                        throw new Error(`La promoción "${prod.nombre}" ha finalizado (expiró el ${fFin.toLocaleString()}).`);
-                    }
-                }
-            }
+            if (prod.tipo_inventario === 'combo') validarVigenciaCombo(prod, new Date());
 
             // Cargar componentes si es combo
             let componentesCombo = [];
@@ -224,6 +177,9 @@ async function registrarVentaCompleta(
                      WHERE r.producto_id = $1`,
                     [prod.id]
                 );
+                if (recetaBase.length === 0) {
+                    throw new Error(`El producto "${prod.nombre}" no tiene ingredientes en su receta.`);
+                }
             }
 
             // Validar y cargar modificadores
@@ -242,126 +198,11 @@ async function registrarVentaCompleta(
                 );
             }
 
-            // Insumos efectivos por unidad de producto
-            const mapaInsumosPorUnidad = new Map();
-            for (const ing of recetaBase) {
-                mapaInsumosPorUnidad.set(ing.insumo_id, {
-                    insumoId: ing.insumo_id,
-                    cantidad: ing.cantidad_requerida,
-                    nombre: ing.nombre,
-                    unidad: ing.unidad_medida,
-                    costoUnitario: Number(ing.costo_por_unidad || 0)
-                });
-            }
-
-            let precioUnitario = redondear2(prod.precio);
-            let costoUnitario = Number(prod.costo || 0);
-            const modificadoresDetalle = [];
-            const textoModificadores = [];
-
-            for (const modOp of opcionesModificadores) {
-                const recargo = redondear2(modOp.precio_adicional || 0);
-                precioUnitario = redondear2(precioUnitario + recargo);
-                textoModificadores.push(
-                    recargo > 0 ? `${modOp.nombre} (+Bs ${recargo.toFixed(2)})` : modOp.nombre
-                );
-
-                let costoDelta = 0;
-                if (modOp.insumo_id) {
-                    const cantMod = Number(modOp.cantidad_insumo || 0);
-                    const costoInsumoMod = Number(modOp.insumo_costo || 0);
-
-                    if (modOp.insumo_reemplazado_id) {
-                        // Reemplazo: quitar o sustituir el insumo base
-                        const estabaEnReceta = mapaInsumosPorUnidad.has(modOp.insumo_reemplazado_id);
-                        const cantReemplazada = estabaEnReceta
-                            ? mapaInsumosPorUnidad.get(modOp.insumo_reemplazado_id).cantidad
-                            : cantMod;
-                        const costoReemplazado = estabaEnReceta
-                            ? Number(modOp.insumo_reemplazado_costo || 0)
-                            : 0;
-
-                        if (estabaEnReceta) {
-                            mapaInsumosPorUnidad.delete(modOp.insumo_reemplazado_id);
-                        }
-
-                        const cantEfectiva = cantMod > 0 ? cantMod : cantReemplazada;
-                        const actual = mapaInsumosPorUnidad.get(modOp.insumo_id);
-                        if (actual) {
-                            actual.cantidad = Number((actual.cantidad + cantEfectiva).toFixed(4));
-                        } else {
-                            mapaInsumosPorUnidad.set(modOp.insumo_id, {
-                                insumoId: modOp.insumo_id,
-                                cantidad: cantEfectiva,
-                                nombre: modOp.insumo_nombre,
-                                unidad: modOp.insumo_unidad,
-                                costoUnitario: costoInsumoMod
-                            });
-                        }
-                        costoDelta = Number((cantEfectiva * costoInsumoMod - cantReemplazada * costoReemplazado).toFixed(4));
-                    } else {
-                        // Extra / Adición
-                        const actual = mapaInsumosPorUnidad.get(modOp.insumo_id);
-                        if (actual) {
-                            actual.cantidad = Number((actual.cantidad + cantMod).toFixed(4));
-                        } else {
-                            mapaInsumosPorUnidad.set(modOp.insumo_id, {
-                                insumoId: modOp.insumo_id,
-                                cantidad: cantMod,
-                                nombre: modOp.insumo_nombre,
-                                unidad: modOp.insumo_unidad,
-                                costoUnitario: costoInsumoMod
-                            });
-                        }
-                        costoDelta = Number((cantMod * costoInsumoMod).toFixed(4));
-                    }
-                }
-
-                modificadoresDetalle.push({
-                    modificadorOpcionId: modOp.id,
-                    nombre: modOp.nombre,
-                    precioAdicional: recargo,
-                    costoAdicional: costoDelta,
-                    insumoId: modOp.insumo_id,
-                    cantidadInsumo: modOp.cantidad_insumo,
-                    insumoReemplazadoId: modOp.insumo_reemplazado_id
-                });
-            }
-
-            let componentesDetalleCombo = [];
-            // Si el producto es combo, descomponer recursivamente sus componentes en insumos y stock directo
+            // Cargar recetas de componentes en el mismo orden que el recorrido del combo.
+            const recetasComponentes = new Map();
             if (prod.tipo_inventario === 'combo') {
-                let costoCalculadoCombo = 0;
                 for (const comp of componentesCombo) {
-                    const cantTotalComp = Number((comp.cantidad * cantidadTotal).toFixed(4));
-                    componentesDetalleCombo.push({
-                        componenteProductoId: comp.componente_producto_id,
-                        cantidadUnitaria: comp.cantidad,
-                        cantidadTotal: cantTotalComp,
-                        costoUnitario: Number(comp.componente_costo || 0)
-                    });
-                    costoCalculadoCombo += comp.cantidad * Number(comp.componente_costo || 0);
-
-                    if (comp.componente_tipo === 'directo') {
-                        // Acumular consumo de stock directo por componente
-                        if (!consumoAcumuladoDirecto[comp.componente_producto_id]) {
-                            consumoAcumuladoDirecto[comp.componente_producto_id] = {
-                                productoId: comp.componente_producto_id,
-                                nombre: comp.componente_nombre,
-                                costoUnitario: Number(comp.componente_costo || 0),
-                                cantidadTotalRequerida: 0,
-                                lotesEspecificos: {},
-                                cantidadPeps: 0
-                            };
-                        }
-                        consumoAcumuladoDirecto[comp.componente_producto_id].cantidadTotalRequerida = Number(
-                            (consumoAcumuladoDirecto[comp.componente_producto_id].cantidadTotalRequerida + cantTotalComp).toFixed(4)
-                        );
-                        consumoAcumuladoDirecto[comp.componente_producto_id].cantidadPeps = Number(
-                            ((consumoAcumuladoDirecto[comp.componente_producto_id].cantidadPeps || 0) + cantTotalComp).toFixed(4)
-                        );
-                    } else if (comp.componente_tipo === 'receta') {
-                        // Descomponer en sus insumos
+                    if (comp.componente_tipo === 'receta') {
                         const recComp = await allQuery(
                             `SELECT r.insumo_id, r.cantidad_requerida, i.nombre, i.unidad_medida, i.costo_por_unidad
                              FROM recetas r
@@ -369,94 +210,21 @@ async function registrarVentaCompleta(
                              WHERE r.producto_id = $1`,
                             [comp.componente_producto_id]
                         );
-                        for (const ing of recComp) {
-                            const cantInsumoTotal = Number((ing.cantidad_requerida * cantTotalComp).toFixed(4));
-                            if (!consumoAcumuladoInsumos[ing.insumo_id]) {
-                                consumoAcumuladoInsumos[ing.insumo_id] = {
-                                    insumoId: ing.insumo_id,
-                                    nombre: ing.nombre,
-                                    unidad: ing.unidad_medida,
-                                    costoUnitario: Number(ing.costo_por_unidad || 0),
-                                    cantidadTotalRequerida: 0
-                                };
-                            }
-                            consumoAcumuladoInsumos[ing.insumo_id].cantidadTotalRequerida = Number(
-                                (consumoAcumuladoInsumos[ing.insumo_id].cantidadTotalRequerida + cantInsumoTotal).toFixed(4)
-                            );
+                        if (recComp.length === 0) {
+                            throw new Error(`El componente "${comp.componente_nombre}" del combo "${prod.nombre}" no tiene ingredientes en su receta.`);
                         }
+                        recetasComponentes.set(comp.componente_producto_id, recComp);
                     }
                 }
-                costoUnitario = redondear2(costoCalculadoCombo);
             }
 
-            // Si el producto es receta, su costo unitario exacto es la suma de los insumos efectivos
-            if (prod.tipo_inventario === 'receta') {
-                let costoCalculado = 0;
-                for (const ins of mapaInsumosPorUnidad.values()) {
-                    costoCalculado += ins.cantidad * ins.costoUnitario;
-                }
-                costoUnitario = redondear2(costoCalculado);
-            }
-
-            // Acumular consumo total de insumos para este producto (multiplicado por cantidadTotal)
-            for (const ins of mapaInsumosPorUnidad.values()) {
-                const requeridoTotalItem = Number((ins.cantidad * cantidadTotal).toFixed(4));
-                if (!consumoAcumuladoInsumos[ins.insumoId]) {
-                    consumoAcumuladoInsumos[ins.insumoId] = {
-                        insumoId: ins.insumoId,
-                        nombre: ins.nombre,
-                        unidad: ins.unidad,
-                        costoUnitario: ins.costoUnitario,
-                        cantidadTotalRequerida: 0
-                    };
-                }
-                consumoAcumuladoInsumos[ins.insumoId].cantidadTotalRequerida = Number(
-                    (consumoAcumuladoInsumos[ins.insumoId].cantidadTotalRequerida + requeridoTotalItem).toFixed(4)
-                );
-            }
-
-            // Si es directo, acumular consumo y rastrear lote
-            if (prod.tipo_inventario === 'directo') {
-                if (!consumoAcumuladoDirecto[prod.id]) {
-                    consumoAcumuladoDirecto[prod.id] = {
-                        productoId: prod.id,
-                        nombre: prod.nombre,
-                        costoUnitario: Number(prod.costo || 0),
-                        cantidadTotalRequerida: 0,
-                        lotesEspecificos: {},
-                        cantidadPeps: 0
-                    };
-                }
-                consumoAcumuladoDirecto[prod.id].cantidadTotalRequerida = Number(
-                    (consumoAcumuladoDirecto[prod.id].cantidadTotalRequerida + cantidadTotal).toFixed(4)
-                );
-                if (loteId) {
-                    consumoAcumuladoDirecto[prod.id].lotesEspecificos[loteId] = Number(
-                        ((consumoAcumuladoDirecto[prod.id].lotesEspecificos[loteId] || 0) + cantidadTotal).toFixed(4)
-                    );
-                } else {
-                    consumoAcumuladoDirecto[prod.id].cantidadPeps = Number(
-                        ((consumoAcumuladoDirecto[prod.id].cantidadPeps || 0) + cantidadTotal).toFixed(4)
-                    );
-                }
-            }
-
-            const subtotalLinea = redondear2(cantidadTotal * precioUnitario);
-            subtotalBruto = redondear2(subtotalBruto + subtotalLinea);
-
-            itemsProcesados.push({
-                productoId: prod.id,
-                nombre: prod.nombre,
-                tipoInventario: prod.tipo_inventario,
-                cantidad: cantidadTotal,
-                precioUnitario,
-                costoUnitario,
-                subtotal: subtotalLinea,
-                textoModificadores: textoModificadores.join(', '),
-                modificadoresDetalle,
-                componentesDetalleCombo,
-                limiteMaximoActivo: Number(prod.limite_maximo_activo) === 1
-            });
+            const plan = planificarLineaConsumo({
+                itemAgrupado, prod, recetaBase, opcionesModificadores, componentesCombo, recetasComponentes
+            }, { consumoAcumuladoInsumos, consumoAcumuladoDirecto });
+            consumoAcumuladoInsumos = plan.consumoAcumuladoInsumos;
+            consumoAcumuladoDirecto = plan.consumoAcumuladoDirecto;
+            subtotalBruto = redondear2(subtotalBruto + plan.lineaProcesada.subtotal);
+            itemsProcesados.push(plan.lineaProcesada);
         }
 
         // 3. Validar stock total requerido antes de descontar nada
