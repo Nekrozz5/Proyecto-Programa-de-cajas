@@ -1162,6 +1162,9 @@ async function eliminarProducto(productoId, adminId) {
     return await enTransaccion(async () => {
         const prod = await getQuery(`SELECT * FROM productos WHERE id = $1 AND activo = 1 FOR NO KEY UPDATE`, [prodId]);
         if (!prod) throw new Error('El artículo no existe o ya fue eliminado del catálogo.');
+        if (prod.tipo_inventario === 'directo' && Number(prod.stock) > 0) {
+            throw new Error(`No se puede eliminar: aún tiene ${Number(prod.stock)} unidades en stock. Registra una merma o ajuste primero.`);
+        }
 
         // Verificar si forma parte de algún combo activo
         const combosQueLoUsan = await allQuery(

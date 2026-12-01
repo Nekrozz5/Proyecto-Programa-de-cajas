@@ -250,8 +250,8 @@ async function registrarCompraProductoDirecto(productoId, cantidadComprada, cost
         const prod = await getQuery(`SELECT * FROM productos WHERE id = $1 AND activo = 1 FOR NO KEY UPDATE`, [productoId]);
         if (!prod) throw new Error('Producto no encontrado.');
 
-        if (prod.tipo_inventario === 'receta') {
-            throw new Error('El artículo seleccionado es de elaboración por Receta. Su stock y costo se gestionan reabasteciendo sus Insumos.');
+        if (prod.tipo_inventario !== 'directo') {
+            throw new Error(`Solo se puede registrar una compra de stock directo para productos de tipo directo (modalidad actual: "${prod.tipo_inventario}").`);
         }
 
         const stockAnterior = Math.max(0, Number(prod.stock || 0));
@@ -315,8 +315,7 @@ async function registrarCompraProductoDirecto(productoId, cantidadComprada, cost
 
         await runQuery(
             `UPDATE productos
-             SET tipo_inventario = 'directo',
-                 stock = $1,
+             SET stock = $1,
                  costo = $2,
                  fecha_vencimiento = $3
              WHERE id = $4`,
@@ -448,6 +447,7 @@ async function registrarMermaProductoDirecto(productoId, cantidadPerdida, motivo
 
 // Consulta de control de integridad: verifica que el saldo del Kardex coincida con productos.stock
 async function verificarIntegridadKardexDirecto() {
+    // En movimientos de tipo 'ajuste', cantidad lleva signo: positiva entra y negativa sale.
     const filas = await allQuery(
         `SELECT p.id as producto_id,
                 p.nombre,
@@ -512,6 +512,7 @@ async function verificarIntegridadKardexDirecto() {
 
 // Consulta de control de integridad para Insumos: verifica que el saldo del Kardex de insumos coincida con insumos.stock_actual
 async function verificarIntegridadKardexInsumos() {
+    // En movimientos de tipo 'ajuste', cantidad lleva signo: positiva entra y negativa sale.
     const filas = await allQuery(
         `SELECT i.id as insumo_id,
                 i.nombre,
@@ -814,7 +815,7 @@ async function actualizarInsumo(insumoId, datos = {}, usuarioId = null) {
                 [
                     id,
                     usuarioId ? Number(usuarioId) : null,
-                    Math.abs(diferenciaStock),
+                    diferenciaStock,
                     nuevoStock,
                     nuevoCosto,
                     nuevoCosto,

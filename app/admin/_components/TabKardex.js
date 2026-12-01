@@ -1028,7 +1028,7 @@ export default function TabKardex({
                                                         )}
                                                     </TableCell>
                                                     <TableCell className="text-right font-bold">
-                                                        {k.tipo === 'merma' || k.tipo === 'venta' ? `-${k.cantidad}` : `+${k.cantidad}`} {k.unidad_medida || 'u.'}
+                                                        {k.tipo === 'merma' || k.tipo === 'venta' ? `-${k.cantidad}` : `${Number(k.cantidad) < 0 ? '' : '+'}${k.cantidad}`} {k.unidad_medida || 'u.'}
                                                     </TableCell>
                                                     <TableCell className="text-right font-bold">{k.stock_resultante}</TableCell>
                                                     <TableCell className="text-right">Bs {Number(k.costo_unitario || 0).toFixed(2)}</TableCell>
@@ -1096,7 +1096,7 @@ export default function TabKardex({
                                                         )}
                                                     </TableCell>
                                                     <TableCell className="text-right font-bold">
-                                                        {k.tipo === 'merma' || k.tipo === 'consumo_venta' ? `-${k.cantidad}` : `+${k.cantidad}`} {k.unidad_medida}
+                                                        {k.tipo === 'merma' || k.tipo === 'consumo_venta' ? `-${k.cantidad}` : `${Number(k.cantidad) < 0 ? '' : '+'}${k.cantidad}`} {k.unidad_medida}
                                                     </TableCell>
                                                     <TableCell className="text-right font-bold">{Number(k.stock_resultante ?? 0).toFixed(2)}</TableCell>
                                                     <TableCell className="text-right">Bs {Number(k.costo_promedio_resultante ?? 0).toFixed(4)}</TableCell>
