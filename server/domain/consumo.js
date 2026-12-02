@@ -31,14 +31,10 @@ function agruparItemsVenta(items) {
                 .filter((id) => Number.isFinite(id) && id > 0)
                 .sort((a, b) => a - b)
             : [];
-        const loteId = (item.loteId && Number(item.loteId) > 0)
-            ? Number(item.loteId)
-            : ((item.lote_id && Number(item.lote_id) > 0) ? Number(item.lote_id) : null);
-        const claveAgrupacion = `${prodId}_${loteId || 'auto'}__${modsNormalizados.join('_')}`;
+        const claveAgrupacion = `${prodId}__${modsNormalizados.join('_')}`;
         if (!mapaItemsAgrupados.has(claveAgrupacion)) {
             mapaItemsAgrupados.set(claveAgrupacion, {
                 productoId: prodId,
-                loteId,
                 modificadoresIds: modsNormalizados,
                 cantidadTotal: 0
             });
@@ -66,9 +62,11 @@ function validarVigenciaCombo(prod, ahora) {
 }
 
 function planificarLineaConsumo({ itemAgrupado, prod, recetaBase = [], opcionesModificadores = [], componentesCombo = [], recetasComponentes = new Map() }, acumulado = {}) {
-    const { loteId, cantidadTotal } = itemAgrupado;
+    const { cantidadTotal } = itemAgrupado;
     const consumoAcumuladoInsumos = Object.fromEntries(Object.entries(acumulado.consumoAcumuladoInsumos || {}).map(([id, req]) => [id, { ...req }]));
-    const consumoAcumuladoDirecto = Object.fromEntries(Object.entries(acumulado.consumoAcumuladoDirecto || {}).map(([id, req]) => [id, { ...req, lotesEspecificos: { ...req.lotesEspecificos } }]));
+    if (prod.tipo_inventario === 'directo') {
+        throw new Error('producto directo obsoleto: debe recrearse como reventa');
+    }
 
     const mapaInsumosPorUnidad = new Map();
     for (const ing of recetaBase) {
@@ -159,23 +157,9 @@ function planificarLineaConsumo({ itemAgrupado, prod, recetaBase = [], opcionesM
             costoCalculadoCombo += comp.cantidad * Number(comp.componente_costo || 0);
 
             if (comp.componente_tipo === 'directo') {
-                if (!consumoAcumuladoDirecto[comp.componente_producto_id]) {
-                    consumoAcumuladoDirecto[comp.componente_producto_id] = {
-                        productoId: comp.componente_producto_id,
-                        nombre: comp.componente_nombre,
-                        costoUnitario: Number(comp.componente_costo || 0),
-                        cantidadTotalRequerida: 0,
-                        lotesEspecificos: {},
-                        cantidadPeps: 0
-                    };
-                }
-                consumoAcumuladoDirecto[comp.componente_producto_id].cantidadTotalRequerida = Number(
-                    (consumoAcumuladoDirecto[comp.componente_producto_id].cantidadTotalRequerida + cantTotalComp).toFixed(4)
-                );
-                consumoAcumuladoDirecto[comp.componente_producto_id].cantidadPeps = Number(
-                    ((consumoAcumuladoDirecto[comp.componente_producto_id].cantidadPeps || 0) + cantTotalComp).toFixed(4)
-                );
-            } else if (comp.componente_tipo === 'receta') {
+                throw new Error('producto directo obsoleto: debe recrearse como reventa');
+            }
+            if (comp.componente_tipo === 'receta') {
                 for (const ing of recetasComponentes.get(comp.componente_producto_id) || []) {
                     const cantInsumoTotal = Number((ing.cantidad_requerida * cantTotalComp).toFixed(4));
                     if (!consumoAcumuladoInsumos[ing.insumo_id]) {
@@ -218,31 +202,6 @@ function planificarLineaConsumo({ itemAgrupado, prod, recetaBase = [], opcionesM
         );
     }
 
-    if (prod.tipo_inventario === 'directo') {
-        if (!consumoAcumuladoDirecto[prod.id]) {
-            consumoAcumuladoDirecto[prod.id] = {
-                productoId: prod.id,
-                nombre: prod.nombre,
-                costoUnitario: Number(prod.costo || 0),
-                cantidadTotalRequerida: 0,
-                lotesEspecificos: {},
-                cantidadPeps: 0
-            };
-        }
-        consumoAcumuladoDirecto[prod.id].cantidadTotalRequerida = Number(
-            (consumoAcumuladoDirecto[prod.id].cantidadTotalRequerida + cantidadTotal).toFixed(4)
-        );
-        if (loteId) {
-            consumoAcumuladoDirecto[prod.id].lotesEspecificos[loteId] = Number(
-                ((consumoAcumuladoDirecto[prod.id].lotesEspecificos[loteId] || 0) + cantidadTotal).toFixed(4)
-            );
-        } else {
-            consumoAcumuladoDirecto[prod.id].cantidadPeps = Number(
-                ((consumoAcumuladoDirecto[prod.id].cantidadPeps || 0) + cantidadTotal).toFixed(4)
-            );
-        }
-    }
-
     const subtotalLinea = redondear2(cantidadTotal * precioUnitario);
     return {
         lineaProcesada: {
@@ -258,8 +217,7 @@ function planificarLineaConsumo({ itemAgrupado, prod, recetaBase = [], opcionesM
             componentesDetalleCombo,
             limiteMaximoActivo: Number(prod.limite_maximo_activo) === 1
         },
-        consumoAcumuladoInsumos,
-        consumoAcumuladoDirecto
+        consumoAcumuladoInsumos
     };
 }
 

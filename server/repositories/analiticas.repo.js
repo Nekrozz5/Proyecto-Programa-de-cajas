@@ -3,7 +3,7 @@
  * Repositorio de analíticas de alto valor y métricas de inteligencia comercial:
  * - Matriz de rendimiento de productos (Ingeniería de Menú / Clasificación BCG ejecutiva).
  * - Semáforo de reposición de inventario con sugerencia de compra y costos estimados.
- * - Radar de vencimientos para lotes e insumos perecederos con alertas de urgencia.
+ * - Radar de vencimiento informativo de insumos con alertas de urgencia.
  */
 
 const {
@@ -152,30 +152,11 @@ async function obtenerMatrizRendimiento(dias = 30) {
 
 /**
  * b) Semáforo de Reposición de Inventario
- * - Detecta productos directos con stock <= stock_minimo (activo = 1)
  * - Detecta insumos con stock_actual <= stock_seguridad (activo = 1)
- * - Calcula sugerencia_compra = MAX(0, stock_minimo * 1.5 - stock_actual)
+ * - Calcula sugerencia_compra desde stock_seguridad y stock_actual
  * - Calcula costo_estimado_inversion = sugerencia_compra * costo_unitario
  */
 async function obtenerSemaforoReposicion() {
-    const sqlProductos = `
-        SELECT 
-            id,
-            nombre,
-            categoria,
-            unidad_medida,
-            tipo_inventario,
-            COALESCE(stock, 0) as stock,
-            COALESCE(stock_minimo, 0) as stock_minimo,
-            COALESCE(costo, 0) as costo,
-            COALESCE(precio, 0) as precio
-        FROM productos
-        WHERE tipo_inventario = 'directo'
-          AND activo = 1
-          AND COALESCE(stock, 0) <= COALESCE(stock_minimo, 0)
-        ORDER BY (COALESCE(stock, 0) - COALESCE(stock_minimo, 0)) ASC, nombre ASC
-    `;
-
     const sqlInsumos = `
         SELECT 
             id,
@@ -191,34 +172,7 @@ async function obtenerSemaforoReposicion() {
         ORDER BY (COALESCE(stock_actual, 0) - COALESCE(stock_seguridad, 0)) ASC, nombre ASC
     `;
 
-    const [rowsProductos, rowsInsumos] = await Promise.all([
-        allQuery(sqlProductos),
-        allQuery(sqlInsumos)
-    ]);
-
-    const productos = rowsProductos.map((p) => {
-        const stockActual = Number(p.stock || 0);
-        const stockMinimo = Number(p.stock_minimo || 0);
-        const costoUnitario = Number(p.costo || 0);
-        const sugerenciaCompra = redondear2(Math.max(0, (stockMinimo * 1.5) - stockActual));
-        const costoEstimadoInversion = redondear2(sugerenciaCompra * costoUnitario);
-
-        return {
-            id: Number(p.id),
-            producto_id: Number(p.id),
-            nombre: p.nombre,
-            tipo: 'producto',
-            tipo_inventario: p.tipo_inventario,
-            categoria: p.categoria || 'General',
-            unidad_medida: p.unidad_medida || 'unidades',
-            stock_actual: stockActual,
-            stock_minimo: stockMinimo,
-            costo_unitario: costoUnitario,
-            sugerencia_compra: sugerenciaCompra,
-            costo_estimado_inversion: costoEstimadoInversion,
-            estado_stock: stockActual <= 0 ? 'agotado' : 'bajo_minimo'
-        };
-    });
+    const rowsInsumos = await allQuery(sqlInsumos);
 
     const insumos = rowsInsumos.map((i) => {
         const stockActual = Number(i.stock_actual || 0);
@@ -246,7 +200,8 @@ async function obtenerSemaforoReposicion() {
         };
     });
 
-    const items = [...productos, ...insumos];
+    const productos = [];
+    const items = [...insumos];
     items.sort((a, b) => (a.stock_actual - a.stock_minimo) - (b.stock_actual - b.stock_minimo));
 
     const costoTotalInversion = redondear2(items.reduce((acc, it) => acc + it.costo_estimado_inversion, 0));
@@ -264,7 +219,6 @@ async function obtenerSemaforoReposicion() {
 /**
  * c) Radar de Vencimientos
  * Consulta:
- * - Lotes en producto_lotes con stock > 0 ordenados por fecha_vencimiento ASC.
  * - Insumos con fecha_vencimiento no nula y stock_actual > 0.
  * Clasifica la urgencia en:
  * - 'vencido' (< 0 días)
@@ -277,26 +231,6 @@ async function obtenerRadarVencimientos() {
     const partes = calendarioBolivia.formatToParts(new Date());
     const { year, month, day } = Object.fromEntries(partes.map(({ type, value }) => [type, value]));
     const hoy = Date.UTC(Number(year), Number(month) - 1, Number(day));
-    const sqlLotes = `
-        SELECT 
-            pl.id as lote_id,
-            pl.producto_id,
-            p.nombre as item_nombre,
-            p.categoria,
-            p.unidad_medida,
-            pl.fecha_vencimiento,
-            pl.stock as stock_actual,
-            pl.costo_unitario
-        FROM producto_lotes pl
-        INNER JOIN productos p ON pl.producto_id = p.id
-        WHERE pl.stock > 0
-          AND pl.activo = 1
-          AND p.activo = 1
-          AND pl.fecha_vencimiento IS NOT NULL
-          AND TRIM(pl.fecha_vencimiento) != ''
-        ORDER BY pl.fecha_vencimiento ASC, pl.id ASC
-    `;
-
     const sqlInsumos = `
         SELECT 
             i.id as insumo_id,
@@ -314,51 +248,8 @@ async function obtenerRadarVencimientos() {
         ORDER BY i.fecha_vencimiento ASC, i.id ASC
     `;
 
-    const [rowsLotes, rowsInsumos] = await Promise.all([
-        allQuery(sqlLotes),
-        allQuery(sqlInsumos)
-    ]);
-
+    const rowsInsumos = await allQuery(sqlInsumos);
     const items = [];
-
-    for (const l of rowsLotes) {
-        const diasRestantes = calcularDiasHastaVencimiento(l.fecha_vencimiento, hoy);
-        let urgencia;
-        if (diasRestantes === null) {
-            urgencia = 'atencion_30d';
-        } else if (diasRestantes < 0) {
-            urgencia = 'vencido';
-        } else if (diasRestantes <= 7) {
-            urgencia = 'critico_7d';
-        } else if (diasRestantes <= 15) {
-            urgencia = 'alerta_15d';
-        } else if (diasRestantes <= 30) {
-            urgencia = 'atencion_30d';
-        } else {
-            urgencia = 'vigente_mas_30d';
-        }
-
-        const stock = Number(l.stock_actual || 0);
-        const costo = Number(l.costo_unitario || 0);
-
-        items.push({
-            id: Number(l.lote_id),
-            lote_id: Number(l.lote_id),
-            producto_id: Number(l.producto_id),
-            nombre: l.item_nombre,
-            tipo: 'producto',
-            origen: 'producto_lotes',
-            categoria: l.categoria || 'General',
-            unidad_medida: l.unidad_medida || 'unidades',
-            fecha_vencimiento: l.fecha_vencimiento,
-            stock_actual: stock,
-            costo_unitario: costo,
-            valor_en_riesgo: redondear2(stock * costo),
-            dias_restantes: diasRestantes,
-            urgencia,
-            clasificacion_urgencia: urgencia
-        });
-    }
 
     for (const i of rowsInsumos) {
         const diasRestantes = calcularDiasHastaVencimiento(i.fecha_vencimiento, hoy);

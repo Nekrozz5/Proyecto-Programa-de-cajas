@@ -10,8 +10,8 @@
 // - Soporte completo de Delivery y Apps de Comida (PedidosYa, Yango, Mototaxi Propio, Local)
 // - Materia prima métrica con hasta 6 decimales (NIC 2 CPP) y Kardex de Insumos
 // - Compras de reposición con factura (crédito fiscal) y mermas registradas en Kardex
-// - Los 4 tipos de catálogo: Libre (servicios), Directo (reventa), Receta (elaborados) y Combo (promociones)
-// - Trazabilidad de Lotes y Vencimiento PEPS / FIFO: multi-lote, selección manual y PEPS automático
+// - Catálogo Libre, Reventa como receta 1:1, Receta elaborada y Combo
+// - Vencimiento informativo de insumos
 // - Productos elaborados por receta con escandallo multi-insumo
 // - Grupos de modificadores: reemplazos de insumos, adiciones y operativos
 // - Combos y promociones: descomposición atómica, límites de unidades y vigencia temporal
@@ -22,7 +22,7 @@
 // - Egresos operativos y egresos respaldados con factura (crédito fiscal)
 // - Inyecciones de sencillo (ingreso_efectivo)
 // - Arqueo ciego cuadrado en Turnos Históricos y Turnos ABIERTOS en simultáneo hoy en ambas cajas
-// - Verificación automática de integridad algebraica de Kardex directo, insumos y Lotes PEPS
+// - Verificación automática de integridad algebraica del Kardex de insumos
 // ==========================================
 
 const { randomBytes, randomInt } = require('node:crypto');
@@ -62,7 +62,7 @@ async function cargarDatos({ tenantId, password, pin }) {
         `UPDATE configuracion_negocio
          SET nombre_negocio = 'Café Gourmet & Bakery Aroma',
              modalidad_nombre = 'Elaboración con Recetas e Insumos Perecederos',
-             usa_stock_directo = 1,
+             usa_stock_directo = 0,
              usa_vencimiento = 1,
              usa_recetas_ensamblaje = 1,
              habilita_apps_comida = 1,
@@ -224,11 +224,11 @@ async function cargarDatos({ tenantId, password, pin }) {
         sofiaId
     );
 
-    // 8. Productos directos de reventa y tipo Libre (Servicios)
-    console.log('[8/14] Creando catálogo de productos directos (con Lotes PEPS v12) y tipo libre (Servicios)...');
+    // 8. Reventas 1:1 y productos libres.
+    console.log('[8/14] Creando reventas con insumo físico y productos libres...');
     const mapaProductos = {};
 
-    const productosDirectos = [
+    const productosReventa = [
         {
             nombre: 'Kombucha Frutos Rojos 330ml',
             precio: 15.00,
@@ -267,19 +267,25 @@ async function cargarDatos({ tenantId, password, pin }) {
         }
     ];
 
-    for (const prod of productosDirectos) {
-        const res = await queries.crearProducto(
-            prod.nombre,
-            prod.precio,
-            prod.costo,
-            prod.categoria,
-            prod.stock,
-            'unidades',
-            prod.stockMin,
-            prod.venc,
-            carlosId
-        );
-        mapaProductos[prod.nombre] = typeof res === 'object' && res !== null ? res.id : res;
+    const mapaInsumosReventa = {};
+    for (const prod of productosReventa) {
+        const res = await queries.crearProductoConInsumos({
+            nombre: prod.nombre,
+            precio: prod.precio,
+            categoria: prod.categoria,
+            tipoComposicion: 'unitario',
+            insumoNuevo: {
+                nombre: prod.nombre,
+                unidadMedida: 'unidades',
+                stockInicial: prod.stock,
+                costoPorUnidad: prod.costo,
+                stockSeguridad: prod.stockMin,
+                fechaVencimiento: prod.venc,
+                usuarioId: carlosId
+            }
+        });
+        mapaProductos[prod.nombre] = res.id;
+        mapaInsumosReventa[prod.nombre] = (await get('SELECT insumo_id FROM recetas WHERE producto_id = $1', [res.id])).insumo_id;
     }
 
     // Productos tipo 'libre' (Servicios / Sin control de stock)
@@ -299,27 +305,20 @@ async function cargarDatos({ tenantId, password, pin }) {
     ];
 
     for (const pl of productosLibres) {
-        const res = await queries.crearProducto(
-            pl.nombre,
-            pl.precio,
-            pl.costo,
-            pl.categoria,
-            null, // stock null -> tipo_inventario = 'libre'
-            'servicio',
-            0,
-            null,
-            carlosId
-        );
-        mapaProductos[pl.nombre] = typeof res === 'object' && res !== null ? res.id : res;
+        const res = await queries.crearProductoConInsumos({
+            nombre: pl.nombre, precio: pl.precio, categoria: pl.categoria, tipoComposicion: 'libre'
+        });
+        mapaProductos[pl.nombre] = res.id;
     }
 
-    // Compra con factura de producto directo (Kardex Directo y segundo lote de Kombucha)
-    console.log('    -> Registrando compras con Factura Fiscal SIAT RCV y multi-lote PEPS...');
-    await queries.registrarCompraProductoDirecto(
-        mapaProductos['Kombucha Frutos Rojos 330ml'],
+    // Compras de reventa con factura, asentadas en Kardex de insumos.
+    console.log('    -> Registrando compras de reventa con Factura Fiscal SIAT RCV...');
+    await queries.registrarCompraInsumo(
+        mapaInsumosReventa['Kombucha Frutos Rojos 330ml'],
         15, // 15 unidades más
         115.00,
-        '2027-05-15',
+        'Reposición de kombucha',
+        'Bebidas Naturales Andinas S.A.',
         {
             proveedorNombre: 'Bebidas Naturales Andinas S.A.',
             proveedorNit: '1829402011',
@@ -329,15 +328,17 @@ async function cargarDatos({ tenantId, password, pin }) {
             codigoControl: 'A1-9F-3D',
             tipoCompra: 1,
             usuarioId: sofiaId
-        }
+        },
+        '2027-05-15'
     );
 
-    // Compra de segundo lote para Galletas de Avena (trazabilidad multi-lote v12)
-    await queries.registrarCompraProductoDirecto(
-        mapaProductos['Galletas de Avena Artesanales'],
+    // Reposición de galletas con vencimiento informativo.
+    await queries.registrarCompraInsumo(
+        mapaInsumosReventa['Galletas de Avena Artesanales'],
         20, // 20 unidades más
         90.00,
-        '2027-02-28',
+        'Reposición de galletas',
+        'Panadería Artesanal del Valle',
         {
             proveedorNombre: 'Panadería Artesanal del Valle',
             proveedorNit: '9482019283',
@@ -347,13 +348,14 @@ async function cargarDatos({ tenantId, password, pin }) {
             codigoControl: 'C7-2E-88',
             tipoCompra: 1,
             usuarioId: sofiaId
-        }
+        },
+        '2027-02-28'
     );
 
-    // Merma de producto directo
+    // Merma de reventa
     console.log('    -> Registrando merma de 1 agua mineral con gas por rotura de envase...');
-    await queries.registrarMermaProductoDirecto(
-        mapaProductos['Agua Mineral con Gas 500ml'],
+    await queries.registrarMermaInsumo(
+        mapaInsumosReventa['Agua Mineral con Gas 500ml'],
         1,
         'Envase con fisura detectado en recepción',
         sofiaId
@@ -1100,7 +1102,6 @@ async function cargarDatos({ tenantId, password, pin }) {
     for (let i = 0; i < movsT1.length; i++) {
         const hora = horasT1[i] || '15:30:00';
         await run(`UPDATE movimientos SET fecha_hora = (((CURRENT_TIMESTAMP AT TIME ZONE 'America/La_Paz')::date - 1 + $1::time) AT TIME ZONE 'America/La_Paz') WHERE id = $2`, [hora, movsT1[i].id]);
-        await run(`UPDATE movimientos_productos_directos SET fecha_hora = (((CURRENT_TIMESTAMP AT TIME ZONE 'America/La_Paz')::date - 1 + $1::time) AT TIME ZONE 'America/La_Paz') WHERE movimiento_id = $2`, [hora, movsT1[i].id]);
         await run(`UPDATE movimientos_insumos SET fecha_hora = (((CURRENT_TIMESTAMP AT TIME ZONE 'America/La_Paz')::date - 1 + $1::time) AT TIME ZONE 'America/La_Paz') WHERE movimiento_id = $2`, [hora, movsT1[i].id]);
     }
 
@@ -1109,13 +1110,11 @@ async function cargarDatos({ tenantId, password, pin }) {
     for (let i = 0; i < movsT2.length; i++) {
         const hora = horasT2[i] || '20:15:00';
         await run(`UPDATE movimientos SET fecha_hora = (((CURRENT_TIMESTAMP AT TIME ZONE 'America/La_Paz')::date - 1 + $1::time) AT TIME ZONE 'America/La_Paz') WHERE id = $2`, [hora, movsT2[i].id]);
-        await run(`UPDATE movimientos_productos_directos SET fecha_hora = (((CURRENT_TIMESTAMP AT TIME ZONE 'America/La_Paz')::date - 1 + $1::time) AT TIME ZONE 'America/La_Paz') WHERE movimiento_id = $2`, [hora, movsT2[i].id]);
         await run(`UPDATE movimientos_insumos SET fecha_hora = (((CURRENT_TIMESTAMP AT TIME ZONE 'America/La_Paz')::date - 1 + $1::time) AT TIME ZONE 'America/La_Paz') WHERE movimiento_id = $2`, [hora, movsT2[i].id]);
     }
 
     // Fechas de compras e inventario inicial en anteayer
     await run(`UPDATE movimientos_insumos SET fecha_hora = (((CURRENT_TIMESTAMP AT TIME ZONE 'America/La_Paz')::date - 2 + TIME '08:00:00') AT TIME ZONE 'America/La_Paz') WHERE movimiento_id IS NULL`);
-    await run(`UPDATE movimientos_productos_directos SET fecha_hora = (((CURRENT_TIMESTAMP AT TIME ZONE 'America/La_Paz')::date - 2 + TIME '08:00:00') AT TIME ZONE 'America/La_Paz') WHERE movimiento_id IS NULL`);
 
     // 14. Turnos simultáneos ABIERTOS HOY (Caja 1 y Caja 2 en vivo)
     console.log('[13/14] Abriendo turnos simultáneos HOY para operación multicaja en vivo...');
@@ -1166,29 +1165,22 @@ async function cargarDatos({ tenantId, password, pin }) {
         carlosId
     );
 
-    // Venta hoy 3.3: Trazabilidad FIFO y selección manual de lote (v12)
-    const loteGalletaReciente = await get(
-        `SELECT id, fecha_vencimiento, stock FROM producto_lotes WHERE producto_id = $1 ORDER BY fecha_vencimiento DESC LIMIT 1`,
-        [mapaProductos['Galletas de Avena Artesanales']]
-    );
-
+    // Venta hoy 3.3: snacks de reventa 1:1.
     await queries.registrarVentaCompleta(
         turno3Id,
         [
             {
                 productoId: mapaProductos['Galletas de Avena Artesanales'],
-                cantidad: 1,
-                loteId: loteGalletaReciente.id
+                cantidad: 1
             },
             {
                 productoId: mapaProductos['Kombucha Frutos Rojos 330ml'],
                 cantidad: 1
-                // PEPS automático para Kombucha
             }
         ],
         'efectivo',
         25.00,
-        'Snack con selección de lote manual y política PEPS automática',
+        'Snack de reventa con stock en insumos',
         carlosId
     );
 
@@ -1240,38 +1232,12 @@ async function cargarDatos({ tenantId, password, pin }) {
         marcosId
     );
 
-    // 15. Verificación de integridad de Kardex, Lotes y Arqueos
-    console.log('\n[14/14] --- AUDITORÍA AUTOMÁTICA DE INTEGRIDAD ALGEBRAICA (KARDEX & LOTES PEPS) ---');
-    const checkKardexDirecto = await queries.verificarIntegridadKardexDirecto();
+    // 15. Verificación del Kardex único.
+    console.log('\n[14/14] --- AUDITORÍA DE KARDEX DE INSUMOS ---');
     const checkKardexInsumos = await queries.verificarIntegridadKardexInsumos();
-
-    const checkLotes = await all(
-        `SELECT p.id as producto_id, p.nombre, p.stock as stock_producto,
-                COALESCE(SUM(pl.stock), 0) as stock_total_lotes,
-                COUNT(pl.id) as cantidad_lotes
-         FROM productos p
-         LEFT JOIN producto_lotes pl ON p.id = pl.producto_id AND pl.activo = 1
-         WHERE p.tipo_inventario = 'directo' AND EXISTS (SELECT 1 FROM producto_lotes l WHERE l.producto_id = p.id)
-         GROUP BY p.id`
-    );
-
-    let descuadresLotes = 0;
-    for (const cl of checkLotes) {
-        if (Math.abs(Number(cl.stock_producto) - Number(cl.stock_total_lotes)) > 0.001) {
-            descuadresLotes++;
-            console.error(`Descuadre en lotes de ${cl.nombre}: Stock producto ${cl.stock_producto} vs Suma lotes ${cl.stock_total_lotes}`);
-        }
-    }
-    const lotesOk = descuadresLotes === 0;
-
-    console.log(`[Kardex Directo] Válido: ${checkKardexDirecto.integridadOk} | Productos auditados: ${checkKardexDirecto.totalProductosDirectos} | Descuadres: ${checkKardexDirecto.totalDescuadres}`);
     console.log(`[Kardex Insumos] Válido: ${checkKardexInsumos.integridadOk} | Insumos auditados: ${checkKardexInsumos.totalInsumos} | Descuadres: ${checkKardexInsumos.totalDescuadres}`);
-    console.log(`[Lotes PEPS] Válido: ${lotesOk} | Productos con lotes: ${checkLotes.length} | Descuadres: ${descuadresLotes}`);
-
-    if (!checkKardexDirecto.integridadOk || !checkKardexInsumos.integridadOk || !lotesOk) {
-        throw new ErrorSeed('La auditoría de Kardex o lotes detectó descuadres. Se revirtió la semilla.');
-    } else {
-        console.log('✓ Kardex dual y trazabilidad de lotes PEPS auditados y matemáticamente consistentes al 100% (0 descuadres).');
+    if (!checkKardexInsumos.integridadOk) {
+        throw new ErrorSeed('La auditoría del Kardex de insumos detectó descuadres. Se revirtió la semilla.');
     }
 
 }

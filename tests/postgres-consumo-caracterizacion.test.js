@@ -90,38 +90,43 @@ test('caracterización del consumo observable de registrarVentaCompleta', { time
                 ]);
             });
 
-            const directo = await catalogo.crearProducto('Directo', 7, 4, '', 8);
+            const reventa = (await catalogo.crearProductoConInsumos({
+                nombre: 'Reventa', precio: 7, tipoComposicion: 'unitario',
+                insumoNuevo: { nombre: 'Reventa física', unidadMedida: 'unidades', stockInicial: 8, costoPorUnidad: 4 }
+            })).id;
+            const insumoReventa = (await getQuery('SELECT insumo_id FROM recetas WHERE producto_id = $1', [reventa])).insumo_id;
             const combo = (await catalogo.crearProductoConInsumos({
                 nombre: 'Combo mixto', precio: 20, tipoComposicion: 'combo',
-                componentesCombo: [{ productoId: directo, cantidad: 1 }, { productoId: receta, cantidad: 1 }]
+                componentesCombo: [{ productoId: reventa, cantidad: 1 }, { productoId: receta, cantidad: 1 }]
             })).id;
-            await t.test('e) combo consume directo y receta, con costo de ambos componentes', async () => {
+            await t.test('e) combo consume reventa y receta, con costo de ambos componentes', async () => {
                 const venta = await vender([{ productoId: combo, cantidad: 2 }]);
                 assert.deepEqual(await detalle(venta.movimientoId), [{ producto_id: combo, cantidad: 2, precio_unitario: 20, costo_unitario: 6, subtotal: 40 }]);
-                assert.deepEqual(await consumos(venta.movimientoId), [{ insumo_id: base, cantidad: 2, costo_unitario: 2 }]);
-                assert.deepEqual(await directos(venta.movimientoId), [{ producto_id: directo, cantidad: 2, costo_unitario: 4 }]);
+                assert.deepEqual(await consumos(venta.movimientoId), [
+                    { insumo_id: base, cantidad: 2, costo_unitario: 2 },
+                    { insumo_id: insumoReventa, cantidad: 2, costo_unitario: 4 }
+                ].sort((a, b) => a.insumo_id - b.insumo_id));
+                assert.deepEqual(await directos(venta.movimientoId), []);
                 assert.deepEqual((await allQuery('SELECT componente_producto_id, cantidad_unitaria, cantidad_total, costo_unitario_congelado FROM detalle_movimientos_combos WHERE detalle_movimiento_id = (SELECT id FROM detalle_movimientos WHERE movimiento_id = $1) ORDER BY componente_producto_id', [venta.movimientoId])), [
                     { componente_producto_id: receta, cantidad_unitaria: 1, cantidad_total: 2, costo_unitario_congelado: 2 },
-                    { componente_producto_id: directo, cantidad_unitaria: 1, cantidad_total: 2, costo_unitario_congelado: 4 }
+                    { componente_producto_id: reventa, cantidad_unitaria: 1, cantidad_total: 2, costo_unitario_congelado: 4 }
                 ].sort((a, b) => a.componente_producto_id - b.componente_producto_id));
             });
 
-            await t.test('f) lote específico y salida automática FEFO', async () => {
-                const loteado = await catalogo.crearProducto('Loteado', 9, 4, '', 0);
-                await inventario.registrarCompraProductoDirecto(loteado, 3, 12, '2090-01-01');
-                await inventario.registrarCompraProductoDirecto(loteado, 3, 12, '2090-02-01');
-                const lotes = await allQuery('SELECT id, stock FROM producto_lotes WHERE producto_id = $1 ORDER BY fecha_vencimiento', [loteado]);
-                const venta = await vender([{ productoId: loteado, cantidad: 1, loteId: lotes[1].id }, { productoId: loteado, cantidad: 1 }]);
-                assert.deepEqual(await directos(venta.movimientoId), [{ producto_id: loteado, cantidad: 2, costo_unitario: 4 }]);
-                assert.deepEqual((await allQuery('SELECT id, stock FROM producto_lotes WHERE producto_id = $1 ORDER BY fecha_vencimiento', [loteado])).map((l) => l.stock), [2, 2]);
+            await t.test('f) reventa repetida consume una sola rama de insumos', async () => {
+                const venta = await vender([{ productoId: reventa, cantidad: 1 }, { productoId: reventa, cantidad: 1 }]);
+                assert.deepEqual(await consumos(venta.movimientoId), [{ insumo_id: insumoReventa, cantidad: 2, costo_unitario: 4 }]);
+                assert.equal((await getQuery('SELECT stock_actual FROM insumos WHERE id = $1', [insumoReventa])).stock_actual, 4);
+                await ventas.anularMovimientoConPermiso(usuarioId, venta.movimientoId, 'Devolución de reventa');
+                assert.equal((await getQuery('SELECT stock_actual FROM insumos WHERE id = $1', [insumoReventa])).stock_actual, 6);
             });
 
             await t.test('g) stock insuficiente conserva mensajes exactos', async () => {
                 const escaso = await inventario.crearInsumo('Escaso', 'unidades', 1, 2);
                 const recetaEscasa = (await catalogo.crearProductoConInsumos({ nombre: 'Receta escasa', precio: 5, tipoComposicion: 'receta', insumosReceta: [{ insumoId: escaso, cantidad: 1 }] })).id;
                 await assert.rejects(vender([{ productoId: recetaEscasa, cantidad: 2 }]), { message: 'Stock insuficiente de insumo "Escaso": se requieren 2 unidades pero solo hay 1 unidades en inventario.' });
-                const directoEscaso = await catalogo.crearProducto('Directo escaso', 5, 2, '', 1);
-                await assert.rejects(vender([{ productoId: directoEscaso, cantidad: 2 }]), { message: 'Stock insuficiente del producto "Directo escaso": se requieren 2 unidades pero solo hay 1 unidades en stock.' });
+                const directoEscaso = (await runQuery("INSERT INTO productos (nombre, precio, costo, tipo_inventario, stock) VALUES ('Directo escaso', 5, 2, 'directo', 1) RETURNING id")).lastID;
+                await assert.rejects(vender([{ productoId: directoEscaso, cantidad: 2 }]), /producto directo obsoleto: debe recrearse como reventa/);
             });
         });
     })

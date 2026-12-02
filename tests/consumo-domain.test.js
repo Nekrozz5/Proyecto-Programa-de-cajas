@@ -8,7 +8,7 @@ const extra = { id: 21, nombre: 'Extra', precio_adicional: 1, insumo_id: 2, cant
 const reemplazo = { id: 22, nombre: 'Reemplazo', precio_adicional: 0, insumo_id: 3, cantidad_insumo: 1, insumo_costo: 5, insumo_nombre: 'Sustituto', insumo_unidad: 'unidades', insumo_reemplazado_id: 1, insumo_reemplazado_costo: 2 };
 const presentacion = { id: 23, nombre: 'Presentación', precio_adicional: 0, insumo_id: null, cantidad_insumo: 0, insumo_reemplazado_id: null };
 const linea = (cantidadTotal, opcionesModificadores = [], acumulado = {}) => planificarLineaConsumo({
-    itemAgrupado: { productoId: 10, loteId: null, modificadoresIds: opcionesModificadores.map((o) => o.id), cantidadTotal },
+    itemAgrupado: { productoId: 10, modificadoresIds: opcionesModificadores.map((o) => o.id), cantidadTotal },
     prod: productoReceta, recetaBase, opcionesModificadores
 }, acumulado);
 
@@ -48,18 +48,31 @@ test('d) líneas con distintos modificadores acumulan la misma base sin mutar el
     assert.equal(segunda.consumoAcumuladoInsumos[2].cantidadTotalRequerida, 2);
 });
 
-test('e) combo combina consumo directo y receta del componente', () => {
+test('e) combo combina reventa 1:1 y receta del componente', () => {
     const plan = planificarLineaConsumo({
-        itemAgrupado: { productoId: 20, loteId: null, modificadoresIds: [], cantidadTotal: 2 },
+        itemAgrupado: { productoId: 20, modificadoresIds: [], cantidadTotal: 2 },
         prod: { id: 20, nombre: 'Combo', tipo_inventario: 'combo', precio: 20, costo: 6, limite_maximo_activo: 0 },
         componentesCombo: [
-            { componente_producto_id: 30, componente_nombre: 'Directo', componente_tipo: 'directo', componente_costo: 4, cantidad: 1 },
+            { componente_producto_id: 30, componente_nombre: 'Reventa', componente_tipo: 'receta', componente_costo: 4, cantidad: 1 },
             { componente_producto_id: 10, componente_nombre: 'Receta', componente_tipo: 'receta', componente_costo: 2, cantidad: 1 }
         ],
-        recetasComponentes: new Map([[10, recetaBase]])
+        recetasComponentes: new Map([[10, recetaBase], [30, [
+            { insumo_id: 4, cantidad_requerida: 1, nombre: 'Reventa', unidad_medida: 'unidades', costo_por_unidad: 4 }
+        ]]])
     });
     assert.equal(plan.lineaProcesada.costoUnitario, 6);
     assert.deepEqual(plan.lineaProcesada.componentesDetalleCombo.map((c) => [c.componenteProductoId, c.cantidadTotal]), [[30, 2], [10, 2]]);
-    assert.equal(plan.consumoAcumuladoDirecto[30].cantidadPeps, 2);
+    assert.equal(plan.consumoAcumuladoInsumos[4].cantidadTotalRequerida, 2);
     assert.equal(plan.consumoAcumuladoInsumos[1].cantidadTotalRequerida, 2);
+});
+
+test('f) producto directo obsoleto se rechaza en línea y combo', () => {
+    assert.throws(() => planificarLineaConsumo({
+        itemAgrupado: { cantidadTotal: 1 }, prod: { id: 31, tipo_inventario: 'directo' }
+    }), /producto directo obsoleto: debe recrearse como reventa/);
+    assert.throws(() => planificarLineaConsumo({
+        itemAgrupado: { cantidadTotal: 1 },
+        prod: { id: 20, tipo_inventario: 'combo', precio: 10, costo: 0 },
+        componentesCombo: [{ componente_producto_id: 31, componente_tipo: 'directo', cantidad: 1 }]
+    }), /producto directo obsoleto: debe recrearse como reventa/);
 });
