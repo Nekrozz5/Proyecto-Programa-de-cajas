@@ -1,4 +1,5 @@
 const { redondear2, numeroNoNegativo } = require('./db');
+const { validarFormatoFechaYYYYMMDD } = require('../domain/fechas');
 
 // El llamador mantiene abierta la transacción y entrega su cliente operativo.
 async function crearInsumoEnTransaccion(client, {
@@ -20,7 +21,7 @@ async function crearInsumoEnTransaccion(client, {
     const { rows: [{ id }] } = await client.query(
         `INSERT INTO insumos (nombre, unidad_medida, stock_actual, costo_por_unidad, stock_seguridad, tiempo_entrega_dias, fecha_vencimiento)
          VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
-        [String(nombre).trim(), unidad, stock, cpp, minimo, entrega, fechaVencimiento || null]
+        [String(nombre).trim(), unidad, stock, cpp, minimo, entrega, validarFormatoFechaYYYYMMDD(fechaVencimiento)]
     );
     if (stock > 0) {
         const provNombre = proveedor && String(proveedor).trim() !== '' ? String(proveedor).trim() : null;

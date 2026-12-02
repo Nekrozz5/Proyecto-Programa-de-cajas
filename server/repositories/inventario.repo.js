@@ -19,6 +19,7 @@ const {
 } = require('./catalogo.repo');
 const { exigirContextoTenant } = require('../tenancy/tenant-context');
 const { crearInsumoEnTransaccion } = require('./crear-insumo');
+const { validarFormatoFechaYYYYMMDD } = require('../domain/fechas');
 
 const redondearSql = (expresion, decimales) => `ROUND(CAST(${expresion} AS numeric), ${decimales})::double precision`;
 const horaLocal = (columna) => `(${columna} AT TIME ZONE 'America/La_Paz')`;
@@ -50,7 +51,12 @@ async function registrarCompraInsumo(insumoId, cantidadComprada, costoTotalCompr
         const cppAnterior = Number(insumo.costo_por_unidad || 0);
         const valorAnterior = stockAnterior * cppAnterior;
         const nuevoStock = Number((Number(insumo.stock_actual || 0) + cantValidada).toFixed(4));
-        const fechaActual = validarFormatoFechaYYYYMMDD(insumo.fecha_vencimiento);
+        let fechaActual = null;
+        try {
+            fechaActual = validarFormatoFechaYYYYMMDD(insumo.fecha_vencimiento);
+        } catch {
+            // Una fecha histórica mal formada no debe bloquear la compra.
+        }
         const fechaResultante = !fechaDeclarada ? fechaActual
             : (stockAnterior === 0 || !fechaActual ? fechaDeclarada : (fechaActual < fechaDeclarada ? fechaActual : fechaDeclarada));
 
@@ -177,38 +183,6 @@ async function registrarMermaInsumo(insumoId, cantidadPerdida, motivo, usuarioId
             costoPerdida
         };
     });
-}
-
-// Helper para validación estricta de fecha en formato YYYY-MM-DD
-function validarFormatoFechaYYYYMMDD(fechaStr) {
-    if (!fechaStr) return null;
-    let limpia = String(fechaStr).trim();
-    if (!limpia) return null;
-
-    if (/^\d{4}-\d{2}-\d{2}T/.test(limpia)) {
-        limpia = limpia.split('T')[0];
-    }
-
-    const regex = /^(\d{4})-(\d{2})-(\d{2})$/;
-    const match = limpia.match(regex);
-    if (!match) {
-        throw new Error(`Formato de fecha inválido: "${fechaStr}". Debe ser YYYY-MM-DD.`);
-    }
-
-    const year = parseInt(match[1], 10);
-    const month = parseInt(match[2], 10);
-    const day = parseInt(match[3], 10);
-
-    if (month < 1 || month > 12) {
-        throw new Error(`Fecha inválida: mes ${month} fuera de rango (01-12).`);
-    }
-
-    const diasPorMes = [31, (year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0)) ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-    if (day < 1 || day > diasPorMes[month - 1]) {
-        throw new Error(`Fecha inválida: el día ${day} no es válido para el mes ${month} del año ${year}.`);
-    }
-
-    return limpia;
 }
 
 // Consulta de control de integridad para Insumos: verifica que el saldo del Kardex de insumos coincida con insumos.stock_actual
@@ -470,8 +444,10 @@ async function actualizarInsumo(insumoId, datos = {}, usuarioId = null) {
             : Number(insumoActual.tiempo_entrega_dias || 1);
 
         const fechaVencimientoFinal = datos.fecha_vencimiento !== undefined
-            ? datos.fecha_vencimiento
-            : (datos.fechaVencimiento !== undefined ? datos.fechaVencimiento : insumoActual.fecha_vencimiento);
+            ? validarFormatoFechaYYYYMMDD(datos.fecha_vencimiento)
+            : (datos.fechaVencimiento !== undefined
+                ? validarFormatoFechaYYYYMMDD(datos.fechaVencimiento)
+                : insumoActual.fecha_vencimiento);
 
         // Calibración o ajuste de stock / costo inicial
         const stockAjusteInput = datos.stock_actual !== undefined

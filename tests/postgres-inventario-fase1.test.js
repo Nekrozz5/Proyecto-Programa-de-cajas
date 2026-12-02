@@ -85,6 +85,69 @@ test('Inventario: saldo único, reventa y vencimiento', { timeout: 60_000 }, (t)
                 assert.equal((await getQuery('SELECT fecha_vencimiento FROM insumos WHERE id = $1', [agotado])).fecha_vencimiento, '2090-08-01');
             });
 
+            await t.test('fecha inválida se rechaza al crear o editar y no bloquea una compra posterior', async () => {
+                await assert.rejects(
+                    inventario.crearInsumo('Fecha inválida nueva', 'unidades', 1, 1, 0, 1, '2090-13-01'),
+                    /Fecha inválida/
+                );
+                const id = await inventario.crearInsumo('Fecha histórica inválida', 'unidades', 2, 1);
+                await assert.rejects(inventario.actualizarInsumo(id, { fechaVencimiento: '2090-02-30' }), /Fecha inválida/);
+                await runQuery('UPDATE insumos SET fecha_vencimiento = $1 WHERE id = $2', ['fecha rota', id]);
+                await inventario.registrarCompraInsumo(id, 1, 2, 'Compra', null, {}, '2090-05-01');
+                assert.equal((await getQuery('SELECT fecha_vencimiento FROM insumos WHERE id = $1', [id])).fecha_vencimiento, '2090-05-01');
+                await runQuery('UPDATE insumos SET fecha_vencimiento = $1 WHERE id = $2', ['otra fecha rota', id]);
+                await inventario.registrarCompraInsumo(id, 1, 2);
+                assert.equal((await getQuery('SELECT fecha_vencimiento FROM insumos WHERE id = $1', [id])).fecha_vencimiento, null);
+                await inventario.actualizarInsumo(id, { fechaVencimiento: '   ' });
+                assert.equal((await getQuery('SELECT fecha_vencimiento FROM insumos WHERE id = $1', [id])).fecha_vencimiento, null);
+                await assert.rejects(inventario.registrarCompraInsumo(id, 1, 2, 'Compra', null, {}, 'ayer'), /Formato de fecha inválido/);
+            });
+
+            await t.test('un combo de componentes libres se vende y anula sin consumos', async () => {
+                const libre = (await catalogo.crearProductoConInsumos({ nombre: 'Servicio libre para combo', precio: 4, tipoComposicion: 'libre' })).id;
+                const combo = await catalogo.crearProductoConInsumos({
+                    nombre: 'Combo libre', precio: 7, tipoComposicion: 'combo',
+                    componentesCombo: [{ productoId: libre, cantidad: 2 }],
+                    limiteMaximoActivo: true, limiteUnidadesTotal: 2
+                });
+                await assert.rejects(catalogo.asignarIngredienteReceta(combo.id, 1, 1), /Solo se pueden asignar ingredientes/);
+                const estacion = await cajas.crearCajaFisica('Caja combo libre', admin);
+                const caja = await cajas.abrirCaja(admin, 0, estacion);
+                const venta = await ventas.registrarVentaCompleta({ cajaId: caja, usuarioId: admin, items: [{ productoId: combo.id, cantidad: 1 }], metodoPago: 'qr' });
+                assert.equal(Number((await getQuery("SELECT COUNT(*) AS total FROM movimientos_insumos WHERE movimiento_id = $1 AND tipo = 'consumo_venta'", [venta.movimientoId])).total), 0);
+                await ventas.anularMovimientoConPermiso(admin, venta.movimientoId, 'Devolución combo libre');
+                assert.equal((await getQuery('SELECT estado FROM movimientos WHERE id = $1', [venta.movimientoId])).estado, 'anulado');
+                assert.equal((await getQuery('SELECT limite_unidades_restante FROM productos WHERE id = $1', [combo.id])).limite_unidades_restante, 2);
+                await cajas.cerrarCaja(caja, 0, admin, 0);
+            });
+
+            await t.test('ticket legado directo se rechaza sin escribir anulación', async () => {
+                const libre = (await catalogo.crearProductoConInsumos({ nombre: 'Libre luego directo', precio: 5, tipoComposicion: 'libre' })).id;
+                const estacion = await cajas.crearCajaFisica('Caja directo legado', admin);
+                const caja = await cajas.abrirCaja(admin, 0, estacion);
+                const venta = await ventas.registrarVentaCompleta({ cajaId: caja, usuarioId: admin, items: [{ productoId: libre, cantidad: 1 }], metodoPago: 'qr' });
+                await runQuery("UPDATE productos SET tipo_inventario = 'directo' WHERE id = $1", [libre]);
+                await assert.rejects(
+                    ventas.anularMovimientoConPermiso(admin, venta.movimientoId, 'Anulación legada'),
+                    /No se puede anular automáticamente: el ticket incluye un producto directo obsoleto\./
+                );
+                assert.equal((await getQuery('SELECT estado FROM movimientos WHERE id = $1', [venta.movimientoId])).estado, 'completado');
+                const componente = (await catalogo.crearProductoConInsumos({ nombre: 'Componente libre luego directo', precio: 3, tipoComposicion: 'libre' })).id;
+                const combo = (await catalogo.crearProductoConInsumos({
+                    nombre: 'Combo luego directo', precio: 5, tipoComposicion: 'combo',
+                    componentesCombo: [{ productoId: componente, cantidad: 1 }]
+                })).id;
+                const ventaCombo = await ventas.registrarVentaCompleta({ cajaId: caja, usuarioId: admin, items: [{ productoId: combo, cantidad: 1 }], metodoPago: 'qr' });
+                await runQuery("UPDATE productos SET tipo_inventario = 'directo' WHERE id = $1", [componente]);
+                await assert.rejects(catalogo.asignarIngredienteReceta(componente, 1, 1), /Solo se pueden asignar ingredientes/);
+                await assert.rejects(
+                    ventas.anularMovimientoConPermiso(admin, ventaCombo.movimientoId, 'Anulación combo legado'),
+                    /No se puede anular automáticamente: el ticket incluye un producto directo obsoleto\./
+                );
+                assert.equal((await getQuery('SELECT estado FROM movimientos WHERE id = $1', [ventaCombo.movimientoId])).estado, 'completado');
+                await cajas.cerrarCaja(caja, 0, admin, 10);
+            });
+
             await t.test('venta y anulación de reventa y combo restituyen solo insumos', async () => {
                 const reventa = await catalogo.crearProductoConInsumos({
                     nombre: 'Agua para venta', precio: 8, tipoComposicion: 'unitario',

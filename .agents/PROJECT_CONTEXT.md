@@ -44,12 +44,13 @@ Para tareas de ejecución —código, correcciones, migraciones o pruebas— no 
   - Conciliación de QR (`qr_esperado`) desacoplada del cajón físico.
 - **Reaperturas Auditadas de Caja:**
   - Acción restringida. Incrementa `veces_reabierta` y anexa registro a `historial_reaperturas` (usuario, timestamp, motivo justificado).
-- **Inventario Híbrido y Costo Promedio Ponderado (NIC 2):**
-  - Tipos: `libre`, `directo` (reventa), `receta` (escandallo multi-insumo) y `combo` (paquetes).
-  - Compras recalculan costo unitario ponderado y propagan en cascada a recetas y combos vinculados.
+- **Inventario de Insumos y Costo Promedio Ponderado (NIC 2):**
+  - `insumos.stock_actual` es el único saldo físico. La reventa se modela como producto de receta 1:1 con un insumo; también existen productos `libre`, recetas de varios insumos y combos.
+  - Las compras de insumos recalculan el costo unitario ponderado y propagan en cascada a recetas y combos vinculados. `stock_seguridad` es el mínimo del insumo.
+  - El vencimiento es informativo y vive en `insumos.fecha_vencimiento`; no hay gestión de lotes ni salida FEFO.
   - `detalle_movimientos` congela `precio_unitario` y `costo_unitario` al momento exacto de la venta.
 - **Combos y Promociones:**
-  - Descomposición atómica de stock: descuenta insumos de recetas o unidades directas agrupando ingredientes compartidos.
+  - Descomposición atómica de stock: descuenta insumos de las recetas de sus componentes, incluida la reventa 1:1, agrupando ingredientes compartidos.
   - Disponibilidad en POS: mínimo entre stock físico disponible y `limite_unidades_restante`.
   - Anulaciones atómicas: restituyen stock y reingresan unidades al cupo del combo.
 - **Grupos de Modificadores y Sustitución de Insumos:**
@@ -66,9 +67,10 @@ Para tareas de ejecución —código, correcciones, migraciones o pruebas— no 
   - Cada venta/egreso congela alícuotas y montos de impuestos en `movimientos` (`regimen_tributario`, `iva_porcentaje`, `it_porcentaje`, `iva_monto`, `it_monto`).
   - Régimen `simplificado_control_interno`: alícuotas en 0; prohíbe emisión de factura.
   - Régimen `regimen_general`: cálculo de IVA Débito/Crédito e IT configurable sobre todas las ventas o solo facturadas.
-- **Kardex Dual y Trazabilidad PEPS:**
-  - Registro cronológico en `movimientos_productos_directos` y `movimientos_insumos` con `stock_resultante` y `costo_promedio_resultante`.
-  - Lotes perecederos en `producto_lotes`: política de salida automática PEPS/FIFO (`ORDER BY fecha_vencimiento ASC, id ASC`) con validación atómica `WHERE stock >= $1`.
+- **Kardex de Insumos y Vencimiento Informativo:**
+  - El Kardex físico único registra compras, ventas, mermas y anulaciones en `movimientos_insumos`, con `stock_resultante` y `costo_promedio_resultante`.
+  - No se seleccionan lotes ni se aplica FEFO; `insumos.fecha_vencimiento` conserva la fecha informativa más próxima declarada al comprar con saldo, o la nueva fecha al comprar sin saldo.
+  - `movimientos_productos_directos` y `producto_lotes` siguen en el esquema hasta la Fase 4.
 - **Delivery y Canales Externos:**
   - Registro de canal (`local`, `delivery_propio`, `pedidos_ya`, `yango`) y métodos de pago de apps desacoplados del arqueo de efectivo.
 - **Alertas por Correo SMTP:**
@@ -102,7 +104,7 @@ Para maximizar la densidad de información y el ahorro de tokens, las siguientes
 - **Desarrollo:** `npm run dev` y abrir el subdominio del tenant, por ejemplo `http://cafeteria.localhost:3000`.
 - **Compilación y Producción:** `npm run build` | `npm run start`.
 - **Respaldo PostgreSQL:** `npm run backup -- <slug>` usa `pg_dump` para generar un archivo en `backups/`.
-- **Carga de Datos de Prueba:** `npm run seed` (lotes PEPS, combos, Kardex dual, régimen fiscal).
+- **Carga de Datos de Prueba:** `npm run seed` (reventa como receta 1:1, combos, Kardex de insumos, vencimiento informativo y régimen fiscal).
 - **Simulación Integral E2E:** `npm run simular`.
 - **Pruebas completas:** `npm run test:all` con `POSTGRES_TEST_URL` y un rol con permiso `CREATEDB`.
 

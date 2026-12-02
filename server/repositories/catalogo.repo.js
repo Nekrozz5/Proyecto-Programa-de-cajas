@@ -110,8 +110,8 @@ async function asignarIngredienteReceta(productoId, insumoId, cantidadRequerida,
         const prod = await getQuery(`SELECT * FROM productos WHERE id = $1 AND activo = 1 FOR NO KEY UPDATE`, [productoId]);
         if (!prod) throw new Error('Producto no encontrado o inactivo.');
 
-        if (prod.tipo_inventario === 'directo') {
-            throw new Error('producto directo obsoleto: debe recrearse como reventa');
+        if (!['libre', 'receta'].includes(prod.tipo_inventario)) {
+            throw new Error('Solo se pueden asignar ingredientes a productos libres o de receta.');
         }
 
         const insumo = await getQuery(`SELECT * FROM insumos WHERE id = $1 AND activo = 1`, [insumoId]);
