@@ -2,7 +2,7 @@
  * server/repositories/reportes.repo.js
  * Repositorio para la agregación de estadísticas financieras, análisis de tendencias horarias,
  * desglose de métodos de pago, exportación en CSV sanitizado y generación del libro contable Excel (.xlsx)
- * con 10 hojas de auditoría mediante ExcelJS.
+ * con 9 hojas de auditoría mediante ExcelJS.
  */
 
 const ExcelJS = require('exceljs');
@@ -666,98 +666,37 @@ async function obtenerDatosReporteExcel(cajaId, filtros) {
     const rentabilidadPorProducto = Array.from(mapaRentabilidadProd.values()).sort((a, b) => b.ingreso_neto - a.ingreso_neto);
 
     const condInsumos = [`mi.tipo IN ('compra', 'merma')`];
-    const condDirectos = [`mpd.tipo IN ('compra', 'merma')`];
     const paramsCompras = [];
     if (filtros?.desde && /^\d{4}-\d{2}-\d{2}$/.test(String(filtros.desde).trim())) {
         const indice = paramsCompras.push(String(filtros.desde).trim());
         condInsumos.push(`${diaLocal('mi.fecha_hora')} >= $${indice}`);
-        condDirectos.push(`${diaLocal('mpd.fecha_hora')} >= $${indice}`);
     }
     if (filtros?.hasta && /^\d{4}-\d{2}-\d{2}$/.test(String(filtros.hasta).trim())) {
         const indice = paramsCompras.push(String(filtros.hasta).trim());
         condInsumos.push(`${diaLocal('mi.fecha_hora')} <= $${indice}`);
-        condDirectos.push(`${diaLocal('mpd.fecha_hora')} <= $${indice}`);
     }
 
     const comprasYMermasInsumos = await allQuery(
-        `SELECT * FROM (
-            SELECT 'INS-' || mi.id as id,
-                   'Insumo / Materia Prima' as origen,
-                   i.nombre as item_nombre,
-                   i.unidad_medida,
-                   mi.tipo,
-                   ${fechaHoraLocal('mi.fecha_hora')} as fecha_hora,
-                   mi.fecha_hora as fecha_orden,
-                   mi.cantidad,
-                   mi.costo_unitario,
-                   ${redondeoSql('COALESCE(NULLIF(mi.monto_total_compra, 0), mi.cantidad * mi.costo_unitario)')} as monto_total,
-                   COALESCE(mi.proveedor_nombre, '') as proveedor_nombre,
-                   COALESCE(mi.proveedor_nit, '') as proveedor_nit,
-                   COALESCE(mi.nro_factura_compra, '') as nro_factura_compra,
-                   COALESCE(mi.con_factura, 0) as con_factura,
-                   mi.motivo
-            FROM movimientos_insumos mi
-            INNER JOIN insumos i ON mi.insumo_id = i.id
-            WHERE ${condInsumos.join(' AND ')}
-            UNION ALL
-            SELECT 'PRD-' || mpd.id as id,
-                   'Producto Directo' as origen,
-                   p.nombre as item_nombre,
-                   COALESCE(p.unidad_medida, 'unidades') as unidad_medida,
-                   mpd.tipo,
-                   ${fechaHoraLocal('mpd.fecha_hora')} as fecha_hora,
-                   mpd.fecha_hora as fecha_orden,
-                   mpd.cantidad,
-                   mpd.costo_unitario,
-                   ${redondeoSql('COALESCE(mpd.monto_total, mpd.cantidad * mpd.costo_unitario)')} as monto_total,
-                   COALESCE(mpd.proveedor_nombre, '') as proveedor_nombre,
-                   COALESCE(mpd.proveedor_nit, '') as proveedor_nit,
-                   COALESCE(mpd.nro_factura_compra, '') as nro_factura_compra,
-                   COALESCE(mpd.con_factura, 0) as con_factura,
-                   mpd.motivo
-            FROM movimientos_productos_directos mpd
-            INNER JOIN productos p ON mpd.producto_id = p.id
-            WHERE ${condDirectos.join(' AND ')}
-        ) AS compras_y_mermas ORDER BY fecha_orden DESC`,
+        `SELECT 'INS-' || mi.id as id,
+                'Insumo / Materia Prima' as origen,
+                i.nombre as item_nombre,
+                i.unidad_medida,
+                mi.tipo,
+                ${fechaHoraLocal('mi.fecha_hora')} as fecha_hora,
+                mi.fecha_hora as fecha_orden,
+                mi.cantidad,
+                mi.costo_unitario,
+                ${redondeoSql('COALESCE(NULLIF(mi.monto_total_compra, 0), mi.cantidad * mi.costo_unitario)')} as monto_total,
+                COALESCE(mi.proveedor_nombre, '') as proveedor_nombre,
+                COALESCE(mi.proveedor_nit, '') as proveedor_nit,
+                COALESCE(mi.nro_factura_compra, '') as nro_factura_compra,
+                COALESCE(mi.con_factura, 0) as con_factura,
+                mi.motivo
+         FROM movimientos_insumos mi
+         INNER JOIN insumos i ON mi.insumo_id = i.id
+         WHERE ${condInsumos.join(' AND ')}
+         ORDER BY mi.fecha_hora DESC`,
         paramsCompras
-    );
-
-    const condKardexPrd = [];
-    const paramsKardexPrd = [];
-    if (filtros?.desde && /^\d{4}-\d{2}-\d{2}$/.test(String(filtros.desde).trim())) {
-        condKardexPrd.push(`${diaLocal('mpd.fecha_hora')} >= $${paramsKardexPrd.length + 1}`);
-        paramsKardexPrd.push(String(filtros.desde).trim());
-    }
-    if (filtros?.hasta && /^\d{4}-\d{2}-\d{2}$/.test(String(filtros.hasta).trim())) {
-        condKardexPrd.push(`${diaLocal('mpd.fecha_hora')} <= $${paramsKardexPrd.length + 1}`);
-        paramsKardexPrd.push(String(filtros.hasta).trim());
-    }
-    const whereKardexPrd = condKardexPrd.length > 0 ? `WHERE ${condKardexPrd.join(' AND ')}` : '';
-
-    const kardexCronologicoProductos = await allQuery(
-        `SELECT mpd.id,
-                mpd.producto_id,
-                p.nombre as producto_nombre,
-                COALESCE(p.unidad_medida, 'unidades') as unidad_medida,
-                mpd.movimiento_id,
-                COALESCE(u.nombre, 'Sistema') as operador,
-                mpd.tipo,
-                ${fechaHoraLocal('mpd.fecha_hora')} as fecha_hora,
-                mpd.cantidad,
-                mpd.stock_resultante,
-                mpd.costo_unitario,
-                COALESCE(NULLIF(mpd.costo_promedio_resultante, 0), mpd.costo_unitario, p.costo, 0) as costo_promedio_resultante,
-                COALESCE(mpd.monto_total, ${redondeoSql('mpd.cantidad * mpd.costo_unitario')}) as monto_total,
-                COALESCE(mpd.proveedor_nombre, '') as proveedor_nombre,
-                COALESCE(mpd.nro_factura_compra, '') as nro_factura_compra,
-                mpd.motivo
-         FROM movimientos_productos_directos mpd
-         INNER JOIN productos p ON mpd.producto_id = p.id
-         LEFT JOIN usuarios u ON mpd.usuario_id = u.id
-         LEFT JOIN movimientos m ON mpd.movimiento_id = m.id
-         ${whereKardexPrd}
-         ORDER BY mpd.id ASC`,
-        paramsKardexPrd
     );
 
     const condKardexIns = [];
@@ -814,22 +753,6 @@ async function obtenerDatosReporteExcel(cajaId, filtros) {
          ORDER BY i.nombre ASC`
     );
 
-    const directosKardex = await allQuery(
-        `SELECT p.id,
-                p.nombre,
-                'Producto Venta Directa' as clase,
-                COALESCE(p.unidad_medida, 'unidades') as unidad_medida,
-                p.stock as stock_actual,
-                p.costo as costo_unitario,
-                ${redondeoSql('COALESCE(p.stock, 0) * COALESCE(p.costo, 0)')} as valor_total,
-                p.stock_minimo as stock_seguridad,
-                1 as tiempo_entrega_dias,
-                COALESCE((SELECT ${fechaHoraLocal('MAX(fecha_hora)')} FROM movimientos_productos_directos WHERE producto_id = p.id), ${fechaHoraLocal()}) as fecha_actualizacion
-         FROM productos p
-         WHERE p.activo = 1 AND p.tipo_inventario = 'directo'
-         ORDER BY p.nombre ASC`
-    );
-
     const periodoTexto = cajaId
         ? `Turno de Caja #${cajaId}`
         : (filtros?.desde || filtros?.hasta ? `Desde ${filtros.desde || 'Inicio'} hasta ${filtros.hasta || 'Hoy'}` : 'Histórico Completo');
@@ -842,17 +765,14 @@ async function obtenerDatosReporteExcel(cajaId, filtros) {
         detallesVentas,
         rentabilidadPorProducto,
         comprasYMermasInsumos,
-        kardexCronologicoProductos,
         kardexCronologicoInsumos,
         insumosKardex,
-        directosKardex
     };
 }
 
 async function generarReporteExcelDesdeDatos({
     negocio, usuarioGenerador, periodoTexto, movimientos, cajas, detallesVentas,
-    rentabilidadPorProducto, comprasYMermasInsumos, kardexCronologicoProductos,
-    kardexCronologicoInsumos, insumosKardex, directosKardex
+    rentabilidadPorProducto, comprasYMermasInsumos, kardexCronologicoInsumos, insumosKardex
 }) {
     const ivaPorc = Number(negocio?.iva_porcentaje ?? 13);
     const itPorc = Number(negocio?.it_porcentaje ?? 3);
@@ -1277,7 +1197,7 @@ async function generarReporteExcelDesdeDatos({
     ];
     estiloCabecera(hojaInv.getRow(1), 'FF1E293B');
 
-    const listaKardexConsolidada = [...insumosKardex, ...directosKardex];
+    const listaKardexConsolidada = insumosKardex;
     let valorTotalInventario = 0;
     for (const item of listaKardexConsolidada) {
         const st = Number(item.stock_actual || 0);
@@ -1317,56 +1237,7 @@ async function generarReporteExcelDesdeDatos({
     });
 
     // =========================================================================
-    // HOJA 7: KARDEX PRODUCTOS DIRECTOS (MOVIMIENTOS CRONOLÓGICOS)
-    // =========================================================================
-    const hojaKp = workbook.addWorksheet('Kardex Productos');
-    hojaKp.columns = [
-        { header: 'ID Reg.', key: 'id', width: 10 },
-        { header: 'ID Producto', key: 'producto_id', width: 12 },
-        { header: 'Producto', key: 'producto_nombre', width: 28 },
-        { header: 'Unidad', key: 'unidad_medida', width: 12 },
-        { header: 'Fecha y Hora', key: 'fecha_hora', width: 20 },
-        { header: 'Operador', key: 'operador', width: 16 },
-        { header: 'Tipo Movimiento', key: 'tipo', width: 18 },
-        { header: 'Cantidad', key: 'cantidad', width: 14 },
-        { header: 'Stock Resultante', key: 'stock_resultante', width: 17 },
-        { header: 'Costo Operación (Bs)', key: 'costo_unitario', width: 20 },
-        { header: 'CPP Resultante (Bs)', key: 'costo_promedio_resultante', width: 20 },
-        { header: 'Monto Total (Bs)', key: 'monto_total', width: 16 },
-        { header: 'Proveedor', key: 'proveedor_nombre', width: 24 },
-        { header: 'N° Factura', key: 'nro_factura_compra', width: 16 },
-        { header: 'Motivo / Justificación', key: 'motivo', width: 32 }
-    ];
-    estiloCabecera(hojaKp.getRow(1), 'FF0F766E');
-
-    for (const kp of kardexCronologicoProductos) {
-        hojaKp.addRow({
-            id: Number(kp.id),
-            producto_id: Number(kp.producto_id),
-            producto_nombre: kp.producto_nombre,
-            unidad_medida: kp.unidad_medida,
-            fecha_hora: kp.fecha_hora,
-            operador: kp.operador,
-            tipo: kp.tipo,
-            cantidad: Number(kp.cantidad || 0),
-            stock_resultante: Number(kp.stock_resultante || 0),
-            costo_unitario: Number(kp.costo_unitario || 0),
-            costo_promedio_resultante: Number(kp.costo_promedio_resultante || 0),
-            monto_total: Number(kp.monto_total || 0),
-            proveedor_nombre: kp.proveedor_nombre || '—',
-            nro_factura_compra: kp.nro_factura_compra || '—',
-            motivo: kp.motivo || '—'
-        });
-    }
-    ['H', 'I'].forEach((col) => {
-        hojaKp.getColumn(col).numFmt = '#,##0.00##';
-    });
-    ['J', 'K', 'L'].forEach((col) => {
-        hojaKp.getColumn(col).numFmt = '#,##0.00';
-    });
-
-    // =========================================================================
-    // HOJA 8: KARDEX INSUMOS (MOVIMIENTOS CRONOLÓGICOS MATERIA PRIMA)
+    // HOJA 7: KARDEX ÚNICO DE INVENTARIO (MOVIMIENTOS CRONOLÓGICOS)
     // =========================================================================
     const hojaKi = workbook.addWorksheet('Kardex Insumos');
     hojaKi.columns = [
@@ -1415,7 +1286,7 @@ async function generarReporteExcelDesdeDatos({
     });
 
     // =========================================================================
-    // HOJA 9: HISTORIAL DE ANULACIONES AUDITADAS
+    // HOJA 8: HISTORIAL DE ANULACIONES AUDITADAS
     // =========================================================================
     const hojaAnul = workbook.addWorksheet('Historial Anulaciones');
     hojaAnul.columns = [
@@ -1477,7 +1348,7 @@ async function generarReporteExcelDesdeDatos({
     });
 
     // =========================================================================
-    // HOJA 10: RESUMEN CONTABLE, ESTADO DE RESULTADOS Y RESUMEN DE IMPUESTOS
+    // HOJA 9: RESUMEN CONTABLE, ESTADO DE RESULTADOS Y RESUMEN DE IMPUESTOS
     // =========================================================================
     const hojaRes = workbook.addWorksheet('Resumen Contable');
     hojaRes.columns = [
@@ -1506,8 +1377,8 @@ async function generarReporteExcelDesdeDatos({
     hojaRes.addRow({ concepto: '(-) Gastos y Egresos Operativos de Caja', valor: sumEgresos });
     hojaRes.addRow({ concepto: '(=) FLUJO NETO OPERATIVO DEL PERIODO', valor: redondear2(sumUtilidadVentas - sumEgresos) });
     hojaRes.addRow({ concepto: '(i) Aportes de Cambio / Sencillo (No son ingreso de venta)', valor: sumAportesCambio });
-    hojaRes.addRow({ concepto: '(i) Compras de Inventario del Periodo (Insumos + Directos)', valor: sumMontoCompras });
-    hojaRes.addRow({ concepto: '(i) Mermas de Inventario del Periodo (Insumos + Directos)', valor: sumMontoMermas });
+    hojaRes.addRow({ concepto: '(i) Compras de Inventario del Periodo (Inventario)', valor: sumMontoCompras });
+    hojaRes.addRow({ concepto: '(i) Mermas de Inventario del Periodo (Inventario)', valor: sumMontoMermas });
     hojaRes.addRow({ concepto: '(i) Valor Actual del Inventario en Almacén (NIC 2)', valor: valorTotalInventario });
 
     if (negocio?.regimen_tributario === 'regimen_general' || sumIvaVentas > 0 || sumItVentas > 0 || sumCfIvaCompras > 0 || sumCfIvaEgresos > 0) {
@@ -1527,9 +1398,8 @@ async function generarReporteExcelDesdeDatos({
  * Consulta unificada de compras y egresos facturados para el Registro de Compras y Ventas (RCV)
  * según el estándar de 22 columnas requerido por el SIAT (Bolivia).
  * Une mediante UNION ALL:
- *  1. Compras facturadas de insumos (movimientos_insumos)
- *  2. Compras facturadas de productos directos (movimientos_productos_directos)
- *  3. Egresos de caja facturados (movimientos)
+ *  1. Compras facturadas de inventario (movimientos_insumos)
+ *  2. Egresos de caja facturados (movimientos)
  *
  * @param {Object} filtros - { desde, hasta, cajaId }
  * @returns {Promise<Array<Object>>} Registros con las 22 columnas base del SIAT + metadatos
@@ -1541,39 +1411,30 @@ async function obtenerComprasFacturadasRCV({ desde, hasta, cajaId } = {}) {
         `(mi.movimiento_id IS NULL OR m.estado = 'completado')`
     ];
 
-    const condPrd = [
-        `mpd.tipo = 'compra'`,
-        `COALESCE(mpd.con_factura, 0) = 1`,
-        `(mpd.movimiento_id IS NULL OR m.estado = 'completado')`
-    ];
 
     const condEgr = [
         `m.tipo = 'egreso'`,
         `m.tipo_comprobante = 'factura'`,
         `m.estado = 'completado'`,
-        `NOT EXISTS (SELECT 1 FROM movimientos_insumos mi WHERE mi.movimiento_id = m.id AND COALESCE(mi.con_factura, 0) = 1)`,
-        `NOT EXISTS (SELECT 1 FROM movimientos_productos_directos mpd WHERE mpd.movimiento_id = m.id AND COALESCE(mpd.con_factura, 0) = 1)`
+        `NOT EXISTS (SELECT 1 FROM movimientos_insumos mi WHERE mi.movimiento_id = m.id AND COALESCE(mi.con_factura, 0) = 1)`
     ];
     const params = [];
 
     if (desde && /^\d{4}-\d{2}-\d{2}$/.test(String(desde).trim())) {
         const indice = params.push(String(desde).trim());
         condIns.push(`${diaLocal('mi.fecha_hora')} >= $${indice}`);
-        condPrd.push(`${diaLocal('mpd.fecha_hora')} >= $${indice}`);
         condEgr.push(`${diaLocal('m.fecha_hora')} >= $${indice}`);
     }
 
     if (hasta && /^\d{4}-\d{2}-\d{2}$/.test(String(hasta).trim())) {
         const indice = params.push(String(hasta).trim());
         condIns.push(`${diaLocal('mi.fecha_hora')} <= $${indice}`);
-        condPrd.push(`${diaLocal('mpd.fecha_hora')} <= $${indice}`);
         condEgr.push(`${diaLocal('m.fecha_hora')} <= $${indice}`);
     }
 
     if (cajaId !== undefined && cajaId !== null && String(cajaId).trim() !== '') {
         const filtroCaja = `m.caja_id = $${params.push(Number(cajaId))}`;
         condIns.push(filtroCaja);
-        condPrd.push(filtroCaja);
         condEgr.push(filtroCaja);
     }
 
@@ -1608,38 +1469,6 @@ async function obtenerComprasFacturadasRCV({ desde, hasta, cajaId } = {}) {
             FROM movimientos_insumos mi
             LEFT JOIN movimientos m ON mi.movimiento_id = m.id
             WHERE ${condIns.join(' AND ')}
-
-            UNION ALL
-
-            SELECT 'PRD-' || mpd.id AS id,
-                   'producto_directo' AS origen,
-                   m.caja_id AS caja_id,
-                   mpd.movimiento_id AS movimiento_id,
-                   ${fechaHoraLocal('mpd.fecha_hora')} AS fecha_hora,
-                   ${fechaFacturaLocal('mpd.fecha_hora')} AS fecha_factura,
-                   COALESCE(NULLIF(TRIM(mpd.proveedor_nit), ''), '0') AS nit_proveedor,
-                   COALESCE(NULLIF(TRIM(mpd.proveedor_nombre), ''), 'SIN NOMBRE') AS razon_social_proveedor,
-                   COALESCE(NULLIF(TRIM(mpd.nro_factura_compra), ''), '0') AS nro_factura,
-                   '0' AS nro_dui_dim,
-                   COALESCE(NULLIF(TRIM(mpd.nro_autorizacion_cuf), ''), '0') AS nro_autorizacion_cuf,
-                   ${redondeoSql('COALESCE(NULLIF(mpd.monto_total, 0), mpd.cantidad * mpd.costo_unitario)')} AS importe_total_compra,
-                   0.0 AS importe_ice,
-                   0.0 AS importe_iehd,
-                   0.0 AS importe_ipj,
-                   0.0 AS tasas,
-                   0.0 AS otro_no_sujeto_credito_fiscal,
-                   0.0 AS importes_exentos,
-                   0.0 AS importe_gravado_tasa_cero,
-                   ${redondeoSql('COALESCE(NULLIF(mpd.monto_total, 0), mpd.cantidad * mpd.costo_unitario)')} AS subtotal,
-                   0.0 AS descuentos,
-                   0.0 AS importe_gift_card,
-                   ${redondeoSql('COALESCE(NULLIF(mpd.monto_total, 0), mpd.cantidad * mpd.costo_unitario)')} AS importe_base_credito_fiscal,
-                   ${redondeoSql(`${redondeoSql('COALESCE(NULLIF(mpd.monto_total, 0), mpd.cantidad * mpd.costo_unitario)')} * 0.13`)} AS credito_fiscal,
-                   COALESCE(mpd.tipo_compra, 1) AS tipo_compra,
-                   COALESCE(NULLIF(TRIM(mpd.codigo_control), ''), '0') AS codigo_control
-            FROM movimientos_productos_directos mpd
-            LEFT JOIN movimientos m ON mpd.movimiento_id = m.id
-            WHERE ${condPrd.join(' AND ')}
 
             UNION ALL
 

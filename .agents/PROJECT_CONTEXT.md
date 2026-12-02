@@ -33,7 +33,7 @@ Para tareas de ejecución —código, correcciones, migraciones o pruebas— no 
   - `admin` (Administrador): Gestión de catálogo (unitario/receta/combo/libre), compras con CPP, bajas lógicas de usuarios (`activo = 0`), anulación de ventas con restitución de inventario y reportes financieros.
   - `propietario`: Máximo nivel de administración y auditoría del negocio. En interfaz figura como "Propietario(a)".
   - `developer` (Oculto): Perfil técnico reservado para diagnóstico, mantenimiento y migraciones de datos. Credenciales en `.env.local` (`DEVELOPER_PASSWORD`).
-- **Configuración Singleton (`configuracion_negocio`):** Registro único (`id = 1`) que gobierna nombre del local, régimen fiscal y banderas funcionales: `usa_stock_directo`, `usa_vencimiento`, `usa_recetas_ensamblaje` y `habilita_apps_comida`.
+- **Configuración Singleton (`configuracion_negocio`):** Registro único (`id = 1`) que gobierna nombre del local, régimen fiscal y banderas funcionales vigentes; ya no incluye `usa_stock_directo`.
 - **Cajas Físicas vs. Turnos Operativos:**
   - Separación entre estación física (`cajas_fisicas`) y turno de trabajo (`cajas`).
   - Mínimo 1 caja física activa requerida. No desactivar una caja física con turno abierto. Baja lógica (`activa = 0`). Soporte de turnos multicaja simultáneos.
@@ -70,7 +70,7 @@ Para tareas de ejecución —código, correcciones, migraciones o pruebas— no 
 - **Kardex de Insumos y Vencimiento Informativo:**
   - El Kardex físico único registra compras, ventas, mermas y anulaciones en `movimientos_insumos`, con `stock_resultante` y `costo_promedio_resultante`.
   - No se seleccionan lotes ni se aplica FEFO; `insumos.fecha_vencimiento` conserva la fecha informativa más próxima declarada al comprar con saldo, o la nueva fecha al comprar sin saldo.
-  - `movimientos_productos_directos` y `producto_lotes` siguen en el esquema hasta la Fase 4.
+  - La migración de tenant versión 9 elimina `movimientos_productos_directos`, `producto_lotes`, las columnas `productos.stock`, `productos.stock_minimo` y `productos.fecha_vencimiento`, además del indicador `configuracion_negocio.usa_stock_directo`.
 - **Delivery y Canales Externos:**
   - Registro de canal (`local`, `delivery_propio`, `pedidos_ya`, `yango`) y métodos de pago de apps desacoplados del arqueo de efectivo.
 - **Alertas por Correo SMTP:**

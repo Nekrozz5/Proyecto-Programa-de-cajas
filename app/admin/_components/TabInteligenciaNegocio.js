@@ -345,7 +345,7 @@ export default function TabInteligenciaNegocio({
 
             texto += `${idx + 1}. *${it.nombre}* [${estadoBadge}]\n`;
             texto += `   • Sugerido a comprar: *${formatearNumero(sug)} ${unidad}*\n`;
-            texto += `   • Stock actual: ${formatearNumero(stockAct)} (Mín: ${formatearNumero(it.stock_minimo)})\n`;
+            texto += `   • Stock actual: ${formatearNumero(stockAct)} (Mín: ${formatearNumero(it.stock_seguridad)})\n`;
             if (costoEst > 0) {
                 texto += `   • Inversión est.: Bs ${costoEst.toFixed(2)}\n`;
             }
@@ -410,7 +410,7 @@ export default function TabInteligenciaNegocio({
                         </h2>
                     </div>
                     <p className="text-xs text-slate-300">
-                        Análisis matricial de rentabilidad, reposición preventiva de stock y control PEPS de vencimientos.
+                        Análisis matricial de rentabilidad, reposición preventiva de stock y alertas informativas de vencimiento.
                     </p>
                 </div>
 
@@ -1384,7 +1384,7 @@ export default function TabInteligenciaNegocio({
                                     ) : (
                                         itemsReposicionFiltrados.map((it) => {
                                             const stockAct = Number(it.stock_actual || 0);
-                                            const stockMin = Number(it.stock_minimo || 1);
+                                            const stockMin = Number(it.stock_seguridad || 1);
                                             const pct = Math.min(100, Math.max(0, Math.round((stockAct / (stockMin || 1)) * 100)));
                                             const estaAgotado = stockAct <= 0;
 
@@ -1431,7 +1431,7 @@ export default function TabInteligenciaNegocio({
                                                         {formatearNumero(it.stock_actual)} {it.unidad_medida}
                                                     </td>
                                                     <td className="py-3 px-3 text-right text-slate-500">
-                                                        {formatearNumero(it.stock_minimo)} {it.unidad_medida}
+                                                        {formatearNumero(it.stock_seguridad)} {it.unidad_medida}
                                                     </td>
                                                     <td className="py-3 px-3 text-right font-bold text-amber-700 bg-amber-50/30">
                                                         +{formatearNumero(it.sugerencia_compra)} {it.unidad_medida}
@@ -1451,7 +1451,7 @@ export default function TabInteligenciaNegocio({
             )}
 
             {/* ========================================================================= */}
-            {/* PANEL 3: RADAR PREVENTIVO DE VENCIMIENTOS (LOTES PEPS Y ACCIONES)          */}
+            {/* PANEL 3: RADAR PREVENTIVO DE VENCIMIENTOS INFORMATIVOS          */}
             {/* ========================================================================= */}
             {!cargando && subPestana === 'vencimientos' && (
                 <div className="space-y-6">
@@ -1474,7 +1474,7 @@ export default function TabInteligenciaNegocio({
                                         Vencidos
                                     </span>
                                     <span className="text-xl font-black text-red-600">
-                                        {resumenRadar.vencidos} lotes
+                                        {resumenRadar.vencidos} insumos
                                     </span>
                                 </div>
                                 <div className="space-y-2">
@@ -1511,7 +1511,7 @@ export default function TabInteligenciaNegocio({
                                         Crítico ≤ 7 Días
                                     </span>
                                     <span className="text-xl font-black text-orange-600">
-                                        {resumenRadar.critico_7d} lotes
+                                        {resumenRadar.critico_7d} insumos
                                     </span>
                                 </div>
                                 <div className="space-y-2">
@@ -1548,7 +1548,7 @@ export default function TabInteligenciaNegocio({
                                         Alerta ≤ 15 Días
                                     </span>
                                     <span className="text-xl font-black text-amber-600">
-                                        {resumenRadar.alerta_15d} lotes
+                                        {resumenRadar.alerta_15d} insumos
                                     </span>
                                 </div>
                                 <div className="space-y-2">
@@ -1585,13 +1585,13 @@ export default function TabInteligenciaNegocio({
                                         Atención ≤ 30 Días
                                     </span>
                                     <span className="text-xl font-black text-sky-600">
-                                        {resumenRadar.atencion_30d} lotes
+                                        {resumenRadar.atencion_30d} insumos
                                     </span>
                                 </div>
                                 <div className="space-y-2">
                                     <p className="text-xs text-slate-500 leading-snug">Vencimiento dentro del mes.</p>
                                     <div className="p-2.5 rounded-xl bg-sky-50/60 border border-sky-100 text-[11px] text-sky-900 leading-tight">
-                                        💡 <strong>Acción:</strong> Supervisar rotación PEPS/FIFO y programar consumo semanal.
+                                        💡 <strong>Acción:</strong> Revisar los insumos próximos a vencer y planificar su uso.
                                     </div>
                                 </div>
                             </div>
@@ -1632,12 +1632,12 @@ export default function TabInteligenciaNegocio({
                         </div>
                     </div>
 
-                    {/* Tabla Cronológica de Lotes e Insumos */}
+                    {/* Tabla de insumos con vencimiento informativo */}
                     <div className="rounded-2xl border border-slate-200 bg-white shadow-sm overflow-hidden">
                         <div className="p-4 border-b border-slate-100 flex flex-col md:flex-row md:items-center justify-between gap-3">
                             <div className="flex flex-wrap items-center gap-2">
                                 <h4 className="font-bold text-sm text-slate-800">
-                                    Lista Cronológica de Lotes y Fechas de Caducidad
+                                    Insumos y Fechas Informativas de Vencimiento
                                 </h4>
                                 <span className="text-xs text-slate-400">
                                     ({alertasRadarFiltradas.length} ítems)
@@ -1700,7 +1700,7 @@ export default function TabInteligenciaNegocio({
                                     <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                                     <input
                                         type="text"
-                                        placeholder="Buscar por lote o producto..."
+                                        placeholder="Buscar por insumo..."
                                         value={busquedaVencimientos}
                                         onChange={(e) => setBusquedaVencimientos(e.target.value)}
                                         className="w-full pl-8 pr-3 py-2 text-xs rounded-xl border border-slate-200 focus:outline-none focus:ring-2 focus:ring-red-500/20 focus:border-red-500 bg-white"
@@ -1742,7 +1742,7 @@ export default function TabInteligenciaNegocio({
                                 <thead className="select-none sticky top-0 z-20 bg-slate-50 border-b border-slate-200">
                                     <tr className="text-slate-600 font-semibold select-none">
                                         <th className="py-3 px-4 sticky left-0 z-30 bg-slate-50 border-r border-slate-200/80 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.06)] min-w-[200px]">
-                                            Ítem / Lote
+                                            Insumo
                                         </th>
                                         <th className="py-3 px-3 text-center min-w-[100px]">Tipo</th>
                                         <th className="py-3 px-3 min-w-[120px]">Fecha Vencimiento</th>
@@ -1759,7 +1759,7 @@ export default function TabInteligenciaNegocio({
                                                 <div className="flex flex-col items-center justify-center gap-1">
                                                     <CheckCircle2 className="w-6 h-6 text-emerald-500" />
                                                     <span className="font-semibold text-slate-700">¡Sin alertas críticas de vencimiento!</span>
-                                                    <span className="text-xs text-slate-400">No hay lotes con fechas próximas a expirar en este criterio.</span>
+                                                    <span className="text-xs text-slate-400">No hay insumos con fechas próximas a vencer en este criterio.</span>
                                                 </div>
                                             </td>
                                         </tr>
@@ -1776,19 +1776,19 @@ export default function TabInteligenciaNegocio({
                                             if (esVencido) {
                                                 badgeClass = 'bg-red-100 text-red-800 border-red-300 font-bold';
                                                 labelUrgencia = `Venció hace ${Math.abs(dias)}d`;
-                                                accionRecomendada = 'Retirar inmediatamente de inventario y registrar baja por merma.';
+                                                accionRecomendada = 'Verificar físicamente el insumo y registrar una merma si corresponde.';
                                             } else if (dias <= 7) {
                                                 badgeClass = 'bg-orange-100 text-orange-800 border-orange-300 font-bold';
                                                 labelUrgencia = `Vence en ${dias}d`;
-                                                accionRecomendada = 'Priorizar en venta del día, lanzar promoción flash o combo de liquidación hoy.';
+                                                accionRecomendada = 'Priorizar su uso en las preparaciones previstas.';
                                             } else if (dias <= 15) {
                                                 badgeClass = 'bg-amber-100 text-amber-800 border-amber-300 font-semibold';
                                                 labelUrgencia = `Vence en ${dias}d`;
-                                                accionRecomendada = 'Acelerar rotación mediante sugerencia activa en caja y no reponer stock nuevo.';
+                                                accionRecomendada = 'Planificar el uso antes de reponer este insumo.';
                                             } else if (dias <= 30) {
                                                 badgeClass = 'bg-sky-100 text-sky-800 border-sky-300';
                                                 labelUrgencia = `Vence en ${dias}d`;
-                                                accionRecomendada = 'Supervisar rotación PEPS/FIFO en despensa y programar consumo semanal.';
+                                                accionRecomendada = 'Revisar los insumos próximos a vencer y planificar su uso.';
                                             }
 
                                             return (
@@ -1796,16 +1796,12 @@ export default function TabInteligenciaNegocio({
                                                     <td className="py-3 px-4 sticky left-0 z-10 bg-white group-hover:bg-slate-50 border-r border-slate-100 shadow-[2px_0_5px_-2px_rgba(0,0,0,0.06)]">
                                                         <div className="font-semibold text-slate-900">{a.nombre}</div>
                                                         <span className="text-[11px] text-slate-400">
-                                                            Lote #{a.lote_id || a.id} • {a.categoria}
+                                                            Insumo #{a.id} • {a.categoria}
                                                         </span>
                                                     </td>
                                                     <td className="py-3 px-3 text-center">
-                                                        <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold ${
-                                                            a.tipo === 'insumo'
-                                                                ? 'bg-purple-50 text-purple-700 border border-purple-200'
-                                                                : 'bg-blue-50 text-blue-700 border border-blue-200'
-                                                        }`}>
-                                                            {a.tipo === 'insumo' ? 'Insumo' : 'Producto'}
+                                                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-purple-50 text-purple-700 border border-purple-200">
+                                                            Insumo
                                                         </span>
                                                     </td>
                                                     <td className="py-3 px-3 font-medium text-slate-800">

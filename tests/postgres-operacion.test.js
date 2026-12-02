@@ -44,8 +44,8 @@ async function comprobarOperacion(tenantId) {
 
     const insumoDirecto = await inventario.crearInsumo('Reventa física', 'unidades', 3, 4, 0, 1, '2090-08-01', null, admin);
     const directo = (await catalogo.crearProductoConInsumos({ nombre: 'Artículo de reventa', precio: 8, categoria: categoria.nombre, tipoComposicion: 'unitario', insumoUnitarioId: insumoDirecto })).id;
-    const insumoSinLotes = await inventario.crearInsumo('Reventa sin fecha', 'unidades', 1, 1);
-    const sinLotes = (await catalogo.crearProductoConInsumos({ nombre: 'Artículo sin fecha', precio: 5, categoria: categoria.nombre, tipoComposicion: 'unitario', insumoUnitarioId: insumoSinLotes })).id;
+    const insumoSinVencimiento = await inventario.crearInsumo('Reventa sin fecha', 'unidades', 1, 1);
+    const sinVencimiento = (await catalogo.crearProductoConInsumos({ nombre: 'Artículo sin fecha', precio: 5, categoria: categoria.nombre, tipoComposicion: 'unitario', insumoUnitarioId: insumoSinVencimiento })).id;
     const receta = await catalogo.crearProductoConInsumos({
         nombre: 'Artículo ensamblado', precio: 10, categoria: categoria.nombre,
         tipoComposicion: 'receta', insumosReceta: [{ insumoId: base, cantidad: 1 }]
@@ -155,10 +155,10 @@ async function comprobarOperacion(tenantId) {
     assert.equal(await stockInsumo(insumoDirecto), 4);
     assert.equal(await stockInsumo(base), 22);
 
-    const unitaria = await venta([{ productoId: sinLotes, cantidad: 1 }], 'efectivo');
-    assert.equal(await stockInsumo(insumoSinLotes), 0);
+    const unitaria = await venta([{ productoId: sinVencimiento, cantidad: 1 }], 'efectivo');
+    assert.equal(await stockInsumo(insumoSinVencimiento), 0);
     await ventas.anularMovimientoConPermiso(admin, unitaria.movimientoId, 'Devolución unitaria');
-    assert.equal(await stockInsumo(insumoSinLotes), 1);
+    assert.equal(await stockInsumo(insumoSinVencimiento), 1);
     await ventas.registrarIngresoEfectivo(caja, 5, 'Cambio', operador);
     await ventas.registrarEgreso(caja, 3, 'Gasto operativo', 'efectivo', operador);
 
@@ -191,7 +191,6 @@ async function comprobarOperacion(tenantId) {
 
     const dia = abierta.fecha_apertura.slice(0, 10);
     const kardex = await inventario.obtenerKardexDetallado({ productoId: directo, insumoId: base, desde: dia, hasta: dia });
-    assert.deepEqual(kardex.kardexProductosDirectos, []);
     assert.ok(kardex.kardexInsumos.some((fila) => fila.tipo === 'reingreso_anulacion'));
     assert.ok(kardex.kardexInsumos.some((fila) => fila.tipo === 'merma'));
     assert.ok(kardex.kardexInsumos.every((fila) => formatoFecha.test(fila.fecha_hora)));

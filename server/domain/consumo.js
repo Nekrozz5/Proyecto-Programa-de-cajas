@@ -64,8 +64,8 @@ function validarVigenciaCombo(prod, ahora) {
 function planificarLineaConsumo({ itemAgrupado, prod, recetaBase = [], opcionesModificadores = [], componentesCombo = [], recetasComponentes = new Map() }, acumulado = {}) {
     const { cantidadTotal } = itemAgrupado;
     const consumoAcumuladoInsumos = Object.fromEntries(Object.entries(acumulado.consumoAcumuladoInsumos || {}).map(([id, req]) => [id, { ...req }]));
-    if (prod.tipo_inventario === 'directo') {
-        throw new Error('producto directo obsoleto: debe recrearse como reventa');
+    if (!['libre', 'receta', 'combo'].includes(prod.tipo_inventario)) {
+        throw new Error(`Tipo de inventario no admitido: ${prod.tipo_inventario || 'sin definir'}.`);
     }
 
     const mapaInsumosPorUnidad = new Map();
@@ -156,8 +156,8 @@ function planificarLineaConsumo({ itemAgrupado, prod, recetaBase = [], opcionesM
             });
             costoCalculadoCombo += comp.cantidad * Number(comp.componente_costo || 0);
 
-            if (comp.componente_tipo === 'directo') {
-                throw new Error('producto directo obsoleto: debe recrearse como reventa');
+            if (!['libre', 'receta'].includes(comp.componente_tipo)) {
+                throw new Error(`Tipo de inventario no admitido para el componente "${comp.componente_nombre || 'sin nombre'}".`);
             }
             if (comp.componente_tipo === 'receta') {
                 for (const ing of recetasComponentes.get(comp.componente_producto_id) || []) {

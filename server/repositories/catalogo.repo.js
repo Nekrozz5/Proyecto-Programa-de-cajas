@@ -170,6 +170,7 @@ async function crearProductoConInsumos({
     tipoComposicion = 'unitario',
     insumoUnitarioId = null,
     insumoNuevo = null,
+    usuarioId = null,
     insumosReceta = []
 }) {
     if (!nombre || String(nombre).trim() === '') {
@@ -215,7 +216,7 @@ async function crearProductoConInsumos({
                 throw new Error('Selecciona un insumo existente o crea uno nuevo, no ambos.');
             }
             const insumoId = insumoNuevo
-                ? await crearInsumoEnTransaccion(exigirContextoTenant().client, insumoNuevo)
+                ? await crearInsumoEnTransaccion(exigirContextoTenant().client, { ...insumoNuevo, usuarioId })
                 : insumoUnitarioId;
             if (!insumoId) {
                 throw new Error('Debes seleccionar el insumo del inventario para la venta unitaria.');
@@ -227,8 +228,8 @@ async function crearProductoConInsumos({
             const costoInicial = Number(insumo.costo_por_unidad || 0);
 
             const resProd = await runQuery(
-                `INSERT INTO productos (nombre, precio, costo, categoria, unidad_medida, tipo_inventario, stock, stock_minimo, fecha_vencimiento)
-                 VALUES ($1, $2, $3, $4, 'unidades', 'receta', NULL, 0, NULL) RETURNING id`,
+                `INSERT INTO productos (nombre, precio, costo, categoria, unidad_medida, tipo_inventario)
+                 VALUES ($1, $2, $3, $4, 'unidades', 'receta') RETURNING id`,
                 [nombre.trim(), precioValidado, costoInicial, catFinal]
             );
             const productoId = resProd.lastID;
@@ -251,8 +252,8 @@ async function crearProductoConInsumos({
             }
 
             const resProd = await runQuery(
-                `INSERT INTO productos (nombre, precio, costo, categoria, unidad_medida, tipo_inventario, stock, stock_minimo, fecha_vencimiento)
-                 VALUES ($1, $2, 0, $3, 'unidades', 'receta', NULL, 0, NULL) RETURNING id`,
+                `INSERT INTO productos (nombre, precio, costo, categoria, unidad_medida, tipo_inventario)
+                 VALUES ($1, $2, 0, $3, 'unidades', 'receta') RETURNING id`,
                 [nombre.trim(), precioValidado, catFinal]
             );
             const productoId = resProd.lastID;
@@ -315,10 +316,9 @@ async function crearProductoConInsumos({
             const resProd = await runQuery(
                 `INSERT INTO productos (
                     nombre, precio, costo, categoria, unidad_medida, tipo_inventario,
-                    stock, stock_minimo, fecha_vencimiento,
                     limite_maximo_activo, limite_unidades_total, limite_unidades_restante,
                     fecha_inicio_vigencia, fecha_fin_vigencia
-                ) VALUES ($1, $2, 0, $3, 'unidades', 'combo', NULL, 0, NULL, $4, $5, $6, $7, $8) RETURNING id`,
+                ) VALUES ($1, $2, 0, $3, 'unidades', 'combo', $4, $5, $6, $7, $8) RETURNING id`,
                 [
                     nombre.trim(),
                     precioValidado,
@@ -372,13 +372,13 @@ async function crearProductoConInsumos({
         } else if (tipoComposicion === 'libre') {
             // Venta libre / servicio sin insumo
             const resProd = await runQuery(
-                `INSERT INTO productos (nombre, precio, costo, categoria, unidad_medida, tipo_inventario, stock, stock_minimo, fecha_vencimiento)
-                 VALUES ($1, $2, 0, $3, 'unidades', 'libre', NULL, 0, NULL) RETURNING id`,
+                `INSERT INTO productos (nombre, precio, costo, categoria, unidad_medida, tipo_inventario)
+                 VALUES ($1, $2, 0, $3, 'unidades', 'libre') RETURNING id`,
                 [nombre.trim(), precioValidado, catFinal]
             );
             return { id: resProd.lastID, nombre: nombre.trim(), precio: precioValidado, costo: 0, categoria: catFinal };
         }
-        throw new Error('Modalidad de producto no admitida: producto directo obsoleto; debe recrearse como reventa.');
+        throw new Error('Modalidad no admitida. Para controlar stock, crea una reventa vinculada a un insumo.');
     });
 }
 
@@ -684,16 +684,12 @@ async function obtenerProductos() {
             } else {
                 // Sumar el consumo de insumos de todos los componentes por unidad de combo.
                 const insumosRequeridosCombo = {};
-                let componenteObsoleto = false;
-
                 for (const comp of componentes) {
                     const prodComp = mapaProductosBase.get(comp.componente_producto_id);
                     const cantComp = Number(comp.cantidad || 0);
                     if (!prodComp) continue;
 
-                    if (prodComp.tipo_inventario === 'directo') {
-                        componenteObsoleto = true;
-                    } else if (prodComp.tipo_inventario === 'receta') {
+                    if (prodComp.tipo_inventario === 'receta') {
                         const recs = recetasPorProducto[prodComp.id] || [];
                         for (const r of recs) {
                             const insumo = mapaInsumos.get(r.insumo_id);
@@ -729,11 +725,6 @@ async function obtenerProductos() {
                         }
                     }
                 }
-
-                if (componenteObsoleto) {
-                    maxPorInventario = 0;
-                    limitanteDetectado = 'Producto directo obsoleto: debe recrearse como reventa';
-                } else if (maxPorInventario === Infinity) maxPorInventario = 0;
 
                 // Aplicar restricción de límite máximo si está activo
                 if (Number(p.limite_maximo_activo) === 1) {
@@ -780,13 +771,12 @@ async function obtenerProductos() {
             fecha_vencimiento: p.tipo_inventario === 'receta' && (recetasPorProducto[p.id] || []).length === 1
                 ? mapaInsumos.get(recetasPorProducto[p.id][0].insumo_id)?.fecha_vencimiento || null
                 : null,
-            lotes: []
         };
     });
 }
 
 /**
- * Actualiza los datos de un producto (nombre, precio, categoría, stock mínimo, recetas y combos).
+ * Actualiza los datos comerciales de un producto, sus recetas y sus componentes de combo.
  */
 async function actualizarProducto(productoId, datos = {}, usuarioId = null) {
     const prodId = Number(productoId);

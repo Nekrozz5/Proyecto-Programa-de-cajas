@@ -30,14 +30,15 @@ test('Inventario: saldo único, reventa y vencimiento', { timeout: 60_000 }, (t)
             await t.test('alta directa queda obsoleta y reventa crea insumo con receta 1:1', async () => {
                 await assert.rejects(catalogo.crearProductoConInsumos({
                     nombre: 'Directo', precio: 5, tipoComposicion: 'directo'
-                }), /producto directo obsoleto/i);
+                }), /crea una reventa vinculada a un insumo/i);
                 const reventa = await catalogo.crearProductoConInsumos({
                     nombre: 'Agua', precio: 8, tipoComposicion: 'unitario',
-                    insumoNuevo: { nombre: 'Agua física', unidadMedida: 'unidades', stockInicial: 3, costoPorUnidad: 2, stockSeguridad: 1, usuarioId: admin }
+                    usuarioId: admin,
+                    insumoNuevo: { nombre: 'Agua física', unidadMedida: 'unidades', stockInicial: 3, costoPorUnidad: 2, stockSeguridad: 1 }
                 });
                 const receta = await getQuery('SELECT insumo_id, cantidad_requerida FROM recetas WHERE producto_id = $1', [reventa.id]);
                 assert.equal(receta.cantidad_requerida, 1);
-                assert.deepEqual(await getQuery('SELECT stock_antes, cpp_antes FROM movimientos_insumos WHERE insumo_id = $1', [receta.insumo_id]), { stock_antes: 0, cpp_antes: 0 });
+                assert.deepEqual(await getQuery('SELECT stock_antes, cpp_antes, usuario_id FROM movimientos_insumos WHERE insumo_id = $1', [receta.insumo_id]), { stock_antes: 0, cpp_antes: 0, usuario_id: admin });
                 assert.equal((await getQuery('SELECT stock_seguridad FROM insumos WHERE id = $1', [receta.insumo_id])).stock_seguridad, 1);
             });
 
@@ -85,6 +86,120 @@ test('Inventario: saldo único, reventa y vencimiento', { timeout: 60_000 }, (t)
                 assert.equal((await getQuery('SELECT fecha_vencimiento FROM insumos WHERE id = $1', [agotado])).fecha_vencimiento, '2090-08-01');
             });
 
+            await t.test('bote de café se compra por presentación y la receta consume gramos', async () => {
+                const cafe = await inventario.crearInsumo('Café soluble para presentaciones', 'gramos', 0, 0);
+                const presentacionNueva = { cantidadPresentaciones: 1, nuevaPresentacion: { nombre: 'Bote Nescafé 170 g', cantidadBase: 170 } };
+                await inventario.registrarCompraInsumo(cafe, null, 45, 'Compra de café', null, { usuarioId: admin }, null, presentacionNueva);
+                const compra = await getQuery(
+                    "SELECT cantidad, cantidad_presentaciones, factor_base_snapshot, nombre_presentacion_snapshot, costo_promedio_resultante, stock_antes, cpp_antes FROM movimientos_insumos WHERE insumo_id = $1 AND tipo = 'compra' ORDER BY id DESC LIMIT 1",
+                    [cafe]
+                );
+                assert.equal(compra.cantidad, 170);
+                assert.equal(compra.cantidad_presentaciones, 1);
+                assert.equal(compra.factor_base_snapshot, 170);
+                assert.equal(compra.nombre_presentacion_snapshot, 'Bote Nescafé 170 g');
+                assert.equal(compra.costo_promedio_resultante, 0.264706);
+                assert.deepEqual([compra.stock_antes, compra.cpp_antes], [0, 0]);
+                const kardexCompra = (await inventario.obtenerKardexDetallado({ insumoId: cafe })).kardexInsumos[0];
+                assert.equal(kardexCompra.nombre_presentacion_snapshot, 'Bote Nescafé 170 g');
+                assert.equal(kardexCompra.cantidad_presentaciones, 1);
+
+                const receta = (await catalogo.crearProductoConInsumos({
+                    nombre: 'Taza de café soluble', precio: 8, tipoComposicion: 'receta',
+                    insumosReceta: [{ insumoId: cafe, cantidad: 2, unidadReceta: 'gramos' }]
+                })).id;
+                const estacion = await cajas.crearCajaFisica('Caja café por bote', admin);
+                const caja = await cajas.abrirCaja(admin, 0, estacion);
+                await ventas.registrarVentaCompleta({ cajaId: caja, usuarioId: admin, items: [{ productoId: receta, cantidad: 1 }], metodoPago: 'qr' });
+                assert.equal((await getQuery('SELECT stock_actual FROM insumos WHERE id = $1', [cafe])).stock_actual, 168);
+                await cajas.cerrarCaja(caja, 0, admin, 0);
+
+                const presentacionId = (await getQuery('SELECT id FROM presentaciones_stock WHERE insumo_id = $1', [cafe])).id;
+                await inventario.registrarCompraInsumo(cafe, null, 45, 'Reposición', null, {}, null, { presentacionId, cantidadPresentaciones: 1 });
+                const merma = await inventario.registrarMermaInsumo(cafe, null, 'Bote derramado', admin, { presentacionId, cantidadPresentaciones: 1 });
+                assert.equal(merma.stockRestante, 168);
+                assert.equal((await getQuery("SELECT cantidad_presentaciones, factor_base_snapshot FROM movimientos_insumos WHERE insumo_id = $1 AND tipo = 'merma' ORDER BY id DESC LIMIT 1", [cafe])).factor_base_snapshot, 170);
+
+                await inventario.registrarCompraInsumo(cafe, null, 45, 'Contenido real', null, {}, null, { presentacionId, cantidadPresentaciones: 1, cantidadBaseReal: 160 });
+                assert.deepEqual(await getQuery("SELECT cantidad, factor_base_snapshot FROM movimientos_insumos WHERE insumo_id = $1 AND tipo = 'compra' ORDER BY id DESC LIMIT 1", [cafe]), { cantidad: 160, factor_base_snapshot: 160 });
+                const otro = await inventario.crearInsumo('Otro café', 'gramos', 0, 0);
+                await assert.rejects(inventario.registrarCompraInsumo(otro, null, 45, 'Compra', null, {}, null, { presentacionId, cantidadPresentaciones: 1 }), /no pertenece al insumo/);
+                await assert.rejects(inventario.registrarCompraInsumo(cafe, null, 45, 'Compra', null, {}, null, { presentacionId, cantidadPresentaciones: 0.5 }), /número entero/);
+                assert.equal((await inventario.verificarIntegridadKardexInsumos()).integridadOk, true);
+            });
+
+            await t.test('conteo físico registra envases cerrados y sueltos sin cambiar CPP', async () => {
+                const cafe = await inventario.crearInsumo('Café para conteo', 'gramos', 500, 0.25);
+                await inventario.registrarCompraInsumo(cafe, null, 45, 'Compra', null, {}, null, {
+                    cantidadPresentaciones: 1, nuevaPresentacion: { nombre: 'Bote 170 g', cantidadBase: 170 }
+                });
+                const presentacionId = (await getQuery('SELECT id FROM presentaciones_stock WHERE insumo_id = $1', [cafe])).id;
+                const cpp = (await getQuery('SELECT costo_por_unidad FROM insumos WHERE id = $1', [cafe])).costo_por_unidad;
+
+                const baja = await inventario.ajustarStockPorConteo(cafe, {
+                    presentacionId, envasesCerrados: 2, sueltosBase: 35, motivo: 'Conteo físico de cierre'
+                }, admin);
+                assert.deepEqual([baja.stockAnterior, baja.conteoBase, baja.diferencia], [670, 375, -295]);
+                const movimiento = await getQuery(
+                    `SELECT tipo, cantidad, stock_resultante, usuario_id, presentacion_id,
+                            conteo_envases_cerrados, conteo_sueltos_base, conteo_factor_base_snapshot,
+                            nombre_presentacion_snapshot
+                     FROM movimientos_insumos WHERE insumo_id = $1 ORDER BY id DESC LIMIT 1`, [cafe]
+                );
+                assert.deepEqual(movimiento, {
+                    tipo: 'ajuste', cantidad: -295, stock_resultante: 375, usuario_id: admin,
+                    presentacion_id: presentacionId, conteo_envases_cerrados: 2,
+                    conteo_sueltos_base: 35, conteo_factor_base_snapshot: 170,
+                    nombre_presentacion_snapshot: 'Bote 170 g'
+                });
+                assert.equal((await getQuery('SELECT costo_por_unidad FROM insumos WHERE id = $1', [cafe])).costo_por_unidad, cpp);
+                const sinCambio = await inventario.ajustarStockPorConteo(cafe, {
+                    presentacionId, envasesCerrados: 2, sueltosBase: 35, motivo: 'Segundo conteo igual'
+                }, admin);
+                assert.equal(sinCambio.sinCambio, true);
+                assert.equal(Number((await getQuery("SELECT COUNT(*) AS n FROM movimientos_insumos WHERE insumo_id = $1 AND tipo = 'ajuste'", [cafe])).n), 1);
+                const alta = await inventario.ajustarStockPorConteo(cafe, { sueltosBase: 400, motivo: 'Reconteo corregido' }, admin);
+                assert.equal(alta.diferencia, 25);
+                const cero = await inventario.ajustarStockPorConteo(cafe, { sueltosBase: 0, motivo: 'Almacén vacío' }, admin);
+                assert.equal(cero.diferencia, -400);
+                const otro = await inventario.crearInsumo('Otro insumo de conteo', 'gramos');
+                await assert.rejects(inventario.ajustarStockPorConteo(otro, {
+                    presentacionId, envasesCerrados: 1, sueltosBase: 0, motivo: 'Conteo ajeno'
+                }, admin), /no pertenece al insumo/);
+                await assert.rejects(inventario.ajustarStockPorConteo(cafe, {
+                    presentacionId, envasesCerrados: 0.5, sueltosBase: 0, motivo: 'Medio bote'
+                }, admin), /número entero/);
+                await assert.rejects(inventario.ajustarStockPorConteo(cafe, {
+                    sueltosBase: 0, motivo: ''
+                }, admin), /motivo/);
+                assert.equal((await inventario.verificarIntegridadKardexInsumos()).integridadOk, true);
+            });
+
+            await t.test('corrige compras mal digitadas reconstruyendo el CPP y conservando ventas anteriores', async () => {
+                const cafe = await inventario.crearInsumo('CPP corregible', 'gramos', 100, 0.25);
+                await inventario.registrarCompraInsumo(cafe, 170, 4500, 'Digitación errónea');
+                const original = (await getQuery("SELECT id FROM movimientos_insumos WHERE insumo_id = $1 AND tipo = 'compra' ORDER BY id DESC LIMIT 1", [cafe])).id;
+                const primera = await inventario.corregirCompraInsumo({ insumoId: cafe, compraId: original, cantidadNueva: 170, costoNuevo: 45, motivo: 'Precio digitado con cero extra', usuarioId: admin });
+                assert.equal(primera.cppFinal, 0.259259);
+                const reemplazoId = primera.compraReemplazoId;
+                const cajaFisica = await cajas.crearCajaFisica('Caja corrección CPP', admin);
+                const caja = await cajas.abrirCaja(admin, 0, cajaFisica);
+                const producto = (await catalogo.crearProductoConInsumos({ nombre: 'Uso de café', precio: 2, tipoComposicion: 'receta', insumosReceta: [{ insumoId: cafe, cantidad: 20, unidadReceta: 'gramos' }] })).id;
+                await ventas.registrarVentaCompleta({ cajaId: caja, usuarioId: admin, items: [{ productoId: producto, cantidad: 1 }], metodoPago: 'qr' });
+                await cajas.cerrarCaja(caja, 0, admin, 0);
+                const costoVenta = Number((await getQuery('SELECT costo_unitario FROM detalle_movimientos WHERE producto_id = $1', [producto])).costo_unitario);
+                assert.equal((await getQuery('SELECT stock_actual FROM insumos WHERE id = $1', [cafe])).stock_actual, 250);
+                const segunda = await inventario.corregirCompraInsumo({ insumoId: cafe, compraId: reemplazoId, cantidadNueva: 170, costoNuevo: 50, motivo: 'Ajuste al precio real', usuarioId: admin });
+                assert.equal(segunda.cppFinal, 0.277778);
+                assert.equal(segunda.stockFinal, 250);
+                assert.equal((await getQuery('SELECT costo_unitario FROM detalle_movimientos WHERE producto_id = $1', [producto])).costo_unitario, costoVenta);
+                assert.equal((await inventario.verificarIntegridadKardexInsumos()).integridadOk, true);
+                const filas = await allQuery("SELECT tipo, cantidad, stock_resultante, costo_promedio_resultante, movimiento_origen_id FROM movimientos_insumos WHERE insumo_id = $1 AND tipo IN ('compra', 'reverso_compra') ORDER BY id", [cafe]);
+                assert.equal(filas.filter((fila) => fila.tipo === 'reverso_compra').length, 2);
+                assert.equal(filas.at(-1).costo_promedio_resultante, 0.277778);
+                await assert.rejects(inventario.corregirCompraInsumo({ insumoId: cafe, compraId: original, cantidadNueva: 170, costoNuevo: 55, motivo: 'Otra corrección' }), /ya fue corregida/);
+            });
+
             await t.test('fecha inválida se rechaza al crear o editar y no bloquea una compra posterior', async () => {
                 await assert.rejects(
                     inventario.crearInsumo('Fecha inválida nueva', 'unidades', 1, 1, 0, 1, '2090-13-01'),
@@ -110,6 +225,12 @@ test('Inventario: saldo único, reventa y vencimiento', { timeout: 60_000 }, (t)
                     componentesCombo: [{ productoId: libre, cantidad: 2 }],
                     limiteMaximoActivo: true, limiteUnidadesTotal: 2
                 });
+                assert.equal((await catalogo.obtenerProductos()).find((p) => p.id === combo.id).unidades_disponibles, 2);
+                const comboSinLimite = await catalogo.crearProductoConInsumos({
+                    nombre: 'Combo libre sin límite', precio: 7, tipoComposicion: 'combo',
+                    componentesCombo: [{ productoId: libre, cantidad: 1 }]
+                });
+                assert.equal((await catalogo.obtenerProductos()).find((p) => p.id === comboSinLimite.id).unidades_disponibles, Infinity);
                 await assert.rejects(catalogo.asignarIngredienteReceta(combo.id, 1, 1), /Solo se pueden asignar ingredientes/);
                 const estacion = await cajas.crearCajaFisica('Caja combo libre', admin);
                 const caja = await cajas.abrirCaja(admin, 0, estacion);
@@ -121,31 +242,18 @@ test('Inventario: saldo único, reventa y vencimiento', { timeout: 60_000 }, (t)
                 await cajas.cerrarCaja(caja, 0, admin, 0);
             });
 
-            await t.test('ticket legado directo se rechaza sin escribir anulación', async () => {
-                const libre = (await catalogo.crearProductoConInsumos({ nombre: 'Libre luego directo', precio: 5, tipoComposicion: 'libre' })).id;
-                const estacion = await cajas.crearCajaFisica('Caja directo legado', admin);
+            await t.test('el esquema rechaza productos directos y conserva anulaciones libres', async () => {
+                const libre = (await catalogo.crearProductoConInsumos({ nombre: 'Servicio sin stock', precio: 5, tipoComposicion: 'libre' })).id;
+                await assert.rejects(
+                    runQuery("UPDATE productos SET tipo_inventario = 'directo' WHERE id = $1", [libre]),
+                    /productos_tipo_inventario_ck|check constraint/i
+                );
+                const estacion = await cajas.crearCajaFisica('Caja modelo único', admin);
                 const caja = await cajas.abrirCaja(admin, 0, estacion);
                 const venta = await ventas.registrarVentaCompleta({ cajaId: caja, usuarioId: admin, items: [{ productoId: libre, cantidad: 1 }], metodoPago: 'qr' });
-                await runQuery("UPDATE productos SET tipo_inventario = 'directo' WHERE id = $1", [libre]);
-                await assert.rejects(
-                    ventas.anularMovimientoConPermiso(admin, venta.movimientoId, 'Anulación legada'),
-                    /No se puede anular automáticamente: el ticket incluye un producto directo obsoleto\./
-                );
-                assert.equal((await getQuery('SELECT estado FROM movimientos WHERE id = $1', [venta.movimientoId])).estado, 'completado');
-                const componente = (await catalogo.crearProductoConInsumos({ nombre: 'Componente libre luego directo', precio: 3, tipoComposicion: 'libre' })).id;
-                const combo = (await catalogo.crearProductoConInsumos({
-                    nombre: 'Combo luego directo', precio: 5, tipoComposicion: 'combo',
-                    componentesCombo: [{ productoId: componente, cantidad: 1 }]
-                })).id;
-                const ventaCombo = await ventas.registrarVentaCompleta({ cajaId: caja, usuarioId: admin, items: [{ productoId: combo, cantidad: 1 }], metodoPago: 'qr' });
-                await runQuery("UPDATE productos SET tipo_inventario = 'directo' WHERE id = $1", [componente]);
-                await assert.rejects(catalogo.asignarIngredienteReceta(componente, 1, 1), /Solo se pueden asignar ingredientes/);
-                await assert.rejects(
-                    ventas.anularMovimientoConPermiso(admin, ventaCombo.movimientoId, 'Anulación combo legado'),
-                    /No se puede anular automáticamente: el ticket incluye un producto directo obsoleto\./
-                );
-                assert.equal((await getQuery('SELECT estado FROM movimientos WHERE id = $1', [ventaCombo.movimientoId])).estado, 'completado');
-                await cajas.cerrarCaja(caja, 0, admin, 10);
+                await ventas.anularMovimientoConPermiso(admin, venta.movimientoId, 'Servicio cancelado');
+                assert.equal((await getQuery('SELECT estado FROM movimientos WHERE id = $1', [venta.movimientoId])).estado, 'anulado');
+                await cajas.cerrarCaja(caja, 0, admin, 0);
             });
 
             await t.test('venta y anulación de reventa y combo restituyen solo insumos', async () => {
@@ -176,7 +284,7 @@ test('Inventario: saldo único, reventa y vencimiento', { timeout: 60_000 }, (t)
                 await cajas.cerrarCaja(caja, 0, admin, 0);
             });
 
-            await t.test('ticket libre se anula; receta sin consumo se rechaza; directo legado se rechaza', async () => {
+            await t.test('ticket libre se anula; receta sin consumo se rechaza; directo no es un tipo válido', async () => {
                 const estacion = await cajas.crearCajaFisica('Caja controles', admin);
                 const caja = await cajas.abrirCaja(admin, 0, estacion);
                 const libre = (await catalogo.crearProductoConInsumos({ nombre: 'Servicio', precio: 5, tipoComposicion: 'libre' })).id;
@@ -192,10 +300,10 @@ test('Inventario: saldo único, reventa y vencimiento', { timeout: 60_000 }, (t)
                 const recetaVenta = await vender(receta);
                 await runQuery("DELETE FROM movimientos_insumos WHERE movimiento_id = $1 AND tipo = 'consumo_venta'", [recetaVenta.movimientoId]);
                 await assert.rejects(ventas.anularMovimientoConPermiso(admin, recetaVenta.movimientoId, 'Faltan consumos'), /faltan movimientos de consumo/);
-                const directo = (await runQuery(
-                    "INSERT INTO productos (nombre, precio, costo, tipo_inventario, stock) VALUES ('Directo legado', 5, 1, 'directo', 2) RETURNING id"
-                )).lastID;
-                await assert.rejects(vender(directo), /producto directo obsoleto: debe recrearse como reventa/);
+                await assert.rejects(
+                    runQuery("INSERT INTO productos (nombre, precio, costo, tipo_inventario) VALUES ('Directo legado', 5, 1, 'directo') RETURNING id"),
+                    /productos_tipo_inventario_ck|check constraint/i
+                );
             });
         });
     })

@@ -7,7 +7,9 @@ import {
     actualizarInsumo,
     eliminarInsumo,
     registrarCompraInsumo,
+    corregirCompraInsumo,
     registrarMermaInsumo,
+    ajustarStockPorConteo,
     verificarIntegridadKardexInsumos,
     validarFormatoFechaYYYYMMDD
 } from '../repositories/inventario.repo';
@@ -21,7 +23,7 @@ export async function comprarInsumoAction(datos) {
     return ejecutarAction(ROLES_ADMIN, async (usuario) => {
         const res = await registrarCompraInsumo(
             Number(datos.insumoId),
-            Number(datos.cantidadComprada),
+            datos.cantidadComprada,
             Number(datos.costoTotalCompra),
             datos.motivo,
             datos.distribuidora || null,
@@ -38,11 +40,28 @@ export async function comprarInsumoAction(datos) {
                     : '0',
                 usuarioId: usuario.id
             },
-            datos.fechaVencimiento ? validarFormatoFechaYYYYMMDD(datos.fechaVencimiento) : null
+            datos.fechaVencimiento ? validarFormatoFechaYYYYMMDD(datos.fechaVencimiento) : null,
+            datos.presentacion || null
         );
         revalidatePath('/admin');
         revalidatePath('/caja');
         return { compra: res };
+    });
+}
+
+export async function corregirCompraInsumoAction(datos) {
+    return ejecutarAction(ROLES_ADMIN, async (usuario) => {
+        const correccion = await corregirCompraInsumo({
+            insumoId: Number(datos.insumoId),
+            compraId: Number(datos.compraId),
+            cantidadNueva: datos.cantidadNueva,
+            costoNuevo: datos.costoNuevo,
+            motivo: datos.motivo,
+            usuarioId: usuario.id
+        });
+        revalidatePath('/admin');
+        revalidatePath('/caja');
+        return { correccion };
     });
 }
 
@@ -53,13 +72,28 @@ export async function mermaInsumoAction(datos) {
     return ejecutarAction(ROLES_ADMIN, async (usuario) => {
         const res = await registrarMermaInsumo(
             Number(datos.insumoId),
-            Number(datos.cantidadPerdida),
+            datos.cantidadPerdida,
             datos.motivo,
-            usuario.id
+            usuario.id,
+            datos.presentacion || null
         );
         revalidatePath('/admin');
         revalidatePath('/caja');
         return { merma: res };
+    });
+}
+
+export async function ajustarStockPorConteoAction(datos) {
+    return ejecutarAction(ROLES_ADMIN, async (usuario) => {
+        const ajuste = await ajustarStockPorConteo(Number(datos.insumoId), {
+            presentacionId: datos.presentacionId || null,
+            envasesCerrados: datos.envasesCerrados,
+            sueltosBase: datos.sueltosBase,
+            motivo: datos.motivo
+        }, usuario.id);
+        revalidatePath('/admin');
+        revalidatePath('/caja');
+        return { ajuste };
     });
 }
 

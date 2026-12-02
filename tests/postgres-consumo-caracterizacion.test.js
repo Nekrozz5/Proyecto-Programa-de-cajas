@@ -18,7 +18,7 @@ test('caracterización del consumo observable de registrarVentaCompleta', { time
                 'INSERT INTO usuarios (tenant_id, nombre, nombre_usuario, pin_o_password, rol) VALUES ($1, $2, $3, $4, $5) RETURNING id',
                 [contexto.tenantId, 'Cajero consumo', 'cajero-consumo', randomUUID(), 'admin']
             )).lastID;
-            await runQuery('INSERT INTO configuracion_negocio (id, usa_recetas_ensamblaje, usa_stock_directo) VALUES (1, 1, 1)');
+            await runQuery('INSERT INTO configuracion_negocio (id, usa_recetas_ensamblaje) VALUES (1, 1)');
             const estacion = await cajas.crearCajaFisica('Terminal consumo', usuarioId);
             const cajaId = await cajas.abrirCaja(usuarioId, 0, estacion);
             const vender = (items) => ventas.registrarVentaCompleta({ cajaId, usuarioId, items, metodoPago: 'qr' });
@@ -30,11 +30,6 @@ test('caracterización del consumo observable de registrarVentaCompleta', { time
                 "SELECT insumo_id, cantidad, costo_unitario FROM movimientos_insumos WHERE movimiento_id = $1 AND tipo = 'consumo_venta' ORDER BY insumo_id",
                 [movimientoId]
             );
-            const directos = (movimientoId) => allQuery(
-                "SELECT producto_id, cantidad, costo_unitario FROM movimientos_productos_directos WHERE movimiento_id = $1 AND tipo = 'venta' ORDER BY producto_id",
-                [movimientoId]
-            );
-
             const base = await inventario.crearInsumo('Base', 'unidades', 40, 2);
             const extra = await inventario.crearInsumo('Extra', 'unidades', 40, 3);
             const sustituto = await inventario.crearInsumo('Sustituto', 'unidades', 40, 5);
@@ -106,7 +101,6 @@ test('caracterización del consumo observable de registrarVentaCompleta', { time
                     { insumo_id: base, cantidad: 2, costo_unitario: 2 },
                     { insumo_id: insumoReventa, cantidad: 2, costo_unitario: 4 }
                 ].sort((a, b) => a.insumo_id - b.insumo_id));
-                assert.deepEqual(await directos(venta.movimientoId), []);
                 assert.deepEqual((await allQuery('SELECT componente_producto_id, cantidad_unitaria, cantidad_total, costo_unitario_congelado FROM detalle_movimientos_combos WHERE detalle_movimiento_id = (SELECT id FROM detalle_movimientos WHERE movimiento_id = $1) ORDER BY componente_producto_id', [venta.movimientoId])), [
                     { componente_producto_id: receta, cantidad_unitaria: 1, cantidad_total: 2, costo_unitario_congelado: 2 },
                     { componente_producto_id: reventa, cantidad_unitaria: 1, cantidad_total: 2, costo_unitario_congelado: 4 }
@@ -125,8 +119,10 @@ test('caracterización del consumo observable de registrarVentaCompleta', { time
                 const escaso = await inventario.crearInsumo('Escaso', 'unidades', 1, 2);
                 const recetaEscasa = (await catalogo.crearProductoConInsumos({ nombre: 'Receta escasa', precio: 5, tipoComposicion: 'receta', insumosReceta: [{ insumoId: escaso, cantidad: 1 }] })).id;
                 await assert.rejects(vender([{ productoId: recetaEscasa, cantidad: 2 }]), { message: 'Stock insuficiente de insumo "Escaso": se requieren 2 unidades pero solo hay 1 unidades en inventario.' });
-                const directoEscaso = (await runQuery("INSERT INTO productos (nombre, precio, costo, tipo_inventario, stock) VALUES ('Directo escaso', 5, 2, 'directo', 1) RETURNING id")).lastID;
-                await assert.rejects(vender([{ productoId: directoEscaso, cantidad: 2 }]), /producto directo obsoleto: debe recrearse como reventa/);
+                await assert.rejects(
+                    runQuery("INSERT INTO productos (nombre, precio, costo, tipo_inventario) VALUES ('Directo escaso', 5, 2, 'directo') RETURNING id"),
+                    { code: '23514' }
+                );
             });
         });
     })

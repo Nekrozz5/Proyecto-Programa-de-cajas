@@ -572,6 +572,31 @@ const migraciones = [
                     'reingreso_anulacion', 'ajuste', 'reverso_compra'
                 ));
         `
+    },
+    {
+        version: 9,
+        sql: `
+            -- Conserva referencias históricas y oculta combos que perderán componentes con stock directo.
+            UPDATE productos p SET activo = 0
+            WHERE p.tipo_inventario = 'combo' AND EXISTS (
+                SELECT 1 FROM combo_componentes cc
+                JOIN productos componente ON componente.id = cc.componente_producto_id
+                WHERE cc.combo_producto_id = p.id AND componente.tipo_inventario = 'directo'
+            );
+            -- Archiva las referencias de detalle histórico sin conservarlas como artículos de stock.
+            UPDATE productos SET tipo_inventario = 'libre', activo = 0 WHERE tipo_inventario = 'directo';
+            ALTER TABLE productos
+                DROP CONSTRAINT productos_tipo_inventario_ck,
+                ADD CONSTRAINT productos_tipo_inventario_ck
+                    CHECK (tipo_inventario IN ('libre', 'receta', 'combo'));
+            DROP TABLE IF EXISTS movimientos_productos_directos;
+            DROP TABLE IF EXISTS producto_lotes;
+            ALTER TABLE productos
+                DROP COLUMN IF EXISTS stock,
+                DROP COLUMN IF EXISTS stock_minimo,
+                DROP COLUMN IF EXISTS fecha_vencimiento;
+            ALTER TABLE configuracion_negocio DROP COLUMN IF EXISTS usa_stock_directo;
+        `
     }
 ];
 

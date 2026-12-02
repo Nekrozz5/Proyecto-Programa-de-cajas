@@ -196,7 +196,8 @@ test('reportes y analíticas concilian resultados explícitos de dos tenants Pos
         const prorrateo = Object.fromEntries(detalle.filter((fila) => fila[18] === 'completado')
             .map((fila) => [fila[5], fila.slice(12, 14)]));
         assert.deepEqual(prorrateo, { 'Artículo A': [0, 10], 'Artículo B': [0, 10], 'Artículo ensamblado': [0.01, 9.99] });
-        assert.ok(!a.excel['Kardex Productos'] || !a.excel['Kardex Productos'].some((fila) => fila.includes('reingreso_anulacion')));
+        assert.equal(a.excel['Kardex Productos'], undefined);
+        assert.ok(a.excel['Kardex Insumos'].some((fila) => fila.includes('reingreso_anulacion')));
         assert.ok(a.excel['Kardex Insumos'].some((fila) => fila.includes('consumo_venta')));
         assert.match(a.csv, /Taller de prueba/);
         const filasCsv = a.csv.split('\n').slice(4).map((fila) => fila.split(';'));

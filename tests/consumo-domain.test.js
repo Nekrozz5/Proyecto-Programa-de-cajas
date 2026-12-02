@@ -66,13 +66,13 @@ test('e) combo combina reventa 1:1 y receta del componente', () => {
     assert.equal(plan.consumoAcumuladoInsumos[1].cantidadTotalRequerida, 2);
 });
 
-test('f) producto directo obsoleto se rechaza en línea y combo', () => {
+test('f) un tipo de inventario no admitido se rechaza en línea y combo', () => {
     assert.throws(() => planificarLineaConsumo({
         itemAgrupado: { cantidadTotal: 1 }, prod: { id: 31, tipo_inventario: 'directo' }
-    }), /producto directo obsoleto: debe recrearse como reventa/);
+    }), /Tipo de inventario no admitido: directo/);
     assert.throws(() => planificarLineaConsumo({
         itemAgrupado: { cantidadTotal: 1 },
         prod: { id: 20, tipo_inventario: 'combo', precio: 10, costo: 0 },
-        componentesCombo: [{ componente_producto_id: 31, componente_tipo: 'directo', cantidad: 1 }]
-    }), /producto directo obsoleto: debe recrearse como reventa/);
+        componentesCombo: [{ componente_producto_id: 31, componente_nombre: 'Artículo', componente_tipo: 'directo', cantidad: 1 }]
+    }), /Tipo de inventario no admitido para el componente/);
 });

@@ -190,7 +190,6 @@ async function obtenerSemaforoReposicion() {
             categoria: 'Insumos',
             unidad_medida: i.unidad_medida || 'unidad',
             stock_actual: stockActual,
-            stock_minimo: stockSeguridad,
             stock_seguridad: stockSeguridad,
             costo_unitario: costoUnitario,
             sugerencia_compra: sugerenciaCompra,
@@ -202,7 +201,7 @@ async function obtenerSemaforoReposicion() {
 
     const productos = [];
     const items = [...insumos];
-    items.sort((a, b) => (a.stock_actual - a.stock_minimo) - (b.stock_actual - b.stock_minimo));
+    items.sort((a, b) => (a.stock_actual - a.stock_seguridad) - (b.stock_actual - b.stock_seguridad));
 
     const costoTotalInversion = redondear2(items.reduce((acc, it) => acc + it.costo_estimado_inversion, 0));
 

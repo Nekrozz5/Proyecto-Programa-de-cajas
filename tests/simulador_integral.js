@@ -278,7 +278,7 @@ async function ejecutarSimulador(base) {
     });
 
     // -----------------------------------------------------------------
-    // FASE 3: CATÁLOGO, INSUMOS, RECETAS, LOTES Y COMBOS
+    // FASE 3: CATÁLOGO, INSUMOS, RECETAS, VENCIMIENTO INFORMATIVO Y COMBOS
     // -----------------------------------------------------------------
     await simularPaso('CATALOGO', 'Crear Insumo: Café de Grano Especial (g)', async () => {
         return await q.crearInsumo('Café de Grano Especial', 'g', 1000, 0.05, 200, 2, null, 'Proveedor Los Yungas', ctx.adminId);
@@ -388,7 +388,8 @@ async function ejecutarSimulador(base) {
         const prod = await q.crearProductoConInsumos({
             nombre: 'Muffin Gourmet de Chocolate', precio: 12, categoria: 'Pastelería',
             tipoComposicion: 'unitario',
-            insumoNuevo: { nombre: 'Muffin físico', unidadMedida: 'unidades', stockInicial: 0, costoPorUnidad: 5, stockSeguridad: 5, usuarioId: ctx.adminId }
+            usuarioId: ctx.adminId,
+            insumoNuevo: { nombre: 'Muffin físico', unidadMedida: 'unidades', stockInicial: 0, costoPorUnidad: 5, stockSeguridad: 5 }
         });
         ctx.prodMuffinId = prod.id;
         ctx.insMuffinId = (await getSql('SELECT insumo_id FROM recetas WHERE producto_id = $1', [prod.id])).insumo_id;
@@ -402,33 +403,33 @@ async function ejecutarSimulador(base) {
 
     await simularPaso('CATALOGO', 'Compra de Muffin con fecha informativa (10 unidades)', async () => {
         const fechaCercana = new Date(Date.now() + 3 * 86400000).toISOString().split('T')[0];
-        ctx.fechaLoteA = fechaCercana;
+        ctx.fechaVencimientoA = fechaCercana;
         return await q.registrarCompraInsumo(ctx.insMuffinId, 10, 50.0, 'Compra muffin', null, {
             conFactura: true,
-            nroFacturaCompra: 'F-LOTE-A'
+            nroFacturaCompra: 'F-VENC-A'
         }, fechaCercana);
     }, {
         validar: async () => {
             const insumo = await getSql('SELECT stock_actual, fecha_vencimiento FROM insumos WHERE id = $1', [ctx.insMuffinId]);
             return {
-                ok: !!insumo && Number(insumo.stock_actual) === 10 && insumo.fecha_vencimiento === ctx.fechaLoteA,
-                motivo: `Saldo de 10 unidades con fecha informativa ${ctx.fechaLoteA}.`
+                ok: !!insumo && Number(insumo.stock_actual) === 10 && insumo.fecha_vencimiento === ctx.fechaVencimientoA,
+                motivo: `Saldo de 10 unidades con fecha informativa ${ctx.fechaVencimientoA}.`
             };
         }
     });
 
     await simularPaso('CATALOGO', 'Reposición de Muffin con fecha posterior (20 unidades)', async () => {
         const fechaLejana = new Date(Date.now() + 30 * 86400000).toISOString().split('T')[0];
-        ctx.fechaLoteB = fechaLejana;
+        ctx.fechaVencimientoB = fechaLejana;
         return await q.registrarCompraInsumo(ctx.insMuffinId, 20, 100.0, 'Reposición muffin', null, {
             conFactura: true,
-            nroFacturaCompra: 'F-LOTE-B'
+            nroFacturaCompra: 'F-VENC-B'
         }, fechaLejana);
     }, {
         validar: async () => {
             const insumo = await getSql('SELECT stock_actual, fecha_vencimiento FROM insumos WHERE id = $1', [ctx.insMuffinId]);
             return {
-                ok: Number(insumo.stock_actual) === 30 && insumo.fecha_vencimiento === ctx.fechaLoteA,
+                ok: Number(insumo.stock_actual) === 30 && insumo.fecha_vencimiento === ctx.fechaVencimientoA,
                 motivo: `Stock consolidado: ${insumo.stock_actual} unidades; fecha más próxima ${insumo.fecha_vencimiento}.`
             };
         }
@@ -794,7 +795,7 @@ async function ejecutarSimulador(base) {
         })
     });
 
-    await simularPaso('REPORTES', 'Generación de Libro Contable Excel (10 hojas) en Memoria', async () => {
+    await simularPaso('REPORTES', 'Generación de Libro Contable Excel (9 hojas) en Memoria', async () => {
         return await q.generarReporteExcel(ctx.cajaId);
     }, {
         validar: async (buffer) => {
@@ -802,8 +803,8 @@ async function ejecutarSimulador(base) {
             await libro.xlsx.load(buffer);
             const tamanioKb = buffer ? (buffer.byteLength / 1024).toFixed(1) : 0;
             return {
-                ok: libro.worksheets.length === 10 && buffer.byteLength > 5000,
-                motivo: `Libro Excel .xlsx binario compilado exitosamente (${tamanioKb} KB con 10 hojas contables completas).`
+                ok: libro.worksheets.length === 9 && buffer.byteLength > 5000,
+                motivo: `Libro Excel .xlsx binario compilado exitosamente (${tamanioKb} KB con 9 hojas contables completas).`
             };
         }
     });

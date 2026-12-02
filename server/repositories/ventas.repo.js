@@ -799,19 +799,6 @@ async function anularMovimientoConPermiso(adminId, movimientoId, motivoAnulacion
             [movimientoId]
         );
 
-        const comboConDirecto = await getQuery(
-            `SELECT EXISTS (
-                SELECT 1 FROM detalle_movimientos d
-                JOIN detalle_movimientos_combos dmc ON dmc.detalle_movimiento_id = d.id
-                JOIN productos p ON p.id = dmc.componente_producto_id
-                WHERE d.movimiento_id = $1 AND p.tipo_inventario = 'directo'
-             ) AS existe`,
-            [movimientoId]
-        );
-        if (detalles.some((det) => det.tipo_inventario === 'directo') || comboConDirecto?.existe) {
-            throw new Error('No se puede anular automáticamente: el ticket incluye un producto directo obsoleto.');
-        }
-
         const consumosInsumos = await allQuery(
             `SELECT id, insumo_id, cantidad, costo_unitario
              FROM movimientos_insumos

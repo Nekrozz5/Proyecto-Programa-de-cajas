@@ -62,7 +62,6 @@ async function cargarDatos({ tenantId, password, pin }) {
         `UPDATE configuracion_negocio
          SET nombre_negocio = 'Café Gourmet & Bakery Aroma',
              modalidad_nombre = 'Elaboración con Recetas e Insumos Perecederos',
-             usa_stock_directo = 0,
              usa_vencimiento = 1,
              usa_recetas_ensamblaje = 1,
              habilita_apps_comida = 1,
@@ -274,14 +273,14 @@ async function cargarDatos({ tenantId, password, pin }) {
             precio: prod.precio,
             categoria: prod.categoria,
             tipoComposicion: 'unitario',
+            usuarioId: carlosId,
             insumoNuevo: {
                 nombre: prod.nombre,
                 unidadMedida: 'unidades',
                 stockInicial: prod.stock,
                 costoPorUnidad: prod.costo,
                 stockSeguridad: prod.stockMin,
-                fechaVencimiento: prod.venc,
-                usuarioId: carlosId
+                fechaVencimiento: prod.venc
             }
         });
         mapaProductos[prod.nombre] = res.id;

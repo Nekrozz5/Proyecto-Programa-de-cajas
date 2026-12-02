@@ -266,7 +266,6 @@ export default function ModalCobro({
                 items: carrito.map((i) => ({
                     productoId: i.productoId,
                     cantidad: i.cantidad,
-                    loteId: i.loteId || null,
                     modificadores: (i.modificadores || []).map((m) => m.id)
                 })),
                 descuento: descuentoAplicadoNum > 0 ? descuentoAplicadoNum : 0,

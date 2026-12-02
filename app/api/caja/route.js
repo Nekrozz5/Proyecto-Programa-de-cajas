@@ -12,6 +12,7 @@ import {
     obtenerHistorialCajas,
     obtenerProductos,
     obtenerInsumos,
+    obtenerPresentacionesStock,
     obtenerPrediccionComprasInsumos,
     obtenerGruposModificadores,
     obtenerKardexDetallado,
@@ -74,6 +75,7 @@ export async function GET(request) {
                 productos: [],
                 gruposModificadores: [],
                 insumos: [],
+                presentacionesStock: [],
                 prediccionInsumos: []
             }, { headers: HEADERS_SIN_CACHE });
 
@@ -95,7 +97,7 @@ export async function GET(request) {
         const { searchParams } = new URL(request.url);
         const cajaAuditadaParam = searchParams.get('cajaAuditadaId');
 
-        const [usuarioFresco, cajaUsuario, cajasAbiertas, cajasFisicas, historialCajas, productos, insumos, prediccionInsumos, gruposModificadores, kardexDetallado] = await Promise.all([
+        const [usuarioFresco, cajaUsuario, cajasAbiertas, cajasFisicas, historialCajas, productos, insumos, presentacionesStock, prediccionInsumos, gruposModificadores, kardexDetallado] = await Promise.all([
             obtenerUsuarioPorId(usuarioSesion.id),
             obtenerCajaAbierta(usuarioSesion.id),
             obtenerCajasAbiertas(),
@@ -103,9 +105,10 @@ export async function GET(request) {
             esAdmin ? obtenerHistorialCajas() : Promise.resolve([]),
             obtenerProductos(),
             esAdmin ? obtenerInsumos() : Promise.resolve([]),
+            esAdmin ? obtenerPresentacionesStock() : Promise.resolve([]),
             esAdmin ? obtenerPrediccionComprasInsumos() : Promise.resolve([]),
             obtenerGruposModificadores(!esAdmin),
-            esAdmin ? obtenerKardexDetallado({ limite: 150 }) : Promise.resolve({ kardexProductosDirectos: [], kardexInsumos: [] })
+            esAdmin ? obtenerKardexDetallado({ limite: 150 }) : Promise.resolve({ kardexInsumos: [] })
         ]);
 
         const usuarioSesionEnriquecido = usuarioFresco ? { ...usuarioSesion, ...usuarioFresco } : usuarioSesion;
@@ -131,6 +134,7 @@ export async function GET(request) {
                 productos,
                 gruposModificadores,
                 insumos,
+                presentacionesStock,
                 usuarios,
                 categorias,
                 prediccionInsumos,
@@ -162,6 +166,7 @@ export async function GET(request) {
             productos,
             gruposModificadores,
             insumos,
+            presentacionesStock,
             usuarios,
             categorias,
             prediccionInsumos,

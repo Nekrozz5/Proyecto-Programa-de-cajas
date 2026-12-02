@@ -33,10 +33,10 @@ test('la base PostgreSQL vacía migra de forma atómica, concurrente e idempoten
 
         assert.deepEqual(await Promise.all([
             ejecutarMigracionesEnPool(pool), ejecutarMigracionesEnPool(pool)
-        ]), [8, 8]);
+        ]), [9, 9]);
         const historial = () => pool.query('SELECT version, applied_at FROM schema_migrations ORDER BY version');
         const { rows: aplicadas } = await historial();
-        assert.deepEqual(aplicadas.map(({ version }) => version), [1, 2, 3, 4, 5, 6, 7, 8]);
+        assert.deepEqual(aplicadas.map(({ version }) => version), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
         assert.ok(aplicadas.every(({ applied_at }) => applied_at instanceof Date));
         assert.deepEqual((await tablasPublicas()).rows.map(({ tablename }) => tablename), [
             'cajas', 'cajas_fisicas', 'categorias', 'combo_componentes', 'configuracion_negocio',
@@ -44,9 +44,9 @@ test('la base PostgreSQL vacía migra de forma atómica, concurrente e idempoten
             'detalle_movimientos_modificadores', 'dispositivo_pruebas_usadas', 'dispositivos_pos',
             'dispositivos_pos_desafios', 'grupos_modificadores',
             'insumos', 'login_intentos', 'modificadores_opciones', 'movimientos', 'movimientos_insumos',
-            'movimientos_pagos', 'movimientos_productos_directos', 'notificacion_destinatarios',
+            'movimientos_pagos', 'notificacion_destinatarios',
             'presentaciones_stock',
-            'producto_grupos_modificadores', 'producto_lotes', 'productos', 'recetas',
+            'producto_grupos_modificadores', 'productos', 'recetas',
             'schema_migrations', 'sesiones_admin', 'usuarios'
         ]);
         assert.equal((await pool.query('SELECT COUNT(*)::int AS total FROM configuracion_negocio')).rows[0].total, 0);
@@ -65,7 +65,7 @@ test('la base PostgreSQL vacía migra de forma atómica, concurrente e idempoten
         assert.deepEqual(leido, {
             precio: 0.3, costo: 1.23456789, fecha_inicio_vigencia: new Date('2026-01-01T12:00:00Z')
         });
-        assert.equal(await ejecutarMigracionesEnPool(pool), 8);
+        assert.equal(await ejecutarMigracionesEnPool(pool), 9);
         assert.deepEqual((await historial()).rows, aplicadas);
 
         const columnasNuevas = [
@@ -86,19 +86,37 @@ test('la base PostgreSQL vacía migra de forma atómica, concurrente e idempoten
                     'reingreso_anulacion', 'ajuste'
                 ));
             ALTER TABLE movimientos_insumos
-                DROP COLUMN presentacion_id, DROP COLUMN cantidad_presentaciones,
-                DROP COLUMN factor_base_snapshot, DROP COLUMN nombre_presentacion_snapshot,
-                DROP COLUMN movimiento_origen_id, DROP COLUMN stock_antes, DROP COLUMN cpp_antes,
-                DROP COLUMN conteo_envases_cerrados, DROP COLUMN conteo_sueltos_base,
-                DROP COLUMN conteo_factor_base_snapshot;
-            DROP TABLE presentaciones_stock;
-            DELETE FROM schema_migrations WHERE version = 8;
+                DROP COLUMN IF EXISTS presentacion_id, DROP COLUMN IF EXISTS cantidad_presentaciones,
+                DROP COLUMN IF EXISTS factor_base_snapshot, DROP COLUMN IF EXISTS nombre_presentacion_snapshot,
+                DROP COLUMN IF EXISTS movimiento_origen_id, DROP COLUMN IF EXISTS stock_antes, DROP COLUMN IF EXISTS cpp_antes,
+                DROP COLUMN IF EXISTS conteo_envases_cerrados, DROP COLUMN IF EXISTS conteo_sueltos_base,
+                DROP COLUMN IF EXISTS conteo_factor_base_snapshot;
+            DROP TABLE IF EXISTS presentaciones_stock CASCADE;
+            ALTER TABLE productos DROP CONSTRAINT productos_tipo_inventario_ck;
+            ALTER TABLE productos ADD CONSTRAINT productos_tipo_inventario_ck
+                CHECK (tipo_inventario IN ('libre', 'directo', 'receta', 'combo'));
+            INSERT INTO productos (nombre, precio, tipo_inventario) VALUES ('Directo de prueba legado', 1, 'directo');
+            DELETE FROM schema_migrations WHERE version >= 8;
         `);
-        assert.equal(await ejecutarMigracionesEnPool(pool), 8);
+        assert.equal(await ejecutarMigracionesEnPool(pool), 9);
+        assert.deepEqual((await historial()).rows.map(({ version }) => version), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
         assert.ok((await pool.query("SELECT to_regclass('presentaciones_stock') AS tabla")).rows[0].tabla);
-        assert.ok((await pool.query(
-            "SELECT column_name FROM information_schema.columns WHERE table_name = 'movimientos_insumos'"
-        )).rows.some((fila) => fila.column_name === 'cpp_antes'));
+        assert.equal((await pool.query("SELECT to_regclass('movimientos_productos_directos') AS tabla")).rows[0].tabla, null);
+        assert.equal((await pool.query("SELECT to_regclass('producto_lotes') AS tabla")).rows[0].tabla, null);
+        const columnasFinales = (await pool.query(
+            "SELECT column_name FROM information_schema.columns WHERE table_name = 'productos'"
+        )).rows.map(({ column_name }) => column_name);
+        assert.ok(!['stock', 'stock_minimo', 'fecha_vencimiento'].some((nombre) => columnasFinales.includes(nombre)));
+        const columnasConfiguracion = (await pool.query(
+            "SELECT column_name FROM information_schema.columns WHERE table_name = 'configuracion_negocio'"
+        )).rows.map(({ column_name }) => column_name);
+        assert.ok(!columnasConfiguracion.includes('usa_stock_directo'));
+        assert.deepEqual((await pool.query("SELECT tipo_inventario, activo FROM productos WHERE nombre = 'Directo de prueba legado'")).rows,
+            [{ tipo_inventario: 'libre', activo: 0 }]);
+        await assert.rejects(
+            pool.query("INSERT INTO productos (nombre, precio, tipo_inventario) VALUES ('No admitido', 1, 'directo')"),
+            { code: '23514' }
+        );
 
         await pool.query("INSERT INTO categorias (nombre) VALUES ('Papelería')");
         await assert.rejects(pool.query("INSERT INTO categorias (nombre) VALUES ('papelería')"), { code: '23505' });

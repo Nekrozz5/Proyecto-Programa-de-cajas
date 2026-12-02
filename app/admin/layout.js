@@ -260,7 +260,6 @@ function AdminShell({ children }) {
     }
 
     const configActual = datos.configuracionNegocio || {
-        usa_stock_directo: 1,
         usa_vencimiento: 0,
         usa_recetas_ensamblaje: 0,
         configurado: 0

@@ -111,7 +111,7 @@ export default function CarritoVenta({
                                             {item.nombre}
                                         </div>
 
-                                        {/* Badge de Lote y Vencimiento */}
+                                        {/* Vencimiento informativo del insumo asociado */}
                                         {item.fechaVencimiento && (() => {
                                             const estadoV = obtenerEstadoVencimiento(item.fechaVencimiento);
                                             return (
@@ -126,7 +126,7 @@ export default function CarritoVenta({
                                                         }`}
                                                     >
                                                         <Calendar className="w-3 h-3 text-slate-500" />
-                                                        <span>Lote: {item.fechaVencimiento}</span>
+                                                        <span>Vencimiento informativo: {item.fechaVencimiento}</span>
                                                         {estadoV.estado === 'proximo' && (
                                                             <span className="text-[10px] text-amber-700 font-bold">({estadoV.label})</span>
                                                         )}
