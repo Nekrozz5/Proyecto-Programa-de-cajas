@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
+export AWS_PROFILE=jairo-admin
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/aws-guard.sh"
 
 TAG="${1:-}"
 COMMIT="${2:-}"
 REGION="us-east-2"
 REPOSITORY="programa-cajas"
-REGISTRY="919800783621.dkr.ecr.${REGION}.amazonaws.com"
+TARGET_ACCOUNT_ID=195920580707
+REGISTRY="${TARGET_ACCOUNT_ID}.dkr.ecr.${REGION}.amazonaws.com"
 IMAGE="${REGISTRY}/${REPOSITORY}"
 
 if command -v aws >/dev/null 2>&1; then
@@ -27,6 +30,13 @@ if [[ -z "$TAG" || ! "$TAG" =~ ^(v[0-9]+\.[0-9]+\.[0-9]+|build-[A-Za-z0-9._-]+)$
   exit 1
 fi
 
+reject_exported_credentials
+CURRENT_ARN=$("$AWS_CLI" sts get-caller-identity --profile "$AWS_PROFILE" --region "$REGION" --query Arn --output text)
+EXPECTED_ARN="arn:aws:iam::${TARGET_ACCOUNT_ID}:user/jairo-admin"
+if [[ "$CURRENT_ARN" != "$EXPECTED_ARN" ]]; then
+  echo "Identidad AWS incorrecta: se esperaba ${EXPECTED_ARN}, credenciales actuales ${CURRENT_ARN}." >&2
+  exit 1
+fi
 docker info >/dev/null
 "$AWS_CLI" ecr get-login-password --region "$REGION" | docker login --username AWS --password-stdin "$REGISTRY"
 

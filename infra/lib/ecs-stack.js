@@ -33,6 +33,7 @@ class EcsStack extends cdk.Stack {
         const app = this.node.root;
         const imageTag = requireContext(app, 'imageTag');
         const appSecretArn = requireContext(app, 'appSecretArn');
+        const rdsMasterSecretArn = requireContext(app, 'rdsMasterSecretArn');
         const tenantHostSuffix = requireContext(app, 'tenantHostSuffix');
         const allowedOrigins = requireContext(app, 'allowedOrigins');
         const backupBucketContext = app.node.tryGetContext('backupBucketName');
@@ -54,6 +55,9 @@ class EcsStack extends cdk.Stack {
 
         const repository = ecr.Repository.fromRepositoryName(this, 'Repository', 'programa-cajas');
         const appSecret = secretsmanager.Secret.fromSecretCompleteArn(this, 'AppSecret', appSecretArn);
+        const rdsMasterSecret = secretsmanager.Secret.fromSecretCompleteArn(
+            this, 'RdsMasterSecret', rdsMasterSecretArn
+        );
         const logGroup = new logs.LogGroup(this, 'AppLogs', {
             logGroupName: '/ecs/programa-cajas-dev',
             retention: logs.RetentionDays.TWO_WEEKS,
@@ -94,6 +98,54 @@ class EcsStack extends cdk.Stack {
         taskDefinition.addToTaskRolePolicy(tenantSecrets);
         const image = ecs.ContainerImage.fromEcrRepository(repository, imageTag);
         const controlDatabase = ecs.Secret.fromSecretsManager(appSecret, 'CONTROL_DATABASE_URL');
+
+        // Tarea puntual para preparar un rol de migración del tenant de pruebas y aplicar el esquema.
+        // Las credenciales maestras solo se inyectan en esta tarea, nunca en el servicio web.
+        const migrationSecret = new secretsmanager.Secret(this, 'CafeteriaMigrationSecret', {
+            secretName: 'programa-cajas/dev/migrations/cafeteria',
+            secretObjectValue: {
+                connectionString: cdk.SecretValue.unsafePlainText('postgresql://pending:pending@127.0.0.1/pending')
+            },
+            removalPolicy: cdk.RemovalPolicy.RETAIN
+        });
+        const migrationTask = new ecs.FargateTaskDefinition(this, 'TenantMigrationTask', {
+            cpu: 512,
+            memoryLimitMiB: 1024,
+            runtimePlatform: {
+                operatingSystemFamily: ecs.OperatingSystemFamily.LINUX,
+                cpuArchitecture: ecs.CpuArchitecture.X86_64
+            }
+        });
+        migrationTask.addToTaskRolePolicy(tenantSecrets);
+        // ECS obtiene los secretos al iniciar el contenedor con el execution role.
+        appSecret.grantRead(migrationTask.obtainExecutionRole());
+        rdsMasterSecret.grantRead(migrationTask.obtainExecutionRole());
+        migrationSecret.grantRead(migrationTask.taskRole);
+        migrationSecret.grantWrite(migrationTask.taskRole);
+        migrationTask.addContainer('App', {
+            image,
+            command: ['node', 'scripts/bootstrap-tenant-migration.js', 'cafeteria'],
+            environment: {
+                NODE_ENV: 'production',
+                AWS_REGION: REGION,
+                TENANT_SECRETS_PROVIDER: 'aws',
+                PG_SSL: 'true',
+                PG_POOL_MAX: '1',
+                RDS_MASTER_PORT: '5432',
+                TENANT_MIGRATION_SECRET_ARN: migrationSecret.secretArn
+            },
+            secrets: {
+                CONTROL_DATABASE_URL: controlDatabase,
+                DEVELOPER_PASSWORD: ecs.Secret.fromSecretsManager(appSecret, 'DEVELOPER_PASSWORD'),
+                RDS_MASTER_HOST: ecs.Secret.fromSecretsManager(rdsMasterSecret, 'host'),
+                RDS_MASTER_USERNAME: ecs.Secret.fromSecretsManager(rdsMasterSecret, 'username'),
+                RDS_MASTER_PASSWORD: ecs.Secret.fromSecretsManager(rdsMasterSecret, 'password')
+            },
+            logging: ecs.LogDriver.awsLogs({ logGroup, streamPrefix: 'app' })
+        });
+        new cdk.CfnOutput(this, 'MigrationTaskDefinitionArn', {
+            value: migrationTask.taskDefinitionArn
+        });
 
         if (backupBucketName) {
             const backupBucket = s3.Bucket.fromBucketName(this, 'BackupBucket', backupBucketName);

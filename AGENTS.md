@@ -99,8 +99,8 @@ Constraints for each level:
 
 - **Workspace exclusivo:** trabaja únicamente dentro de `/home/jairo/proyectos/programa-cajas` en **WSL (Linux)**.
 - **Prohibido trabajar en Windows:** no leas, edites ni ejecutes comandos sobre `C:\...` ni sobre `/mnt/c/Users/monta/OneDrive/Desktop/programa-cajas`. Si detectas que la sesión corre en Windows o fuera de `/home/jairo/proyectos/programa-cajas`, detente y avisa al usuario sin modificar archivos.
-- Ejecuta Node, npm, Docker (`docker info`) y scripts (`deploy/*.sh`) desde WSL; usa `aws.exe` cuando `aws` no esté instalado dentro de WSL (región seleccionada: `us-east-2`).
-- Antes de operar contra AWS o contenedores desde WSL, verifica `docker info` y `aws.exe sts get-caller-identity`.
+- Ejecuta Node, npm, Docker (`docker info`) y scripts (`deploy/*.sh`) desde WSL. Para AWS, usa el comando `aws` instalado en WSL; usa `aws.exe` únicamente como alternativa si `aws` no está instalado dentro de WSL (región seleccionada: `us-east-2`).
+- Antes de operar contra AWS o contenedores desde WSL, verifica `docker info` y la identidad AWS con el CLI disponible en WSL (`aws sts get-caller-identity`; si `aws` no está instalado, `aws.exe sts get-caller-identity`).
 - No uses scripts PowerShell (`deploy/*.ps1`) salvo petición explícita para Windows.
 
 ## Comandos bajo demanda estricta [ON-DEMAND-ONLY]

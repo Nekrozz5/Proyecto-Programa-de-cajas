@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 export AWS_PAGER=""
+export AWS_PROFILE=jairo-admin
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/aws-guard.sh"
 
 REGION=us-east-2
 DB_ID=programa-cajas-dev-db
@@ -16,13 +18,22 @@ LOG_GROUP=/ecs/programa-cajas-dev
 
 NETWORK_STACK=ProgramaCajasNetworkDev
 ECR_REPOSITORY=programa-cajas
-BACKUP_BUCKET=programa-cajas-dev-tenant-backups-919800783621
+TARGET_ACCOUNT_ID=195920580707
+BACKUP_BUCKET="programa-cajas-dev-tenant-backups-${TARGET_ACCOUNT_ID}"
 BACKUP_STACK=ProgramaCajasBackupDev
 export AWS_REGION="$REGION" AWS_DEFAULT_REGION="$REGION"
 
 die() {
   printf 'Error: %s\n' "$*" >&2
   exit 1
+}
+
+verify_target_account() {
+  local actual expected="arn:aws:iam::${TARGET_ACCOUNT_ID}:user/jairo-admin"
+  actual=$(aws sts get-caller-identity --profile "$AWS_PROFILE" --region "$REGION" --query Arn --output text) \
+    || die "No se pudo verificar la identidad de AWS."
+  [[ $actual == "$expected" ]] \
+    || die "Identidad AWS incorrecta: se esperaba ${expected}, credenciales actuales ${actual}."
 }
 
 cd -- "${BASH_SOURCE[0]%/*}/.." || die "No se pudo abrir la raíz del repositorio."
@@ -99,13 +110,16 @@ service_details() {
 }
 
 cdk_context() {
-  local tag=$1 secret_arn cidr
+  local tag=$1 secret_arn rds_master_secret_arn cidr
   cidr=$(public_cidr) || exit 1
   secret_arn=$(aws secretsmanager describe-secret --secret-id "$APP_SECRET_NAME" \
     --query ARN --output text 2>/dev/null) || die "No se pudo obtener el ARN del secreto de la aplicación."
   [[ $secret_arn == arn:* ]] || die "Secrets Manager no devolvió un ARN válido."
+  rds_master_secret_arn=$(aws secretsmanager describe-secret --secret-id 'programa-cajas/dev/rds-master' \
+    --query ARN --output text 2>/dev/null) || die "No se pudo obtener el ARN completo del secreto maestro de RDS."
+  [[ $rds_master_secret_arn == arn:* ]] || die "Secrets Manager no devolvió un ARN válido para el secreto maestro de RDS."
   cdk_args=(--app 'node infra/bin/app.js'
-    -c "imageTag=$tag" -c "appSecretArn=$secret_arn" -c "allowedCidr=$cidr"
+    -c "imageTag=$tag" -c "appSecretArn=$secret_arn" -c "rdsMasterSecretArn=$rds_master_secret_arn" -c "allowedCidr=$cidr"
     -c "tenantHostSuffix=$TENANT_HOST_SUFFIX" -c "allowedOrigins=$ALLOWED_ORIGINS"
     -c "backupBucketName=$BACKUP_BUCKET")
   if [[ -n ${RESTORE_PROBE_SECRET_NAME-} ]]; then
@@ -175,6 +189,7 @@ up() {
   ensure_image "$tag"
   npx cdk deploy "$ECS_STACK" "${cdk_args[@]}" \
     --parameters "$ECS_STACK:TenantSecretPrefix=$TENANT_SECRET_PREFIX" \
+    --require-approval never \
     || die "Falló el despliegue de $ECS_STACK."
 
   ecs_outputs || die "No se encontraron los outputs de $ECS_STACK tras el despliegue."
@@ -291,6 +306,7 @@ run_ecs_task() (
   case "$operacion" in
     backup) output=BackupTaskDefinitionArn ;;
     restore) output=RestoreTaskDefinitionArn ;;
+    migration) output=MigrationTaskDefinitionArn ;;
     *) service_details ;;
   esac
   if [[ -n $output ]]; then
@@ -347,6 +363,13 @@ bootstrap() {
   run_ecs_task bootstrap node scripts/bootstrap-tenant.js "$slug" "$name"
 }
 
+migrate_tenant() {
+  local slug=${1-$DEFAULT_TENANT}
+  [[ $# -le 1 && $slug == "$DEFAULT_TENANT" ]] \
+    || die "La tarea privilegiada de migración solo está habilitada para $DEFAULT_TENANT."
+  run_ecs_task migration node scripts/bootstrap-tenant-migration.js "$slug"
+}
+
 backup() {
   local slug=${1-$DEFAULT_TENANT}
   [[ $# -le 1 && ( $slug == --all || $slug =~ ^[a-z0-9][a-z0-9-]{0,62}$ ) ]] || die "Uso: backup [slug|--all]"
@@ -395,6 +418,27 @@ backup_restore() {
   run_ecs_task restore node scripts/restore-postgres.js "$@"
 }
 
+provision_base() {
+  local cidr
+  [[ $# == 0 ]] || die "Uso: provision-base"
+  require_commands aws node npx curl
+  verify_target_account
+  cidr=$(public_cidr) || exit 1
+  npx --no-install cdk bootstrap "aws://${TARGET_ACCOUNT_ID}/${REGION}" \
+    -c includeEcs=false -c "allowedCidr=$cidr" \
+    || die "No se pudo preparar CDK en la cuenta de destino."
+  npx --no-install cdk synth "$NETWORK_STACK" ProgramaCajasDatabaseDev \
+    --app 'node infra/bin/app.js' -c includeEcs=false -c "allowedCidr=$cidr" \
+    || die "Falló la síntesis de red y RDS."
+  npx --no-install cdk diff "$NETWORK_STACK" ProgramaCajasDatabaseDev \
+    --app 'node infra/bin/app.js' -c includeEcs=false -c "allowedCidr=$cidr" \
+    || die "No se pudo revisar el diff de red y RDS."
+  npx --no-install cdk deploy "$NETWORK_STACK" ProgramaCajasDatabaseDev \
+    --app 'node infra/bin/app.js' -c includeEcs=false -c "allowedCidr=$cidr" \
+    --require-approval never \
+    || die "No se pudo desplegar la red y RDS en la cuenta de destino."
+}
+
 help() {
   cat <<'EOF'
 up [--version X.Y.Z]       Enciende RDS y despliega la aplicación.
@@ -402,9 +446,11 @@ down [--yes]              Elimina el stack ECS y detiene RDS.
 status                    Muestra la versión, RDS, ECS y el ALB.
 logs [minutos]            Muestra los logs recientes (15 minutos por defecto).
 bootstrap [slug] [nombre] Crea un tenant mediante una tarea puntual de ECS.
+migrate [slug]             Crea/usa un rol de migración dedicado y aplica el esquema al tenant de pruebas cafeteria.
 backup [slug|--all]       Respalda uno o todos los tenants en S3 mediante ECS.
 backup-storage <acción>  Consulta, compara, adopta o despliega el stack S3 (status|diff|adopt|deploy).
 backup-restore <clave> <VersionId> --apply   Ensaya la restauración aislada de cafeteria mediante ECS.
+provision-base             Prepara CDK y crea la red y RDS en la cuenta de destino.
 help                      Muestra esta ayuda.
 EOF
 }
@@ -412,8 +458,17 @@ EOF
 command_name=${1-help}
 if [[ $# -gt 0 ]]; then shift; fi
 case "$command_name" in
-  up|down|status|logs|bootstrap|backup|help) "$command_name" "$@" ;;
-  backup-storage) backup_storage "$@" ;;
-  backup-restore) backup_restore "$@" ;;
+  help) help "$@" ;;
+  up|down|status|logs|bootstrap|backup|migrate|backup-storage|backup-restore|provision-base)
+    reject_exported_credentials
+    verify_target_account
+    case "$command_name" in
+      provision-base) provision_base "$@" ;;
+      migrate) migrate_tenant "$@" ;;
+      backup-storage) backup_storage "$@" ;;
+      backup-restore) backup_restore "$@" ;;
+      *) "$command_name" "$@" ;;
+    esac
+    ;;
   *) die "Subcomando desconocido: $command_name. Usa help." ;;
 esac

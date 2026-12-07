@@ -132,8 +132,8 @@ DEVELOPER_PASSWORD=<clave_acceso_tecnico>
 - **Workspace exclusivo:** operar únicamente sobre `/home/jairo/proyectos/programa-cajas` en WSL (Linux).
 - **Prohibido operar en el checkout de Windows** (`/mnt/c/Users/monta/OneDrive/Desktop/programa-cajas` o rutas `C:\...`); si la sesión está fuera de `/home/jairo/proyectos/programa-cajas` o en Windows, detenerse y avisar al usuario sin modificar archivos.
 - Docker funciona mediante Docker Desktop + integración WSL; validar con `docker info`.
-- Desde WSL, usar `aws.exe` si el AWS CLI no está instalado en Linux.
+- Desde WSL, usar `aws` instalado en Linux; recurrir a `aws.exe` únicamente si `aws` no está instalado en WSL.
 - Región AWS del proyecto: `us-east-2`.
-- Verificación mínima antes de operaciones cloud: `docker info` y `aws.exe sts get-caller-identity`.
+- Verificación mínima antes de operaciones cloud: `docker info` y `aws sts get-caller-identity` (o `aws.exe sts get-caller-identity` solo si falta `aws` en WSL).
 - Usar `deploy/push-ecr.sh` para publicar imágenes desde WSL (no usar `deploy/*.ps1` salvo petición explícita).
 - Si cambias infra/ o deploy/, actualiza deploy/aws-dev.sh y docs/AWS-DEV.md

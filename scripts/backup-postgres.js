@@ -35,20 +35,43 @@ async function prepararConexion(databaseUrl, directorio) {
             mode: 0o600, flag: 'wx'
         });
     }
-    return { env, database };
+    return { env, database, datosSensibles: [databaseUrl, url.username, url.password, host, user, password, env.PGPASSFILE] };
 }
 
-function ejecutarPgDump(archivo, env) {
+function redactarStderrPgDump(stderr, datosSensibles) {
+    let texto = stderr;
+    for (const valor of [...new Set(datosSensibles.filter(Boolean))].sort((a, b) => b.length - a.length)) {
+        texto = texto.replaceAll(valor, '[REDACTADO]');
+    }
+    texto = texto
+        .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>]+/gi, '[URI REDACTADA]')
+        .replace(/\b(?:host|user|username|password|passwd|token|secret|PGHOST|PGUSER|PGPASSWORD|PGPASSFILE)\b\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi, '[CAMPO REDACTADO]')
+        .replace(/\b(?:host|user|username)\s+"[^"]*"/gi, '[CAMPO REDACTADO]');
+    return Buffer.from(texto.trim()).subarray(0, 2048).toString('utf8');
+}
+
+function ejecutarPgDump(archivo, env, datosSensibles) {
     return new Promise((resolve, reject) => {
         const proceso = spawn(process.env.PG_DUMP_PATH || 'pg_dump', [
             '--format=custom', '--no-password', '--file', archivo
-        ], { env, stdio: 'ignore', windowsHide: true });
+        ], { env, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
+        const partes = [];
+        let bytes = 0;
+        proceso.stderr.on('data', (bloque) => {
+            if (bytes >= 2048) return;
+            const parte = bloque.subarray(0, 2048 - bytes);
+            partes.push(parte);
+            bytes += parte.length;
+        });
         proceso.once('error', (error) => reject(new ErrorBackup(error.code === 'ENOENT'
             ? 'pg_dump no está disponible. Agrégalo al PATH o configura PG_DUMP_PATH.'
             : 'No se pudo iniciar pg_dump.')));
         proceso.once('close', (codigo) => {
             if (codigo === 0) resolve();
-            else reject(new ErrorBackup(`pg_dump no completó el respaldo (código ${codigo ?? 'interrumpido'}).`));
+            else {
+                const detalle = redactarStderrPgDump(Buffer.concat(partes).toString('utf8'), datosSensibles);
+                reject(new ErrorBackup(`pg_dump no completó el respaldo (código ${codigo ?? 'interrumpido'}).${detalle ? ` ${detalle}` : ''}`));
+            }
         });
     });
 }
@@ -134,9 +157,9 @@ async function generarRespaldo(tenant, ejecucion) {
     let generado = false;
     let objeto;
     try {
-        const { env, database } = await prepararConexion(pool.options.connectionString, temporal);
+        const { env, database, datosSensibles } = await prepararConexion(pool.options.connectionString, temporal);
         if (database !== base.nombre) throw new ErrorBackup('La base de pg_dump no coincide con el registro del tenant.');
-        await ejecutarPgDump(archivo, env);
+        await ejecutarPgDump(archivo, env, datosSensibles);
         if (!(await stat(archivo)).size) throw new ErrorBackup('pg_dump generó un archivo vacío.');
         await chmod(archivo, 0o600);
         generado = true;
@@ -213,9 +236,12 @@ async function ejecutarRespaldos(argumento) {
             }));
             exitosos += 1;
         } catch (error) {
+            const codigo = ['EACCES', 'ENOENT', 'EPERM', 'ENOTDIR', 'EROFS', 'ENOSPC', '42501'].includes(error?.code)
+                ? error.code : undefined;
             console.error(JSON.stringify({
                 ejecucion, tenant: slug, estado: 'error',
-                motivo: error instanceof ErrorBackup ? error.message : 'Falló el respaldo PostgreSQL.'
+                motivo: error instanceof ErrorBackup ? error.message : 'Falló el respaldo PostgreSQL.',
+                ...(codigo ? { codigo } : {})
             }));
         }
     }
@@ -240,4 +266,4 @@ if (require.main === module) {
     }
 }
 
-module.exports = { prepararConexion, respaldarTenant, subirRespaldoS3 };
+module.exports = { prepararConexion, respaldarTenant, subirRespaldoS3, ejecutarRespaldos };

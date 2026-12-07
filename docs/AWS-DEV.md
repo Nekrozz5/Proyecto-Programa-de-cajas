@@ -1,6 +1,10 @@
 # Pruebas en AWS dev
 
 Ejecuta los comandos desde la raíz del repositorio en WSL.
+Los scripts de despliegue usan `AWS_PROFILE=jairo-admin` y comprueban que el ARN
+activo sea `arn:aws:iam::195920580707:user/jairo-admin` antes de operar.
+Si hay credenciales AWS exportadas que podrían prevalecer sobre el perfil, los
+scripts abortan sin usarlas mediante `deploy/lib/aws-guard.sh`.
 
 | Qué quiero hacer | Comando |
 | --- | --- |
@@ -50,6 +54,14 @@ bootstrap en un ejecutor con `TENANT_MIGRATION_DATABASE_URL` inyectada desde
 Secrets Manager. La URL debe apuntar a la misma base que el secreto del tenant
 y usar el rol que posee los objetos. El comando `npm run bootstrap:tenant -- <slug>`
 aplica las migraciones con ese rol y valida también la conexión de aplicación.
+
+Para el tenant de pruebas `cafeteria`, `migrate cafeteria` ejecuta una tarea ECS
+separada. Esta tarea crea o reutiliza el rol `programa_cajas_migrator_cafeteria`,
+guarda su URL en `programa-cajas/dev/migrations/cafeteria` y aplica el esquema
+con esa conexión. Las credenciales maestras se inyectan desde Secrets Manager
+solo a la tarea puntual; nunca se agregan al contenedor del servicio web. Antes
+de usarla en otro tenant, se debe crear una tarea y un secreto dedicados para
+ese tenant; esta tarea rechaza cualquier otro slug.
 
 Consulta el [registro de verificación de RDS y ECS](EVIDENCIA_RDS_ECS_DEV.md)
 para ver las pruebas por tenant y los datos de reversión.

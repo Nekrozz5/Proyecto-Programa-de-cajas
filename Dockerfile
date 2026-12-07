@@ -44,10 +44,14 @@ COPY --from=builder /app/next.config.js ./next.config.js
 COPY --from=builder /app/database ./database
 COPY --from=builder /app/server ./server
 COPY --from=builder /app/scripts/bootstrap-tenant.js ./scripts/bootstrap-tenant.js
+COPY --from=builder /app/scripts/bootstrap-tenant-migration.js ./scripts/bootstrap-tenant-migration.js
 COPY --from=builder /app/scripts/backup-postgres.js ./scripts/backup-postgres.js
 COPY --from=builder /app/scripts/restore-postgres.js ./scripts/restore-postgres.js
 
-RUN chown -R node:node /app
+# Next.js escribe en .next/cache durante la ejecución; las dependencias y el
+# código solo requieren lectura y no necesitan cambiar de propietario.
+RUN mkdir -p /app/.next/cache /app/backups \
+    && chown -R node:node /app/.next /app/backups
 USER node
 
 EXPOSE 3000
