@@ -36,8 +36,16 @@ async function prepararTurnos({ medianoche, tenantId, diferencia = 0, negocio = 
 
     const estacion = await cajas.crearCajaFisica('Terminal principal', admin);
     const caja = await cajas.abrirCaja(operador, 50, estacion);
-    const productoA = await catalogo.crearProducto('Artículo A', 10 + diferencia, 2, 'Repuestos', 6, 'unidades', 10);
-    const productoB = await catalogo.crearProducto('Artículo B', 10, 3, 'Repuestos', 6);
+    const insumoA = await inventario.crearInsumo('Artículo A', 'unidades', 6, 2, 10);
+    const productoA = (await catalogo.crearProductoConInsumos({
+        nombre: 'Artículo A', precio: 10 + diferencia, categoria: 'Repuestos',
+        tipoComposicion: 'unitario', insumoUnitarioId: insumoA
+    })).id;
+    const insumoB = await inventario.crearInsumo('Artículo B', 'unidades', 6, 3);
+    const productoB = (await catalogo.crearProductoConInsumos({
+        nombre: 'Artículo B', precio: 10, categoria: 'Repuestos',
+        tipoComposicion: 'unitario', insumoUnitarioId: insumoB
+    })).id;
     const vence = fechaUtc(medianoche + 6 * DIA_MS).slice(0, 10);
     const insumo = await inventario.crearInsumo('Componente', 'unidad', 8, 4, 12, 1, vence);
     const receta = await catalogo.crearProductoConInsumos({
@@ -47,9 +55,9 @@ async function prepararTurnos({ medianoche, tenantId, diferencia = 0, negocio = 
     await inventario.registrarCompraInsumo(insumo, 2, 8, 'Reposición', 'Proveedor A', {
         nroFacturaCompra: '101', proveedorNit: '1234'
     });
-    await inventario.registrarCompraProductoDirecto(productoB, 2, 6, vence, {
+    await inventario.registrarCompraInsumo(insumoB, 2, 6, 'Reposición', 'Proveedor B', {
         nroFacturaCompra: '102', proveedorNombre: 'Proveedor B', proveedorNit: '2345'
-    });
+    }, vence);
     const grupo = await catalogo.crearGrupoModificadores({
         nombre: 'Complementos', tipoSeleccion: 'multiple', opciones: [
             { nombre: 'Terminación especial', precioAdicional: 1 },
@@ -90,7 +98,6 @@ async function prepararTurnos({ medianoche, tenantId, diferencia = 0, negocio = 
         await runQuery('UPDATE movimientos SET fecha_hora = $1, regimen_tributario = NULL WHERE id = $2', [fechaUtc(medianoche - 1000), historica.movimientoId]);
         await runQuery('UPDATE movimientos SET fecha_hora = $1 WHERE id = $2', [fechaUtc(medianoche - 8 * DIA_MS), fueraDeSemana.movimientoId]);
         await runQuery('UPDATE movimientos_insumos SET fecha_hora = $1', [fechaUtc(medianoche + 1000)]);
-        await runQuery('UPDATE movimientos_productos_directos SET fecha_hora = $1', [fechaUtc(medianoche + 2000)]);
     });
     return { caja: Number(caja), otraCaja: Number(otraCaja), dia: fechaUtc(medianoche).slice(0, 10) };
 }
@@ -189,7 +196,8 @@ test('reportes y analíticas concilian resultados explícitos de dos tenants Pos
         const prorrateo = Object.fromEntries(detalle.filter((fila) => fila[18] === 'completado')
             .map((fila) => [fila[5], fila.slice(12, 14)]));
         assert.deepEqual(prorrateo, { 'Artículo A': [0, 10], 'Artículo B': [0, 10], 'Artículo ensamblado': [0.01, 9.99] });
-        assert.ok(a.excel['Kardex Productos'].some((fila) => fila.includes('reingreso_anulacion')));
+        assert.equal(a.excel['Kardex Productos'], undefined);
+        assert.ok(a.excel['Kardex Insumos'].some((fila) => fila.includes('reingreso_anulacion')));
         assert.ok(a.excel['Kardex Insumos'].some((fila) => fila.includes('consumo_venta')));
         assert.match(a.csv, /Taller de prueba/);
         const filasCsv = a.csv.split('\n').slice(4).map((fila) => fila.split(';'));

@@ -6,67 +6,15 @@ import {
     crearInsumo,
     actualizarInsumo,
     eliminarInsumo,
-    registrarCompraProductoDirecto,
-    registrarMermaProductoDirecto,
     registrarCompraInsumo,
+    corregirCompraInsumo,
     registrarMermaInsumo,
-    verificarIntegridadKardexDirecto,
+    ajustarStockPorConteo,
     verificarIntegridadKardexInsumos,
     validarFormatoFechaYYYYMMDD
 } from '../repositories/inventario.repo';
 
 const ROLES_ADMIN = ['admin', 'propietario', 'developer'];
-
-/**
- * Registra una compra de mercadería directa para reventa, aplicando Costo Promedio Ponderado (CPP).
- */
-export async function comprarProductoDirectoAction(datos) {
-    return ejecutarAction(ROLES_ADMIN, async (usuario) => {
-        const fechaVencimientoValida = datos.fechaVencimiento
-            ? validarFormatoFechaYYYYMMDD(datos.fechaVencimiento)
-            : null;
-
-        const res = await registrarCompraProductoDirecto(
-            Number(datos.productoId),
-            Number(datos.cantidadComprada),
-            Number(datos.costoTotalCompra),
-            fechaVencimientoValida,
-            {
-                proveedorNombre: datos.proveedorNombre || datos.distribuidora || null,
-                proveedorNit: datos.proveedorNit || null,
-                nroFacturaCompra: datos.nroFacturaCompra || null,
-                conFactura: Boolean(datos.conFactura),
-                nroAutorizacionCuf: Boolean(datos.conFactura) && (datos.nroAutorizacionCuf || datos.cufAutorizacion)
-                    ? String(datos.nroAutorizacionCuf || datos.cufAutorizacion).trim()
-                    : '',
-                codigoControl: Boolean(datos.conFactura) && datos.codigoControl
-                    ? String(datos.codigoControl).trim()
-                    : '0',
-                usuarioId: usuario.id
-            }
-        );
-        revalidatePath('/admin');
-        revalidatePath('/caja');
-        return { compraProducto: res };
-    });
-}
-
-/**
- * Registra una merma o pérdida de stock de un producto directo de reventa.
- */
-export async function mermaProductoDirectoAction(datos) {
-    return ejecutarAction(ROLES_ADMIN, async (usuario) => {
-        const res = await registrarMermaProductoDirecto(
-            Number(datos.productoId),
-            Number(datos.cantidadPerdida),
-            datos.motivo,
-            usuario.id
-        );
-        revalidatePath('/admin');
-        revalidatePath('/caja');
-        return { mermaProducto: res };
-    });
-}
 
 /**
  * Registra una compra de insumo / materia prima con Costo Promedio Ponderado y actualización en cascada de recetas.
@@ -75,7 +23,7 @@ export async function comprarInsumoAction(datos) {
     return ejecutarAction(ROLES_ADMIN, async (usuario) => {
         const res = await registrarCompraInsumo(
             Number(datos.insumoId),
-            Number(datos.cantidadComprada),
+            datos.cantidadComprada,
             Number(datos.costoTotalCompra),
             datos.motivo,
             datos.distribuidora || null,
@@ -91,11 +39,29 @@ export async function comprarInsumoAction(datos) {
                     ? String(datos.codigoControl).trim()
                     : '0',
                 usuarioId: usuario.id
-            }
+            },
+            datos.fechaVencimiento ? validarFormatoFechaYYYYMMDD(datos.fechaVencimiento) : null,
+            datos.presentacion || null
         );
         revalidatePath('/admin');
         revalidatePath('/caja');
         return { compra: res };
+    });
+}
+
+export async function corregirCompraInsumoAction(datos) {
+    return ejecutarAction(ROLES_ADMIN, async (usuario) => {
+        const correccion = await corregirCompraInsumo({
+            insumoId: Number(datos.insumoId),
+            compraId: Number(datos.compraId),
+            cantidadNueva: datos.cantidadNueva,
+            costoNuevo: datos.costoNuevo,
+            motivo: datos.motivo,
+            usuarioId: usuario.id
+        });
+        revalidatePath('/admin');
+        revalidatePath('/caja');
+        return { correccion };
     });
 }
 
@@ -106,9 +72,10 @@ export async function mermaInsumoAction(datos) {
     return ejecutarAction(ROLES_ADMIN, async (usuario) => {
         const res = await registrarMermaInsumo(
             Number(datos.insumoId),
-            Number(datos.cantidadPerdida),
+            datos.cantidadPerdida,
             datos.motivo,
-            usuario.id
+            usuario.id,
+            datos.presentacion || null
         );
         revalidatePath('/admin');
         revalidatePath('/caja');
@@ -116,19 +83,26 @@ export async function mermaInsumoAction(datos) {
     });
 }
 
+export async function ajustarStockPorConteoAction(datos) {
+    return ejecutarAction(ROLES_ADMIN, async (usuario) => {
+        const ajuste = await ajustarStockPorConteo(Number(datos.insumoId), {
+            presentacionId: datos.presentacionId || null,
+            envasesCerrados: datos.envasesCerrados,
+            sueltosBase: datos.sueltosBase,
+            motivo: datos.motivo
+        }, usuario.id);
+        revalidatePath('/admin');
+        revalidatePath('/caja');
+        return { ajuste };
+    });
+}
+
 /**
- * Ejecuta una auditoría matemática de integridad entre el stock actual y el Kardex histórico dual.
+ * Ejecuta una auditoría matemática del stock de insumos y su Kardex.
  */
 export async function verificarIntegridadKardexAction() {
     return ejecutarAction(ROLES_ADMIN, async () => {
-        const [resDirectos, resInsumos] = await Promise.all([
-            verificarIntegridadKardexDirecto(),
-            verificarIntegridadKardexInsumos()
-        ]);
-        return {
-            ...resDirectos,
-            integridadInsumos: resInsumos
-        };
+        return { integridadInsumos: await verificarIntegridadKardexInsumos() };
     });
 }
 

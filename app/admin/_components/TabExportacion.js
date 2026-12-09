@@ -219,17 +219,17 @@ export default function TabExportacion({
                                 <span>Excel Contable (.xlsx)</span>
                             </h3>
                             <Badge className="bg-emerald-100 text-emerald-800 hover:bg-emerald-100 border border-emerald-300 font-bold">
-                                10 Hojas Contables
+                                9 Hojas Contables
                             </Badge>
                         </div>
                         <p className="text-slate-600 text-xs leading-relaxed">
-                            Libro contable y de auditoría integral con 10 hojas estructuradas:
+                            Libro contable y de auditoría integral con 9 hojas estructuradas:
                         </p>
                         <ul className="text-slate-500 text-xs pl-4 my-2 leading-relaxed list-disc">
                             <li>Movimientos y arqueos de caja auditados.</li>
                             <li>Detalle Ventas (CMV) con prorrateo exacto de descuentos.</li>
                             <li>Rentabilidad neta por producto y compras/mermas.</li>
-                            <li>Kardex cronológico de productos directos e insumos.</li>
+                            <li>Kardex cronológico único de insumos.</li>
                             <li>Historial de anulaciones y resumen contable.</li>
                         </ul>
                     </div>

@@ -157,6 +157,73 @@ async function validarRestaurada(destino, nombre, origen) {
     });
 }
 
+async function validarEsquemaV9(cliente, { nombre, oid, key, versionId }) {
+    const evidencia = { destino: nombre, oid, key, versionId };
+    const motivo = 'La base temporal no pasó la verificación de esquema v9.';
+    try {
+        const { rows: [identidad] } = await consultar(cliente, `
+            SELECT current_database() = $1 AS base_correcta,
+                   EXISTS (SELECT 1 FROM pg_catalog.pg_database
+                           WHERE datname = current_database() AND oid = $2::oid) AS oid_correcto
+        `, [nombre, oid]);
+        Object.assign(evidencia, identidad);
+        if (!identidad.base_correcta || !identidad.oid_correcto) throw new ErrorRestauracion(motivo);
+
+        const { rows: [estructura] } = await consultar(cliente, `
+            WITH historial AS (
+                SELECT count(*)::integer AS migraciones,
+                       COALESCE(array_agg(version ORDER BY version) = ARRAY[1,2,3,4,5,6,7,8,9], false)
+                           AS historial_1_a_9
+                FROM public.schema_migrations
+            ), relaciones AS (
+                SELECT to_regclass('public.productos') AS productos,
+                       to_regclass('public.configuracion_negocio') AS configuracion
+            )
+            SELECT historial.migraciones, historial.historial_1_a_9,
+                   EXISTS (SELECT 1 FROM pg_catalog.pg_class
+                           WHERE oid = productos AND relkind IN ('r', 'p')) AS existe_productos,
+                   EXISTS (SELECT 1 FROM pg_catalog.pg_class
+                           WHERE oid = configuracion AND relkind IN ('r', 'p')) AS existe_configuracion,
+                   to_regclass('public.movimientos_productos_directos') IS NULL AS sin_movimientos_directos,
+                   to_regclass('public.producto_lotes') IS NULL AS sin_producto_lotes,
+                   (SELECT count(*)::integer FROM pg_catalog.pg_attribute
+                    WHERE attrelid = productos AND attnum > 0 AND NOT attisdropped
+                      AND attname IN ('stock', 'stock_minimo', 'fecha_vencimiento')) AS columnas_stock_legacy,
+                   (SELECT count(*)::integer FROM pg_catalog.pg_attribute
+                    WHERE attrelid = configuracion AND attnum > 0 AND NOT attisdropped
+                      AND attname = 'usa_stock_directo') AS columnas_config_legacy,
+                   EXISTS (
+                       SELECT 1 FROM pg_catalog.pg_constraint AS c
+                       WHERE c.conrelid = productos AND c.conname = 'productos_tipo_inventario_ck'
+                         AND c.contype = 'c' AND c.convalidated
+                         AND pg_catalog.pg_get_expr(c.conbin, c.conrelid, false) COLLATE "C" =
+                             $v9$(tipo_inventario = ANY (ARRAY['libre'::text, 'receta'::text, 'combo'::text]))$v9$
+                   ) AS check_tipos_v9
+            FROM historial CROSS JOIN relaciones
+        `);
+        Object.assign(evidencia, estructura);
+
+        if (estructura.existe_productos) {
+            const { rows: [conteo] } = await consultar(cliente, `
+                SELECT count(*)::integer AS productos_directos
+                FROM public.productos WHERE tipo_inventario = 'directo'
+            `);
+            Object.assign(evidencia, conteo);
+        }
+
+        if (!estructura.historial_1_a_9 || !estructura.existe_productos || !estructura.existe_configuracion ||
+            !estructura.sin_movimientos_directos || !estructura.sin_producto_lotes ||
+            estructura.columnas_stock_legacy !== 0 || estructura.columnas_config_legacy !== 0 ||
+            !estructura.check_tipos_v9 || evidencia.productos_directos !== 0) {
+            throw new ErrorRestauracion(motivo);
+        }
+    } catch {
+        registrar('esquema_v9_verificado', { ...evidencia, estado: 'error', motivo });
+        throw new ErrorRestauracion(motivo);
+    }
+    registrar('esquema_v9_verificado', { ...evidencia, estado: 'ok' });
+}
+
 async function ejecutar(key, versionId, confirmacion) {
     if (confirmacion !== '--apply' || process.argv.length !== 5 ||
         !/^cafeteria\/caja-backup-cafeteria-\d{8}T\d{9}Z-[a-f0-9-]{36}\.dump$/.test(key) ||
@@ -203,7 +270,13 @@ async function ejecutar(key, versionId, confirmacion) {
             await admin.query(`REVOKE ALL ON DATABASE ${identificador} FROM PUBLIC`);
             await admin.query(`ALTER DATABASE ${identificador} ALLOW_CONNECTIONS true`);
             await restaurarMientrasSeLee(archivo, env, admin, leerSegundo);
-            await validarRestaurada(destino, nombre, origen);
+            const cliente = await destino.connect();
+            try {
+                await validarRestaurada(cliente, nombre, origen);
+                await validarEsquemaV9(cliente, { nombre, oid, key, versionId });
+            } finally {
+                cliente.release();
+            }
         } finally {
             if (!(await leerSegundo('despues'))) process.exitCode = 1;
         }
@@ -216,7 +289,7 @@ async function ejecutar(key, versionId, confirmacion) {
                 const { rows: [base] } = await consultar(mantenimiento, 'SELECT oid FROM pg_database WHERE datname = $1', [nombre]);
                 if (!oid || base?.oid !== oid) throw new ErrorRestauracion('No se pudo confirmar la identidad de la base para eliminarla.');
                 await mantenimiento.query(`DROP DATABASE ${identificador}`);
-                registrar('temporal_eliminada', { destino: nombre });
+                registrar('temporal_eliminada', { destino: nombre, oid });
                 if (!(await comprobarSegundo(await obtenerPoolTenant(segundo), segundo, 'despues_de_eliminar'))) {
                     process.exitCode = 1;
                 }

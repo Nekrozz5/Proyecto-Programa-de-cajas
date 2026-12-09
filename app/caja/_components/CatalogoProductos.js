@@ -90,8 +90,7 @@ export default function CatalogoProductos({
                 const termino = busquedaPOS.toLowerCase();
                 const coincideNombre = (p.nombre || '').toLowerCase().includes(termino);
                 const coincideCat = (p.categoria || '').toLowerCase().includes(termino);
-                const coincideLote = Array.isArray(p.lotes) && p.lotes.some((l) => (l.fecha_vencimiento || '').toLowerCase().includes(termino));
-                if (!coincideNombre && !coincideCat && !coincideLote) return false;
+                if (!coincideNombre && !coincideCat) return false;
             }
 
             if (categoriasSeleccionadas.length === 0) return true;
@@ -302,22 +301,11 @@ export default function CatalogoProductos({
                                 const disponiblesRestantes = esLibre ? Infinity : Math.max(0, p.unidades_disponibles - cantidadEnCarrito);
                                 const sinStock = !esLibre && disponiblesRestantes <= 0;
                                 const tieneModificadores = p.grupos_modificadores && p.grupos_modificadores.length > 0;
-                                const tieneMultiplesLotes = p.tipo_inventario === 'directo' && Array.isArray(p.lotes) && p.lotes.length > 1;
-                                const lotePepsDefault = (p.lotes && p.lotes.length > 0) ? p.lotes[0] : null;
-                                const prodConLotePeps = lotePepsDefault
-                                    ? {
-                                        ...p,
-                                        loteId: lotePepsDefault.id,
-                                        fechaVencimiento: lotePepsDefault.fecha_vencimiento,
-                                        loteVencimiento: lotePepsDefault.fecha_vencimiento,
-                                        unidades_disponibles: lotePepsDefault.stock
-                                    }
-                                    : p;
 
                                 return (
                                     <div
                                         key={p.id}
-                                        onClick={() => !sinStock && onSeleccionarProducto && onSeleccionarProducto(prodConLotePeps)}
+                                        onClick={() => !sinStock && onSeleccionarProducto && onSeleccionarProducto(p)}
                                         className={`group relative flex flex-col justify-between text-left p-3.5 rounded-xl border transition-all duration-150 min-h-[140px] select-none ${
                                             sinStock
                                                 ? 'bg-slate-50 border-slate-200 opacity-60 cursor-not-allowed'
@@ -341,12 +329,6 @@ export default function CatalogoProductos({
                                                 <Badge variant="secondary" className="text-[10px] text-slate-500 bg-slate-100 border-0 px-1.5 py-0 font-normal capitalize">
                                                     {p.tipo_inventario}
                                                 </Badge>
-                                                {tieneMultiplesLotes && (
-                                                    <Badge variant="outline" className="text-[10px] text-amber-700 bg-amber-50 border-amber-300 font-bold px-1.5 py-0 inline-flex items-center gap-1">
-                                                        <Calendar className="w-2.5 h-2.5 text-amber-600" />
-                                                        <span>{p.lotes.length} lotes</span>
-                                                    </Badge>
-                                                )}
                                             </div>
 
                                             {tieneModificadores && (
@@ -358,8 +340,8 @@ export default function CatalogoProductos({
                                                 </div>
                                             )}
 
-                                            {p.lotes && p.lotes.length === 1 && (() => {
-                                                const estadoV = obtenerEstadoVencimiento(p.lotes[0].fecha_vencimiento);
+                                            {p.fecha_vencimiento && (() => {
+                                                const estadoV = obtenerEstadoVencimiento(p.fecha_vencimiento);
                                                 return (
                                                     <div className="mt-1">
                                                         <Badge
@@ -373,7 +355,7 @@ export default function CatalogoProductos({
                                                             }`}
                                                         >
                                                             <Calendar className="w-2.5 h-2.5" />
-                                                            <span>Vence: {p.lotes[0].fecha_vencimiento}</span>
+                                                            <span>Vencimiento informativo: {p.fecha_vencimiento}</span>
                                                             {(estadoV.estado === 'proximo' || estadoV.estado === 'vencido') && (
                                                                 <span className="font-bold underline ml-0.5">({estadoV.label})</span>
                                                             )}
@@ -391,90 +373,10 @@ export default function CatalogoProductos({
                                             </div>
                                         </div>
 
-                                        {/* Selector de Lotes Diferenciados por Fecha de Vencimiento */}
-                                        {tieneMultiplesLotes ? (
-                                            <div
-                                                className="mt-2.5 pt-2 border-t border-slate-100 space-y-1.5"
-                                                onClick={(e) => e.stopPropagation()}
-                                            >
-                                                <div className="text-[10px] font-bold text-slate-500 uppercase tracking-wider flex items-center justify-between">
-                                                    <span className="flex items-center gap-1">
-                                                        <Calendar className="w-3 h-3 text-slate-400" />
-                                                        <span>Lotes por Vencimiento:</span>
-                                                    </span>
-                                                    <span className="text-[9px] text-sky-700 font-semibold lowercase">orden PEPS</span>
-                                                </div>
-                                                <div className="flex flex-col gap-1">
-                                                    {p.lotes.map((lote) => {
-                                                        const estadoV = obtenerEstadoVencimiento(lote.fecha_vencimiento);
-                                                        const enCarritoLote = carrito
-                                                            .filter((it) => it.productoId === p.id && it.loteId === lote.id)
-                                                            .reduce((sum, it) => sum + (Number(it.cantidad) || 0), 0);
-                                                        const dispLote = Math.max(0, lote.stock - enCarritoLote);
-                                                        const sinStockLote = dispLote <= 0;
-
-                                                        return (
-                                                            <button
-                                                                key={lote.id}
-                                                                type="button"
-                                                                disabled={sinStockLote}
-                                                                onClick={(e) => {
-                                                                    e.stopPropagation();
-                                                                    onSeleccionarProducto && onSeleccionarProducto({
-                                                                        ...p,
-                                                                        loteId: lote.id,
-                                                                        fechaVencimiento: lote.fecha_vencimiento,
-                                                                        loteVencimiento: lote.fecha_vencimiento,
-                                                                        unidades_disponibles: lote.stock
-                                                                    });
-                                                                }}
-                                                                className={`flex items-center justify-between px-2.5 py-1.5 rounded-lg border text-left text-xs transition-all ${
-                                                                    sinStockLote
-                                                                        ? 'bg-slate-50 text-slate-400 border-slate-200 cursor-not-allowed opacity-60'
-                                                                        : enCarritoLote > 0
-                                                                            ? 'bg-sky-50 border-sky-400 text-sky-950 font-semibold ring-1 ring-sky-400/40'
-                                                                            : estadoV.estado === 'proximo'
-                                                                                ? 'bg-amber-50 hover:bg-amber-100 text-amber-950 border-amber-300 font-medium cursor-pointer shadow-xs'
-                                                                                : estadoV.estado === 'vencido'
-                                                                                    ? 'bg-rose-50 hover:bg-rose-100 text-rose-950 border-rose-300 font-medium cursor-pointer shadow-xs'
-                                                                                    : 'bg-white hover:bg-slate-50 text-slate-700 border-slate-200 cursor-pointer shadow-xs'
-                                                                }`}
-                                                            >
-                                                                <div className="flex items-center gap-1.5 min-w-0">
-                                                                    <span className={`w-2 h-2 rounded-full shrink-0 ${
-                                                                        estadoV.estado === 'vencido'
-                                                                            ? 'bg-rose-500'
-                                                                            : estadoV.estado === 'proximo'
-                                                                                ? 'bg-amber-500 animate-pulse'
-                                                                                : 'bg-emerald-500'
-                                                                    }`} />
-                                                                    <span className="truncate font-semibold">{lote.fecha_vencimiento}</span>
-                                                                    {(estadoV.estado === 'proximo' || estadoV.estado === 'vencido') && (
-                                                                        <span className={`text-[9px] px-1 py-0.5 rounded font-bold uppercase shrink-0 ${
-                                                                            estadoV.estado === 'vencido'
-                                                                                ? 'bg-rose-200 text-rose-900'
-                                                                                : 'bg-amber-200 text-amber-950'
-                                                                        }`}>
-                                                                            {estadoV.label}
-                                                                        </span>
-                                                                    )}
-                                                                </div>
-                                                                <div className="text-[11px] font-bold text-slate-800 shrink-0 ml-1">
-                                                                    {sinStockLote ? 'Agotado' : `${dispLote} disp.`}
-                                                                    {enCarritoLote > 0 && (
-                                                                        <span className="text-sky-600 ml-1 font-bold">({enCarritoLote})</span>
-                                                                    )}
-                                                                </div>
-                                                            </button>
-                                                        );
-                                                    })}
-                                                </div>
-                                            </div>
-                                        ) : (
-                                            <div className="mt-3 pt-2 border-t border-slate-100 flex flex-col gap-1 pointer-events-none">
+                                        <div className="mt-3 pt-2 border-t border-slate-100 flex flex-col gap-1 pointer-events-none">
                                                 <div className="text-[11px] font-medium">
                                                     {esLibre ? (
-                                                        <span className="text-emerald-700 font-medium">Disponible (Libre)</span>
+                                                        <span className="text-emerald-700 font-medium">{p.tipo_inventario === 'libre' ? 'Disponible (Libre)' : 'Disponible'}</span>
                                                     ) : sinStock ? (
                                                         <span className="text-rose-600 font-medium flex items-center gap-1">
                                                             <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-rose-500" />
@@ -496,8 +398,7 @@ export default function CatalogoProductos({
                                                         </span>
                                                     )}
                                                 </div>
-                                            </div>
-                                        )}
+                                        </div>
                                     </div>
                                 );
                             })}

@@ -49,6 +49,7 @@ tests/tmp/
 tests/reporte_simulacion.*
 test-results/
 playwright-report/
+.consultor/.*/
 
 # Certificados y llaves SSH
 *.key

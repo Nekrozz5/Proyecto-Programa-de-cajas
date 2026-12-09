@@ -1,6 +1,6 @@
 # Respaldos PostgreSQL en S3
 
-El bucket de dev es `programa-cajas-dev-tenant-backups-919800783621` en `us-east-2`.
+El bucket de dev es `programa-cajas-dev-tenant-backups-195920580707` en `us-east-2`.
 El stack `ProgramaCajasBackupDev` declara Block Public Access, propiedad del
 bucket sin ACL, versionado, cifrado SSE-S3, bloqueo de SSE-C y acceso por TLS.
 Tiene protección contra terminación y conserva el bucket y la política si se
@@ -34,7 +34,7 @@ o lifecycle, incorpóralas a IaC antes de aprobar la actualización. El primer
 `status` puede devolver `NoSuchLifecycleConfiguration`.
 
 Con autorización para el cambio compartido, adopta el bucket y su política
-una vez. En las preguntas de CDK ingresa `programa-cajas-dev-tenant-backups-919800783621`.
+una vez. En las preguntas de CDK ingresa `programa-cajas-dev-tenant-backups-195920580707`.
 Revisa que el diff mantenga el identificador del bucket y agregue las reglas
 esperadas antes de desplegar. Para un bucket nuevo, usa directamente `deploy`.
 
@@ -109,7 +109,7 @@ El almacenamiento de la tarea ECS es efímero.
 Para cotejar los objetos de la ejecución, usa las claves y versiones del log.
 
 ```bash
-bucket=programa-cajas-dev-tenant-backups-919800783621
+bucket=programa-cajas-dev-tenant-backups-195920580707
 for tenant in cafeteria verificacion-rds; do
   aws s3api list-object-versions --bucket "$bucket" --prefix "$tenant/" \
     --query 'Versions[].[Key,VersionId,LastModified,Size]' --output table

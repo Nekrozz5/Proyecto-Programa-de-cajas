@@ -541,6 +541,62 @@ const migraciones = [
             CREATE INDEX correos_cierre_disponibles_idx
                 ON correos_cierre (disponible_en, caja_id, veces_reabierta) WHERE enviado_en IS NULL;
         `
+    },
+    {
+        version: 8,
+        sql: `
+            CREATE TABLE presentaciones_stock (
+                id BIGSERIAL PRIMARY KEY,
+                insumo_id BIGINT NOT NULL REFERENCES insumos(id),
+                nombre TEXT NOT NULL,
+                cantidad_base NUMERIC(18,4) NOT NULL CHECK (cantidad_base > 0),
+                activo INTEGER NOT NULL DEFAULT 1,
+                UNIQUE (insumo_id, nombre)
+            );
+            CREATE INDEX presentaciones_stock_insumo_idx ON presentaciones_stock (insumo_id);
+            ALTER TABLE movimientos_insumos
+                ADD COLUMN presentacion_id BIGINT REFERENCES presentaciones_stock(id),
+                ADD COLUMN cantidad_presentaciones NUMERIC(18,4),
+                ADD COLUMN factor_base_snapshot NUMERIC(18,4),
+                ADD COLUMN nombre_presentacion_snapshot TEXT,
+                ADD COLUMN movimiento_origen_id BIGINT REFERENCES movimientos_insumos(id),
+                ADD COLUMN stock_antes NUMERIC(18,4),
+                ADD COLUMN cpp_antes NUMERIC(18,6),
+                ADD COLUMN conteo_envases_cerrados INTEGER,
+                ADD COLUMN conteo_sueltos_base NUMERIC(18,4),
+                ADD COLUMN conteo_factor_base_snapshot NUMERIC(18,4);
+            ALTER TABLE movimientos_insumos
+                DROP CONSTRAINT movimientos_insumos_tipo_ck,
+                ADD CONSTRAINT movimientos_insumos_tipo_ck CHECK (tipo IN (
+                    'inventario_inicial', 'compra', 'consumo_venta', 'merma',
+                    'reingreso_anulacion', 'ajuste', 'reverso_compra'
+                ));
+        `
+    },
+    {
+        version: 9,
+        sql: `
+            -- Conserva referencias históricas y oculta combos que perderán componentes con stock directo.
+            UPDATE productos p SET activo = 0
+            WHERE p.tipo_inventario = 'combo' AND EXISTS (
+                SELECT 1 FROM combo_componentes cc
+                JOIN productos componente ON componente.id = cc.componente_producto_id
+                WHERE cc.combo_producto_id = p.id AND componente.tipo_inventario = 'directo'
+            );
+            -- Archiva las referencias de detalle histórico sin conservarlas como artículos de stock.
+            UPDATE productos SET tipo_inventario = 'libre', activo = 0 WHERE tipo_inventario = 'directo';
+            ALTER TABLE productos
+                DROP CONSTRAINT productos_tipo_inventario_ck,
+                ADD CONSTRAINT productos_tipo_inventario_ck
+                    CHECK (tipo_inventario IN ('libre', 'receta', 'combo'));
+            DROP TABLE IF EXISTS movimientos_productos_directos;
+            DROP TABLE IF EXISTS producto_lotes;
+            ALTER TABLE productos
+                DROP COLUMN IF EXISTS stock,
+                DROP COLUMN IF EXISTS stock_minimo,
+                DROP COLUMN IF EXISTS fecha_vencimiento;
+            ALTER TABLE configuracion_negocio DROP COLUMN IF EXISTS usa_stock_directo;
+        `
     }
 ];
 

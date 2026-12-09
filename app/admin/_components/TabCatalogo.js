@@ -92,7 +92,6 @@ export default function TabCatalogo({
     setSeccionActiva
 }) {
     const configActual = datos?.configuracionNegocio || {};
-    const usaStockDirecto = Boolean(configActual.usa_stock_directo ?? true);
     const usaVencimiento = Boolean(configActual.usa_vencimiento ?? false);
     const usaRecetas = Boolean(configActual.usa_recetas_ensamblaje ?? false);
 
@@ -113,7 +112,9 @@ export default function TabCatalogo({
     const [prodNombre, setProdNombre] = useState('');
     const [prodPrecio, setProdPrecio] = useState('');
     const [prodCategorias, setProdCategorias] = useState([]);
-    const [tipoComposicion, setTipoComposicion] = useState('directo'); // 'directo' | 'unitario' | 'receta' | 'libre' | 'combo'
+    const [tipoComposicion, setTipoComposicion] = useState('unitario'); // 'unitario' | 'receta' | 'libre' | 'combo'
+    const [crearInsumoReventa, setCrearInsumoReventa] = useState(false);
+    const [nombreInsumoReventa, setNombreInsumoReventa] = useState('');
     const [prodDirectoStockIni, setProdDirectoStockIni] = useState('0');
     const [prodDirectoCostoIni, setProdDirectoCostoIni] = useState('0');
     const [prodDirectoStockMin, setProdDirectoStockMin] = useState('2');
@@ -141,10 +142,9 @@ export default function TabCatalogo({
     // Cálculo dinámico de costo y ganancia estimada
     const insumoUnitarioSeleccionado = (datos?.insumos || []).find((i) => String(i.id) === String(insumoUnitarioId));
     let costoEstimado = 0;
-    if (tipoComposicion === 'directo') {
-        costoEstimado = Number(prodDirectoCostoIni || 0);
-    } else if (tipoComposicion === 'unitario') {
-        costoEstimado = insumoUnitarioSeleccionado ? Number(insumoUnitarioSeleccionado.costo_por_unidad || 0) : 0;
+    if (tipoComposicion === 'unitario') {
+        costoEstimado = crearInsumoReventa ? Number(prodDirectoCostoIni || 0)
+            : (insumoUnitarioSeleccionado ? Number(insumoUnitarioSeleccionado.costo_por_unidad || 0) : 0);
     } else if (tipoComposicion === 'receta') {
         for (const f of filasReceta) {
             if (!f.insumoId || !f.cantidad) continue;
@@ -176,8 +176,6 @@ export default function TabCatalogo({
     const [editNombre, setEditNombre] = useState('');
     const [editPrecio, setEditPrecio] = useState('');
     const [editCategorias, setEditCategorias] = useState([]);
-    const [editStockMinimo, setEditStockMinimo] = useState('0');
-    const [editFechaVencimiento, setEditFechaVencimiento] = useState('');
     const [editFilasReceta, setEditFilasReceta] = useState([]);
     const [guardandoEdicion, setGuardandoEdicion] = useState(false);
 
@@ -304,8 +302,6 @@ export default function TabCatalogo({
             cats = p.categoria.split(',').map((c) => c.trim()).filter(Boolean);
         }
         setEditCategorias(cats);
-        setEditStockMinimo(p.stock_minimo !== undefined && p.stock_minimo !== null ? String(p.stock_minimo) : '0');
-        setEditFechaVencimiento(p.fecha_vencimiento || '');
 
         if (p.tipo_inventario === 'receta') {
             const filas = (p.receta || []).map((r) => {
@@ -396,9 +392,7 @@ export default function TabCatalogo({
             productoId: productoAEditar.id,
             nombre: nom,
             precio: precioNum,
-            categorias: editCategorias,
-            stock_minimo: Number(editStockMinimo || 0),
-            fecha_vencimiento: editFechaVencimiento ? editFechaVencimiento : null
+            categorias: editCategorias
         };
 
         if (productoAEditar.tipo_inventario === 'receta') {
@@ -585,18 +579,27 @@ export default function TabCatalogo({
             tipoComposicion
         };
 
-        if (tipoComposicion === 'directo') {
-            payload.stockInicial = Number(prodDirectoStockIni || 0);
-            payload.costoInicial = Number(prodDirectoCostoIni || 0);
-            payload.stockMinimo = Number(prodDirectoStockMin || 2);
-            payload.unidadMedida = prodDirectoUnidad || 'unidades';
-            payload.fechaVencimiento = usaVencimiento && prodDirectoVencimiento ? prodDirectoVencimiento : null;
-        } else if (tipoComposicion === 'unitario') {
-            if (!insumoUnitarioId) {
-                setError?.('Por favor selecciona el insumo de inventario para la venta unitaria.');
-                return;
+        if (tipoComposicion === 'unitario') {
+            if (crearInsumoReventa) {
+                if (!nombreInsumoReventa.trim()) {
+                    setError?.('Indica el nombre del artículo físico.');
+                    return;
+                }
+                payload.insumoNuevo = {
+                    nombre: nombreInsumoReventa.trim(),
+                    unidadMedida: prodDirectoUnidad,
+                    stockInicial: Number(prodDirectoStockIni || 0),
+                    costoPorUnidad: Number(prodDirectoCostoIni || 0),
+                    stockSeguridad: Number(prodDirectoStockMin || 0),
+                    fechaVencimiento: usaVencimiento ? prodDirectoVencimiento || null : null
+                };
+            } else {
+                if (!insumoUnitarioId) {
+                    setError?.('Selecciona un insumo existente o crea uno nuevo.');
+                    return;
+                }
+                payload.insumoUnitarioId = Number(insumoUnitarioId);
             }
-            payload.insumoUnitarioId = Number(insumoUnitarioId);
         } else if (tipoComposicion === 'receta') {
             const insumosLimpio = filasReceta.filter((f) => f.insumoId && Number(f.cantidad) > 0);
             if (insumosLimpio.length === 0) {
@@ -640,7 +643,7 @@ export default function TabCatalogo({
         try {
             const res = await crearProductoAction(payload);
             if (!res.ok) throw new Error(res.error || 'Error al crear producto.');
-            setMensaje?.(`Artículo "${prodNombre}" registrado en el catálogo con costo y stock automáticos.`);
+            setMensaje?.(`Artículo "${prodNombre}" registrado en el catálogo.`);
             setProdNombre('');
             setProdPrecio('');
             setProdDirectoStockIni('0');
@@ -649,6 +652,8 @@ export default function TabCatalogo({
             setProdDirectoUnidad('unidades');
             setProdDirectoVencimiento('');
             setInsumoUnitarioId('');
+            setCrearInsumoReventa(false);
+            setNombreInsumoReventa('');
             setFilasReceta([{ insumoId: '', cantidad: '', unidadReceta: '' }]);
             setFilasCombo([{ productoId: '', cantidad: '1' }]);
             setComboModoLimite('sin_limite');
@@ -1167,10 +1172,9 @@ export default function TabCatalogo({
                                     <span className="text-xs font-bold text-slate-700 block mb-1.5">
                                         Composición y Origen de Inventario:
                                     </span>
-                                    <div className="grid grid-cols-5 gap-1.5">
+                                    <div className="grid grid-cols-4 gap-1.5">
                                         {[
-                                            { id: 'directo', label: 'Directo', sub: 'Stock propio' },
-                                            { id: 'unitario', label: 'Unitario', sub: '1 a 1 Insumo' },
+                                            { id: 'unitario', label: 'Reventa', sub: '1 a 1 Insumo' },
                                             { id: 'receta', label: 'Receta', sub: 'Insumos' },
                                             { id: 'combo', label: 'Combo', sub: 'Agrupa' },
                                             { id: 'libre', label: 'Libre', sub: 'Servicio' }
@@ -1193,94 +1197,46 @@ export default function TabCatalogo({
                                 </div>
 
                                 {/* CAMPOS ESPECÍFICOS POR TIPO */}
-                                {tipoComposicion === 'directo' && (
+                                {tipoComposicion === 'unitario' && (
                                     <div className="bg-slate-50 p-3.5 rounded-lg border border-slate-200 flex flex-col gap-2.5">
-                                        <div className="grid grid-cols-2 gap-2.5">
-                                            <label className="text-xs text-slate-700 flex flex-col gap-1">
-                                                Stock Inicial:
-                                                <Input
-                                                    type="number"
-                                                    step="1"
-                                                    min="0"
-                                                    required
-                                                    value={prodDirectoStockIni}
-                                                    onChange={(e) => setProdDirectoStockIni(e.target.value)}
-                                                    className="bg-white h-8 text-xs"
-                                                />
-                                            </label>
-                                            <label className="text-xs text-slate-700 flex flex-col gap-1">
-                                                Costo Inicial (Bs):
-                                                <Input
-                                                    type="number"
-                                                    step="0.01"
-                                                    min="0"
-                                                    required
-                                                    value={prodDirectoCostoIni}
-                                                    onChange={(e) => setProdDirectoCostoIni(e.target.value)}
-                                                    className="bg-white h-8 text-xs"
-                                                />
-                                            </label>
-                                            <label className="text-xs text-slate-700 flex flex-col gap-1">
-                                                Stock Mínimo (Alerta):
-                                                <Input
-                                                    type="number"
-                                                    step="1"
-                                                    min="0"
-                                                    value={prodDirectoStockMin}
-                                                    onChange={(e) => setProdDirectoStockMin(e.target.value)}
-                                                    className="bg-white h-8 text-xs"
-                                                />
-                                            </label>
-                                            <label className="text-xs text-slate-700 flex flex-col gap-1">
-                                                Unidad de Medida:
-                                                <select
-                                                    value={prodDirectoUnidad}
-                                                    onChange={(e) => setProdDirectoUnidad(e.target.value)}
-                                                    className="w-full h-8 rounded-md border border-slate-300 bg-white px-2.5 text-xs shadow-sm focus:outline-none"
-                                                >
-                                                    {OPCIONES_UNIDADES_MEDIDA.map((u) => (
-                                                        <option key={u.valor} value={u.valor}>
-                                                            {u.etiqueta}
-                                                        </option>
-                                                    ))}
-                                                </select>
-                                            </label>
+                                        <span className="text-xs font-bold text-slate-700">Artículo físico</span>
+                                        <div className="flex gap-3 text-xs">
+                                            <button type="button" onClick={() => setCrearInsumoReventa(false)} className={crearInsumoReventa ? 'text-slate-500 underline' : 'font-bold text-sky-700'}>Usar insumo existente</button>
+                                            <button type="button" onClick={() => setCrearInsumoReventa(true)} className={crearInsumoReventa ? 'font-bold text-sky-700' : 'text-slate-500 underline'}>Crear insumo</button>
                                         </div>
-                                        {usaVencimiento && (
-                                            <label className="text-xs text-slate-700 flex flex-col gap-1">
-                                                <span>
-                                                    Fecha de Vencimiento Inicial:
-                                                    <span className="text-slate-500 font-normal ml-1">(Opcional. Dejar vacío si el artículo NO vence, ej. café al vacío, vajilla)</span>
-                                                </span>
-                                                <Input
-                                                    type="date"
-                                                    value={prodDirectoVencimiento}
-                                                    onChange={(e) => setProdDirectoVencimiento(e.target.value)}
-                                                    className="bg-white h-8 text-xs"
-                                                />
+                                        {crearInsumoReventa ? (
+                                            <div className="grid grid-cols-2 gap-2.5">
+                                                <p className="col-span-2 text-xs text-slate-500 m-0">Cada venta descontará 1 unidad base de este insumo.</p>
+                                                <label className="text-xs text-slate-700 flex flex-col gap-1 col-span-2">Nombre del insumo:
+                                                    <Input required value={nombreInsumoReventa} onChange={(e) => setNombreInsumoReventa(e.target.value)} className="bg-white h-8 text-xs" />
+                                                </label>
+                                                <label className="text-xs text-slate-700 flex flex-col gap-1">Stock inicial (unidad base):
+                                                    <Input type="number" step="0.0001" min="0" required value={prodDirectoStockIni} onChange={(e) => setProdDirectoStockIni(e.target.value)} className="bg-white h-8 text-xs" />
+                                                </label>
+                                                <label className="text-xs text-slate-700 flex flex-col gap-1">Costo por unidad base (Bs):
+                                                    <Input type="number" step="0.0001" min="0" required value={prodDirectoCostoIni} onChange={(e) => setProdDirectoCostoIni(e.target.value)} className="bg-white h-8 text-xs" />
+                                                </label>
+                                                <label className="text-xs text-slate-700 flex flex-col gap-1">Stock de seguridad:
+                                                    <Input type="number" step="0.0001" min="0" value={prodDirectoStockMin} onChange={(e) => setProdDirectoStockMin(e.target.value)} className="bg-white h-8 text-xs" />
+                                                </label>
+                                                <label className="text-xs text-slate-700 flex flex-col gap-1">Unidad base:
+                                                    <select value={prodDirectoUnidad} onChange={(e) => setProdDirectoUnidad(e.target.value)} className="w-full h-8 rounded-md border border-slate-300 bg-white px-2.5 text-xs shadow-sm">
+                                                        {OPCIONES_UNIDADES_MEDIDA.map((u) => <option key={u.valor} value={u.valor}>{u.etiqueta}</option>)}
+                                                    </select>
+                                                </label>
+                                                {usaVencimiento && <label className="text-xs text-slate-700 flex flex-col gap-1 col-span-2">Vencimiento informativo (opcional):
+                                                    <Input type="date" value={prodDirectoVencimiento} onChange={(e) => setProdDirectoVencimiento(e.target.value)} className="bg-white h-8 text-xs" />
+                                                </label>}
+                                            </div>
+                                        ) : (
+                                            <label className="text-xs text-slate-700 flex flex-col gap-1">Insumo del inventario:
+                                                <select required value={insumoUnitarioId} onChange={(e) => setInsumoUnitarioId(e.target.value)} className="w-full h-9 rounded-md border border-slate-300 bg-white px-2.5 text-xs shadow-sm">
+                                                    <option value="">-- Elige el artículo físico --</option>
+                                                    {(datos?.insumos || []).map((ins) => <option key={ins.id} value={ins.id}>{ins.nombre} (Stock: {ins.stock_actual} {ins.unidad_medida} | Costo: Bs {Number(ins.costo_por_unidad).toFixed(2)})</option>)}
+                                                </select>
+                                                <span className="text-slate-500">Cada venta descontará 1 unidad base del insumo elegido.</span>
                                             </label>
                                         )}
-                                    </div>
-                                )}
-
-                                {tipoComposicion === 'unitario' && (
-                                    <div className="bg-slate-50 p-3.5 rounded-lg border border-slate-200">
-                                        <label className="text-xs text-slate-700 flex flex-col gap-1">
-                                            Selecciona el Insumo del Inventario:
-                                            <select
-                                                required
-                                                value={insumoUnitarioId}
-                                                onChange={(e) => setInsumoUnitarioId(e.target.value)}
-                                                className="w-full h-9 rounded-md border border-slate-300 bg-white px-2.5 text-xs shadow-sm focus:outline-none"
-                                            >
-                                                <option value="">-- Elige el insumo/artículo a vender --</option>
-                                                {(datos?.insumos || []).map((ins) => (
-                                                    <option key={ins.id} value={ins.id}>
-                                                        {ins.nombre} (Stock: {ins.stock_actual} {ins.unidad_medida} | Costo: Bs {Number(ins.costo_por_unidad).toFixed(2)})
-                                                    </option>
-                                                ))}
-                                            </select>
-                                        </label>
                                     </div>
                                 )}
 
@@ -1563,7 +1519,7 @@ export default function TabCatalogo({
                                                 <TableHead className="font-bold text-slate-900">Insumo</TableHead>
                                                 <TableHead className="font-bold text-slate-900">Stock</TableHead>
                                                 <TableHead className="font-bold text-slate-900">Costo Unit.</TableHead>
-                                                <TableHead className="font-bold text-slate-900">Vencimiento</TableHead>
+                                                <TableHead className="font-bold text-slate-900">Vencimiento informativo</TableHead>
                                             </TableRow>
                                         </TableHeader>
                                         <TableBody>
@@ -1693,7 +1649,9 @@ export default function TabCatalogo({
                                         <TableBody>
                                             {productosPaginados.map((p) => {
                                                 const gananciaUni = Number(p.precio) - Number(p.costo || 0);
-                                                const stockBajo = p.tipo_inventario === 'directo' && Number(p.stock) <= Number(p.stock_minimo || 0);
+                                                const recetaUnitaria = p.tipo_inventario === 'receta' && p.receta?.length === 1 && Number(p.receta[0].cantidad_requerida) === 1;
+                                                const insumoReventa = recetaUnitaria ? (datos?.insumos || []).find((i) => Number(i.id) === Number(p.receta[0].insumo_id)) : null;
+                                                const stockBajo = insumoReventa && Number(insumoReventa.stock_actual) <= Number(insumoReventa.stock_seguridad || 0);
                                                 return (
                                                     <TableRow key={p.id}>
                                                         <TableCell className="font-medium text-slate-500">#{p.id}</TableCell>
@@ -1736,15 +1694,12 @@ export default function TabCatalogo({
                                                         </TableCell>
                                                         <TableCell>
                                                             <div>
-                                                                {p.tipo_inventario === 'receta' ? (
+                                                                {recetaUnitaria ? (
+                                                                    <Badge variant="outline" className="bg-blue-50 text-blue-700 border-blue-200 font-semibold text-[11px]">Reventa</Badge>
+                                                                ) : p.tipo_inventario === 'receta' ? (
                                                                     <Badge variant="outline" className="bg-purple-50 text-purple-700 border-purple-200 font-semibold text-[11px] flex items-center gap-1 w-fit">
                                                                         <Layers className="w-3 h-3 text-purple-600" />
                                                                         <span>Receta / Insumo</span>
-                                                                    </Badge>
-                                                                ) : p.tipo_inventario === 'directo' ? (
-                                                                    <Badge variant="outline" className="bg-blue-50 text-blue-700 border-blue-200 font-semibold text-[11px] flex items-center gap-1 w-fit">
-                                                                        <Package className="w-3 h-3 text-blue-600" />
-                                                                        <span>Reventa Directa</span>
                                                                     </Badge>
                                                                 ) : p.tipo_inventario === 'combo' ? (
                                                                     <Badge variant="outline" className="bg-amber-50 text-amber-700 border-amber-200 font-semibold text-[11px] flex items-center gap-1 w-fit">
@@ -1790,11 +1745,6 @@ export default function TabCatalogo({
                                                                     <Clock className="w-3 h-3 text-amber-700" />
                                                                     <span>{p.fecha_vencimiento}</span>
                                                                 </Badge>
-                                                            ) : (Array.isArray(p.lotes) && p.lotes.length > 0 && p.lotes[0].fecha_vencimiento) ? (
-                                                                <Badge variant="outline" className="bg-amber-50 text-amber-800 border-amber-300 font-medium text-[11px] whitespace-nowrap inline-flex items-center gap-1">
-                                                                    <Clock className="w-3 h-3 text-amber-700" />
-                                                                    <span>{p.lotes[0].fecha_vencimiento}</span>
-                                                                </Badge>
                                                             ) : (
                                                                 <span className="text-slate-400 text-xs italic">Sin vencimiento</span>
                                                             )}
@@ -1802,7 +1752,7 @@ export default function TabCatalogo({
                                                         <TableCell className={`font-bold ${p.unidades_disponibles === 0 ? 'text-red-700' : 'text-emerald-700'}`}>
                                                             {p.tipo_inventario === 'libre' || p.unidades_disponibles === null
                                                                 ? 'Libre (Servicio)'
-                                                                : `${p.unidades_disponibles} ${p.unidad_medida || 'u.'} ${p.insumo_limitante ? `(Límite: ${p.insumo_limitante})` : ''} ${stockBajo ? '(Reponer)' : ''}`}
+                                                                : `${p.unidades_disponibles} ${p.unidad_medida || 'u.'} ${p.insumo_limitante ? `(Límite: ${p.insumo_limitante})` : ''} ${insumoReventa ? `(Saldo: ${insumoReventa.stock_actual} ${insumoReventa.unidad_medida}; mínimo: ${insumoReventa.stock_seguridad})` : ''} ${stockBajo ? '(Reponer)' : ''}`}
                                                         </TableCell>
                                                         <TableCell className="text-center">
                                                             <div className="flex items-center justify-center gap-1.5">
@@ -1885,7 +1835,7 @@ export default function TabCatalogo({
                                     <Edit2 className="w-4 h-4 text-sky-600" />
                                     <span>Editar Producto #{productoAEditar.id}</span>
                                     <Badge variant="outline" className="text-[11px] capitalize bg-white text-slate-700">
-                                        {productoAEditar.tipo_inventario === 'receta' ? 'Receta' : productoAEditar.tipo_inventario === 'directo' ? 'Reventa Directa' : productoAEditar.tipo_inventario === 'combo' ? 'Combo' : 'Libre'}
+                                        {productoAEditar.tipo_inventario === 'receta' ? 'Receta / Reventa' : productoAEditar.tipo_inventario === 'combo' ? 'Combo' : 'Libre'}
                                     </Badge>
                                 </h3>
                                 <p className="text-xs text-slate-500 m-0 mt-0.5">
@@ -1985,34 +1935,7 @@ export default function TabCatalogo({
                                 )}
                             </div>
 
-                            {/* Stock Mínimo y Fecha de Vencimiento */}
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-w-md">
-                                {(productoAEditar.tipo_inventario === 'directo' || productoAEditar.tipo_inventario === 'receta') && (
-                                    <label className="text-xs font-semibold text-slate-700 flex flex-col gap-1">
-                                        Stock Mínimo (Alerta de Reposición):
-                                        <Input
-                                            type="number"
-                                            step="1"
-                                            min="0"
-                                            value={editStockMinimo}
-                                            onChange={(e) => setEditStockMinimo(e.target.value)}
-                                            className="bg-white h-8 text-xs"
-                                        />
-                                    </label>
-                                )}
-                                <label className="text-xs font-semibold text-slate-700 flex flex-col gap-1">
-                                    <span className="flex items-center gap-1">
-                                        <Clock className="w-3 h-3 text-slate-400" />
-                                        <span>Fecha de Vencimiento:</span>
-                                    </span>
-                                    <Input
-                                        type="date"
-                                        value={editFechaVencimiento}
-                                        onChange={(e) => setEditFechaVencimiento(e.target.value)}
-                                        className="bg-white h-8 text-xs"
-                                    />
-                                </label>
-                            </div>
+                            <p className="text-xs text-slate-500">El stock de seguridad y el vencimiento informativo se editan en el insumo, desde Inventario.</p>
 
                             {/* Modificación de Receta */}
                             {productoAEditar.tipo_inventario === 'receta' && (

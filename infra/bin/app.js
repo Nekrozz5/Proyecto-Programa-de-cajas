@@ -18,12 +18,15 @@ const database = new DatabaseStack(app, 'ProgramaCajasDatabaseDev', {
     vpc: network.vpc,
     databaseSecurityGroup: network.databaseSecurityGroup
 });
-const ecs = new EcsStack(app, 'ProgramaCajasEcsDev', {
-    env,
-    vpc: network.vpc,
-    applicationSecurityGroup: network.applicationSecurityGroup,
-    loadBalancerSecurityGroup: network.loadBalancerSecurityGroup
-});
-ecs.addStackDependency(database, 'La aplicación usa la base de control configurada en su secreto.');
+const incluirEcs = app.node.tryGetContext('includeEcs') !== 'false';
+if (incluirEcs) {
+    const ecs = new EcsStack(app, 'ProgramaCajasEcsDev', {
+        env,
+        vpc: network.vpc,
+        applicationSecurityGroup: network.applicationSecurityGroup,
+        loadBalancerSecurityGroup: network.loadBalancerSecurityGroup
+    });
+    ecs.addStackDependency(database, 'La aplicación usa la base de control configurada en su secreto.');
+}
 
 app.synth();

@@ -42,8 +42,7 @@ export default function TabConfigFiscal({
     const [cfgColorPrimario, setCfgColorPrimario] = useState(configActual.color_primario || '#0284C7');
     const [cfgColorSecundario, setCfgColorSecundario] = useState(configActual.color_secundario || '#0F172A');
     const [cfgTemaVisual, setCfgTemaVisual] = useState(configActual.tema_visual || 'claro');
-    const [cfgModalidadNombre, setCfgModalidadNombre] = useState(configActual.modalidad_nombre || 'Venta Directa de Artículos No Perecederos');
-    const [cfgUsaStockDirecto, setCfgUsaStockDirecto] = useState(Boolean(configActual.usa_stock_directo ?? true));
+    const [cfgModalidadNombre, setCfgModalidadNombre] = useState(configActual.modalidad_nombre || 'Venta de Artículos No Perecederos');
     const [cfgUsaVencimiento, setCfgUsaVencimiento] = useState(Boolean(configActual.usa_vencimiento ?? false));
     const [cfgUsaRecetas, setCfgUsaRecetas] = useState(Boolean(configActual.usa_recetas_ensamblaje ?? false));
     const [cfgHabilitaDelivery, setCfgHabilitaDelivery] = useState(Boolean(configActual.habilita_delivery ?? configActual.habilitaDelivery ?? false));
@@ -59,23 +58,19 @@ export default function TabConfigFiscal({
 
     function aplicarPlantillaModalidad(tipo) {
         if (tipo === 'no_perecedero') {
-            setCfgModalidadNombre('Venta Directa de Artículos No Perecederos');
-            setCfgUsaStockDirecto(true);
+            setCfgModalidadNombre('Venta de Artículos No Perecederos');
             setCfgUsaVencimiento(false);
             setCfgUsaRecetas(false);
         } else if (tipo === 'perecedero') {
             setCfgModalidadNombre('Venta de Productos con Fecha de Vencimiento');
-            setCfgUsaStockDirecto(true);
             setCfgUsaVencimiento(true);
             setCfgUsaRecetas(false);
         } else if (tipo === 'ensamblaje_no_perecedero') {
             setCfgModalidadNombre('Producción / Ensamblaje con Materiales No Perecederos');
-            setCfgUsaStockDirecto(true);
             setCfgUsaVencimiento(false);
             setCfgUsaRecetas(true);
         } else if (tipo === 'elaboracion_perecedera') {
             setCfgModalidadNombre('Elaboración con Recetas e Insumos Perecederos');
-            setCfgUsaStockDirecto(true);
             setCfgUsaVencimiento(true);
             setCfgUsaRecetas(true);
         }
@@ -93,7 +88,7 @@ export default function TabConfigFiscal({
                 colorSecundario: cfgColorSecundario,
                 temaVisual: cfgTemaVisual,
                 modalidadNombre: cfgModalidadNombre,
-                usaStockDirecto: cfgUsaStockDirecto,
+                usaStockDirecto: true,
                 usaVencimiento: cfgUsaVencimiento,
                 usaRecetasEnsamblaje: cfgUsaRecetas,
                 habilitaDelivery: cfgHabilitaDelivery,
@@ -152,7 +147,7 @@ export default function TabConfigFiscal({
                         type="button"
                         onClick={() => aplicarPlantillaModalidad('no_perecedero')}
                         className={`flex flex-col gap-1 text-left p-3.5 rounded-lg cursor-pointer transition-all border ${
-                            cfgUsaStockDirecto && !cfgUsaVencimiento && !cfgUsaRecetas
+                            !cfgUsaVencimiento && !cfgUsaRecetas
                                 ? 'border-2 border-sky-600 bg-sky-50 shadow-sm'
                                 : 'border-slate-300 bg-white hover:border-slate-400'
                         }`}
@@ -162,7 +157,7 @@ export default function TabConfigFiscal({
                             <strong className="text-sm text-slate-900">1. Artículos No Perecederos</strong>
                         </div>
                         <span className="text-xs text-slate-600">
-                            Compra y venta directa sin fecha de vencimiento ni recetas.
+                            Compra y venta de artículos sin vencimiento ni elaboración.
                         </span>
                         <small className="text-sky-600 text-[11px] mt-auto font-medium">Ej: Repuestos de auto, ferretería, PC.</small>
                     </button>
@@ -171,7 +166,7 @@ export default function TabConfigFiscal({
                         type="button"
                         onClick={() => aplicarPlantillaModalidad('perecedero')}
                         className={`flex flex-col gap-1 text-left p-3.5 rounded-lg cursor-pointer transition-all border ${
-                            cfgUsaStockDirecto && cfgUsaVencimiento && !cfgUsaRecetas
+                            cfgUsaVencimiento && !cfgUsaRecetas
                                 ? 'border-2 border-sky-600 bg-sky-50 shadow-sm'
                                 : 'border-slate-300 bg-white hover:border-slate-400'
                         }`}
@@ -181,7 +176,7 @@ export default function TabConfigFiscal({
                             <strong className="text-sm text-slate-900">2. Productos con Vencimiento</strong>
                         </div>
                         <span className="text-xs text-slate-600">
-                            Compra y venta directa controlando lote y caducidad.
+                            Compra y venta con fecha de vencimiento informativa.
                         </span>
                         <small className="text-sky-600 text-[11px] mt-auto font-medium">Ej: Minimarket, farmacia, supermercado.</small>
                     </button>
@@ -190,7 +185,7 @@ export default function TabConfigFiscal({
                         type="button"
                         onClick={() => aplicarPlantillaModalidad('ensamblaje_no_perecedero')}
                         className={`flex flex-col gap-1 text-left p-3.5 rounded-lg cursor-pointer transition-all border ${
-                            cfgUsaStockDirecto && !cfgUsaVencimiento && cfgUsaRecetas
+                            !cfgUsaVencimiento && cfgUsaRecetas
                                 ? 'border-2 border-sky-600 bg-sky-50 shadow-sm'
                                 : 'border-slate-300 bg-white hover:border-slate-400'
                         }`}
@@ -209,7 +204,7 @@ export default function TabConfigFiscal({
                         type="button"
                         onClick={() => aplicarPlantillaModalidad('elaboracion_perecedera')}
                         className={`flex flex-col gap-1 text-left p-3.5 rounded-lg cursor-pointer transition-all border ${
-                            cfgUsaStockDirecto && cfgUsaVencimiento && cfgUsaRecetas
+                            cfgUsaVencimiento && cfgUsaRecetas
                                 ? 'border-2 border-sky-600 bg-sky-50 shadow-sm'
                                 : 'border-slate-300 bg-white hover:border-slate-400'
                         }`}
@@ -324,24 +319,12 @@ export default function TabConfigFiscal({
                         <label className="flex items-start gap-2.5 cursor-pointer text-xs text-slate-700">
                             <input
                                 type="checkbox"
-                                checked={cfgUsaStockDirecto}
-                                onChange={(e) => setCfgUsaStockDirecto(e.target.checked)}
-                                className="mt-0.5 rounded border-slate-300 text-sky-600 focus:ring-sky-500"
-                            />
-                            <span>
-                                <strong>Control de Stock Directo por Artículo:</strong> Descuenta unidades/medidas al vender, alerta stock mínimo y recalcula Costo Promedio Ponderado al reabastecer artículos.
-                            </span>
-                        </label>
-
-                        <label className="flex items-start gap-2.5 cursor-pointer text-xs text-slate-700">
-                            <input
-                                type="checkbox"
                                 checked={cfgUsaVencimiento}
                                 onChange={(e) => setCfgUsaVencimiento(e.target.checked)}
                                 className="mt-0.5 rounded border-slate-300 text-sky-600 focus:ring-sky-500"
                             />
                             <span>
-                                <strong>Control de Fechas de Vencimiento:</strong> Solicita fecha de caducidad al registrar o comprar artículos/insumos (desactívalo para madera, repuestos de auto, piezas de PC o ferretería).
+                                <strong>Control de Fechas de Vencimiento:</strong> Permite registrar una fecha informativa de vencimiento en insumos (desactívalo para madera, repuestos de auto, piezas de PC o ferretería).
                             </span>
                         </label>
 

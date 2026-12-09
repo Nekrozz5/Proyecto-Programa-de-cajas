@@ -20,7 +20,6 @@ async function crearUsuario(nombre, rol, tenantId) {
 }
 
 const campo = async (sql, params) => Object.values(await getQuery(sql, params))[0];
-const stockDirecto = (id) => campo('SELECT stock FROM productos WHERE id = $1', [id]);
 const stockInsumo = (id) => campo('SELECT stock_actual FROM insumos WHERE id = $1', [id]);
 const cupoCombo = (id) => campo('SELECT limite_unidades_restante FROM productos WHERE id = $1', [id]);
 const formatoFecha = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/;
@@ -43,8 +42,10 @@ async function comprobarOperacion(tenantId) {
     const alternativo = await inventario.crearInsumo('Componente alternativo', 'unidades', 10, 3);
     assert.equal((await inventario.obtenerInsumos()).length, 2);
 
-    const directo = await catalogo.crearProducto('Artículo con lote', 8, 4, categoria.nombre, 3, 'unidades', 0, '2090-08-01', admin);
-    const sinLotes = await catalogo.crearProducto('Artículo sin lote', 5, 1, categoria.nombre, 1);
+    const insumoDirecto = await inventario.crearInsumo('Reventa física', 'unidades', 3, 4, 0, 1, '2090-08-01', null, admin);
+    const directo = (await catalogo.crearProductoConInsumos({ nombre: 'Artículo de reventa', precio: 8, categoria: categoria.nombre, tipoComposicion: 'unitario', insumoUnitarioId: insumoDirecto })).id;
+    const insumoSinVencimiento = await inventario.crearInsumo('Reventa sin fecha', 'unidades', 1, 1);
+    const sinVencimiento = (await catalogo.crearProductoConInsumos({ nombre: 'Artículo sin fecha', precio: 5, categoria: categoria.nombre, tipoComposicion: 'unitario', insumoUnitarioId: insumoSinVencimiento })).id;
     const receta = await catalogo.crearProductoConInsumos({
         nombre: 'Artículo ensamblado', precio: 10, categoria: categoria.nombre,
         tipoComposicion: 'receta', insumosReceta: [{ insumoId: base, cantidad: 1 }]
@@ -101,14 +102,14 @@ async function comprobarOperacion(tenantId) {
 
     assert.equal(await stockInsumo(base), 10);
     assert.equal(await stockInsumo(alternativo), 9);
-    assert.equal(await stockDirecto(directo), 1);
+    assert.equal(await stockInsumo(insumoDirecto), 1);
     assert.equal(await cupoCombo(combo.id), 2);
     await assert.rejects(venta([{ productoId: directo, cantidad: 2 }], 'qr'), /stock insuficiente/i);
     assert.equal((await ventas.obtenerMovimientosCaja(caja)).length, 3);
 
     await inventario.registrarCompraInsumo(base, 10, 40);
     await inventario.registrarCompraInsumo(alternativo, 1, 9);
-    await inventario.registrarCompraProductoDirecto(directo, 2, 20, '2090-08-01');
+    await inventario.registrarCompraInsumo(insumoDirecto, 2, 20, 'Reposición', null, {}, '2090-08-01');
     assert.equal(await campo('SELECT costo FROM productos WHERE id = $1', [combo.id]), 14);
     await runQuery('UPDATE configuracion_negocio SET iva_porcentaje = 10, it_porcentaje = 2 WHERE id = 1');
     const ticket = await getQuery(`
@@ -132,9 +133,8 @@ async function comprobarOperacion(tenantId) {
 
     await ventas.anularMovimientoConPermiso(admin, mixta.movimientoId, 'Devolución del paquete');
     assert.equal(await stockInsumo(base), 22);
-    assert.equal(await stockDirecto(directo), 4);
+    assert.equal(await stockInsumo(insumoDirecto), 4);
     assert.equal(await cupoCombo(combo.id), 3);
-    assert.equal(await campo('SELECT SUM(stock) FROM producto_lotes WHERE producto_id = $1', [directo]), 4);
     await assert.rejects(ventas.anularMovimientoConPermiso(admin, mixta.movimientoId, 'Reintento de devolución'), /ya fue anulado/);
 
     // Ambas líneas pasan la primera validación por separado. La segunda agota el cupo
@@ -152,13 +152,13 @@ async function comprobarOperacion(tenantId) {
     assert.equal(Number(await campo('SELECT COUNT(*) FROM movimientos_pagos')), 4);
     assert.equal(Number(await campo('SELECT COUNT(*) FROM detalle_movimientos')), 3);
     assert.equal(await cupoCombo(combo.id), 3);
-    assert.equal(await stockDirecto(directo), 4);
+    assert.equal(await stockInsumo(insumoDirecto), 4);
     assert.equal(await stockInsumo(base), 22);
 
-    const unitaria = await venta([{ productoId: sinLotes, cantidad: 1 }], 'efectivo');
-    assert.equal(await stockDirecto(sinLotes), 0);
+    const unitaria = await venta([{ productoId: sinVencimiento, cantidad: 1 }], 'efectivo');
+    assert.equal(await stockInsumo(insumoSinVencimiento), 0);
     await ventas.anularMovimientoConPermiso(admin, unitaria.movimientoId, 'Devolución unitaria');
-    assert.equal(await stockDirecto(sinLotes), 1);
+    assert.equal(await stockInsumo(insumoSinVencimiento), 1);
     await ventas.registrarIngresoEfectivo(caja, 5, 'Cambio', operador);
     await ventas.registrarEgreso(caja, 3, 'Gasto operativo', 'efectivo', operador);
 
@@ -183,20 +183,18 @@ async function comprobarOperacion(tenantId) {
     assert.equal(await ventas.obtenerSiguienteNumeroFactura(), 2);
 
     await assert.rejects(inventario.registrarMermaInsumo(base, 23, 'Control de merma', admin), /stock insuficiente/i);
-    await assert.rejects(inventario.registrarMermaProductoDirecto(directo, 5, 'Control de merma', admin), /stock insuficiente/i);
+    await assert.rejects(inventario.registrarMermaInsumo(insumoDirecto, 5, 'Control de merma', admin), /stock insuficiente/i);
     await inventario.registrarMermaInsumo(base, 0.25, 'Ajuste físico de insumo', admin);
-    await inventario.registrarMermaProductoDirecto(directo, 0.5, 'Ajuste físico de artículo', admin);
+    await inventario.registrarMermaInsumo(insumoDirecto, 0.5, 'Ajuste físico de artículo', admin);
     assert.equal(await stockInsumo(base), 21.75);
-    assert.equal(await stockDirecto(directo), 3.5);
-    assert.equal(await campo('SELECT SUM(stock) FROM producto_lotes WHERE producto_id = $1', [directo]), 3.5);
+    assert.equal(await stockInsumo(insumoDirecto), 3.5);
 
     const dia = abierta.fecha_apertura.slice(0, 10);
     const kardex = await inventario.obtenerKardexDetallado({ productoId: directo, insumoId: base, desde: dia, hasta: dia });
-    assert.ok(kardex.kardexProductosDirectos.some((fila) => fila.tipo === 'reingreso_anulacion'));
+    assert.ok(kardex.kardexInsumos.some((fila) => fila.tipo === 'reingreso_anulacion'));
     assert.ok(kardex.kardexInsumos.some((fila) => fila.tipo === 'merma'));
     assert.ok(kardex.kardexInsumos.every((fila) => formatoFecha.test(fila.fecha_hora)));
     assert.ok((await inventario.obtenerPrediccionComprasInsumos()).length > 0);
-    assert.equal((await inventario.verificarIntegridadKardexDirecto()).integridadOk, true);
     assert.equal((await inventario.verificarIntegridadKardexInsumos()).integridadOk, true);
 }
 
@@ -215,7 +213,8 @@ async function comprobarConcurrencia(tenantId) {
     assert.match(aperturas.find((r) => r.status === 'rejected').reason.message, /turno abierto/i);
     const cajaA = abiertas[0].value;
     const cajaB = await cajas.abrirCaja(operadorB, 0, estacionB);
-    const producto = await catalogo.crearProducto('Última unidad', 8, 3, '', 1);
+    const insumoProducto = await inventario.crearInsumo('Última unidad física', 'unidades', 1, 3);
+    const producto = (await catalogo.crearProductoConInsumos({ nombre: 'Última unidad', precio: 8, tipoComposicion: 'unitario', insumoUnitarioId: insumoProducto })).id;
     const item = [{ productoId: producto, cantidad: 1 }];
     const intentos = await Promise.allSettled([
         ventas.registrarVentaCompleta(cajaA, item, 'efectivo', 8, 'Venta A', operadorA),
@@ -223,7 +222,7 @@ async function comprobarConcurrencia(tenantId) {
     ]);
     assert.equal(intentos.filter((r) => r.status === 'fulfilled').length, 1);
     assert.match(intentos.find((r) => r.status === 'rejected').reason.message, /stock insuficiente/i);
-    assert.equal(await stockDirecto(producto), 0);
+    assert.equal(await stockInsumo(insumoProducto), 0);
     assert.equal(Number(await campo('SELECT COUNT(*) FROM movimientos WHERE caja_id IN ($1, $2)', [cajaA, cajaB])), 1);
     const movimiento = intentos.find((r) => r.status === 'fulfilled').value.movimientoId;
     const anulaciones = await Promise.allSettled([
@@ -232,7 +231,7 @@ async function comprobarConcurrencia(tenantId) {
     ]);
     assert.equal(anulaciones.filter((r) => r.status === 'fulfilled').length, 1);
     assert.match(anulaciones.find((r) => r.status === 'rejected').reason.message, /ya fue anulado/);
-    assert.equal(await stockDirecto(producto), 1);
+    assert.equal(await stockInsumo(insumoProducto), 1);
 
     const [ventaFinal, cierre] = await Promise.allSettled([
         ventas.registrarVentaCompleta(cajaA, item, 'efectivo', 8, 'Última venta', operadorA),

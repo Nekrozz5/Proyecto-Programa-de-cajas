@@ -1,7 +1,6 @@
 /**
  * server/repositories/inventario.repo.js
- * Repositorio para la gestión de compras, mermas, control de stock y auditoría de Kardex
- * tanto de insumos (materia prima) como de productos directos (mercadería para reventa).
+ * Repositorio para la gestión de compras, mermas, control de stock y auditoría de insumos.
  * Cumple con NIC 2 (Costo Promedio Ponderado - CPP) y auditoría de integridad matemática.
  */
 
@@ -15,9 +14,11 @@ const {
     numeroNoNegativo
 } = require('./db');
 const {
-    recalcularCostoProductoPorReceta,
-    recalcularCostoCombosQueContienenProducto
+    recalcularCostoProductoPorReceta
 } = require('./catalogo.repo');
+const { exigirContextoTenant } = require('../tenancy/tenant-context');
+const { crearInsumoEnTransaccion } = require('./crear-insumo');
+const { validarFormatoFechaYYYYMMDD } = require('../domain/fechas');
 
 const redondearSql = (expresion, decimales) => `ROUND(CAST(${expresion} AS numeric), ${decimales})::double precision`;
 const horaLocal = (columna) => `(${columna} AT TIME ZONE 'America/La_Paz')`;
@@ -25,66 +26,101 @@ const fechaLocal = (columna) => `${horaLocal(columna)}::date`;
 const fechaHoraLocal = (columna) => `TO_CHAR(${horaLocal(columna)}, 'YYYY-MM-DD HH24:MI:SS')`;
 
 async function crearInsumo(nombre, unidadMedida, stockInicial = 0, costoPorUnidad = 0, stockSeguridad = 0, tiempoEntregaDias = 1, fechaVencimiento = null, proveedor = null, usuarioId = null) {
-    if (!nombre || String(nombre).trim() === '') {
-        throw new Error('El nombre del insumo es obligatorio.');
-    }
-    const stockInicialValidado = Number(numeroNoNegativo(stockInicial ?? 0, 'El stock inicial del insumo').toFixed(4));
-    const costoPorUnidadValidado = Number(numeroNoNegativo(costoPorUnidad ?? 0, 'El costo por unidad del insumo').toFixed(6));
-    const stockSeguridadValidado = Number(numeroNoNegativo(stockSeguridad ?? 0, 'El stock de seguridad').toFixed(4));
-    const tiempoEntregaValidado = numeroNoNegativo(tiempoEntregaDias ?? 1, 'El tiempo de entrega en días');
-
-    return await enTransaccion(async () => {
-        const res = await runQuery(
-            `INSERT INTO insumos (nombre, unidad_medida, stock_actual, costo_por_unidad, stock_seguridad, tiempo_entrega_dias, fecha_vencimiento)
-             VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
-            [nombre.trim(), unidadMedida ? String(unidadMedida).trim().toLowerCase() : 'unidades', stockInicialValidado, costoPorUnidadValidado, stockSeguridadValidado, tiempoEntregaValidado, fechaVencimiento || null]
-        );
-        const insumoId = res.lastID;
-
-        if (stockInicialValidado > 0) {
-            const provNombre = proveedor && String(proveedor).trim() !== '' ? String(proveedor).trim() : null;
-            const motivoInicial = provNombre
-                ? `Inventario inicial (Proveedor: ${provNombre})`
-                : 'Inventario inicial';
-            await runQuery(
-                `INSERT INTO movimientos_insumos (
-                    insumo_id, usuario_id, tipo, cantidad, stock_resultante,
-                    costo_unitario, costo_promedio_resultante, monto_total_compra, proveedor_nombre, motivo
-                 )
-                 VALUES ($1, $2, 'inventario_inicial', $3, $4, $5, $6, $7, $8, $9)`,
-                [
-                    insumoId,
-                    usuarioId ? Number(usuarioId) : null,
-                    stockInicialValidado,
-                    stockInicialValidado,
-                    costoPorUnidadValidado,
-                    costoPorUnidadValidado,
-                    redondear2(stockInicialValidado * costoPorUnidadValidado),
-                    provNombre,
-                    motivoInicial
-                ]
-            );
-        }
-        return insumoId;
-    });
+    return enTransaccion(() => crearInsumoEnTransaccion(exigirContextoTenant().client, {
+        nombre, unidadMedida, stockInicial, costoPorUnidad, stockSeguridad,
+        tiempoEntregaDias, fechaVencimiento, proveedor, usuarioId
+    }));
 }
 
 async function obtenerInsumos() {
     return await allQuery(`SELECT * FROM insumos WHERE activo = 1 ORDER BY nombre`);
 }
 
+async function obtenerPresentacionesStock() {
+    return allQuery(`SELECT p.id, p.insumo_id, p.nombre, p.cantidad_base
+                     FROM presentaciones_stock p
+                     JOIN insumos i ON i.id = p.insumo_id AND i.activo = 1
+                     WHERE p.activo = 1 ORDER BY i.nombre, p.nombre`);
+}
+
+// Se ejecuta dentro de la transacción de compra o merma; el saldo siempre queda en unidad base.
+async function resolverCantidadBase(insumoId, cantidadBase, presentacion = null) {
+    if (!presentacion) {
+        const cantidad = Number(numeroPositivo(cantidadBase, 'La cantidad en unidad base').toFixed(4));
+        if (cantidad <= 0) throw new Error('La cantidad en unidad base debe ser al menos 0.0001.');
+        return { cantidad, presentacionId: null, cantidadPresentaciones: null, factorBase: null, nombrePresentacion: null };
+    }
+
+    const envases = numeroPositivo(presentacion.cantidadPresentaciones, 'La cantidad de envases');
+    if (!Number.isSafeInteger(envases)) throw new Error('La cantidad de envases debe ser un número entero.');
+    if (presentacion.presentacionId && presentacion.nuevaPresentacion) {
+        throw new Error('Selecciona una presentación existente o crea una nueva, no ambas.');
+    }
+
+    let fila;
+    if (presentacion.presentacionId) {
+        fila = await getQuery(
+            `SELECT id, nombre, cantidad_base FROM presentaciones_stock
+             WHERE id = $1 AND insumo_id = $2 AND activo = 1 FOR SHARE`,
+            [presentacion.presentacionId, insumoId]
+        );
+        if (!fila) throw new Error('La presentación no pertenece al insumo seleccionado o está inactiva.');
+    } else if (presentacion.nuevaPresentacion) {
+        const nombre = String(presentacion.nuevaPresentacion.nombre || '').trim();
+        if (!nombre || nombre.length > 100) throw new Error('Indica un nombre de presentación de hasta 100 caracteres.');
+        const nominalIngresado = numeroPositivo(presentacion.nuevaPresentacion.cantidadBase, 'El contenido nominal del envase');
+        const factorNominal = Number(nominalIngresado.toFixed(4));
+        if (factorNominal <= 0 || Math.abs(nominalIngresado - factorNominal) > 0.0000001) {
+            throw new Error('El contenido nominal debe ser al menos 0.0001 y tener hasta cuatro decimales.');
+        }
+        fila = await getQuery(
+            `INSERT INTO presentaciones_stock (insumo_id, nombre, cantidad_base)
+             VALUES ($1, $2, $3) RETURNING id, nombre, cantidad_base`,
+            [insumoId, nombre, factorNominal]
+        );
+    } else {
+        throw new Error('Selecciona o crea una presentación.');
+    }
+
+    const nominal = Number(fila.cantidad_base);
+    const base = presentacion.cantidadBaseReal === null || presentacion.cantidadBaseReal === undefined || presentacion.cantidadBaseReal === ''
+        ? envases * nominal
+        : numeroPositivo(presentacion.cantidadBaseReal, 'La cantidad base real');
+    const cantidad = Number(base.toFixed(4));
+    if (!Number.isFinite(cantidad) || cantidad <= 0 || Math.abs(base - cantidad) > 0.0000001) {
+        throw new Error('La cantidad base real debe ser positiva y tener hasta cuatro decimales.');
+    }
+    const factorBase = Number((cantidad / envases).toFixed(4));
+    if (factorBase <= 0) throw new Error('El contenido real por envase debe ser al menos 0.0001.');
+    return {
+        cantidad, presentacionId: fila.id, cantidadPresentaciones: envases,
+        factorBase, nombrePresentacion: fila.nombre
+    };
+}
+
 // Compra de insumo con Costo Promedio Ponderado (CPP) y actualización en cascada de recetas
-async function registrarCompraInsumo(insumoId, cantidadComprada, costoTotalCompra, motivo = 'Compra a proveedor', distribuidora = null, datosFiscales = {}) {
-    const cantValidada = Number(numeroPositivo(cantidadComprada, 'La cantidad comprada').toFixed(4));
+async function registrarCompraInsumo(insumoId, cantidadComprada, costoTotalCompra, motivo = 'Compra a proveedor', distribuidora = null, datosFiscales = {}, fechaVencimiento = null, presentacion = null) {
     const costoValidado = redondear2(numeroNoNegativo(costoTotalCompra, 'El costo total de compra'));
+    const fechaDeclarada = validarFormatoFechaYYYYMMDD(fechaVencimiento);
 
     return await enTransaccion(async () => {
         const insumo = await getQuery(`SELECT * FROM insumos WHERE id = $1 AND activo = 1 FOR NO KEY UPDATE`, [insumoId]);
         if (!insumo) throw new Error('Insumo no encontrado.');
+        const entrada = await resolverCantidadBase(insumoId, cantidadComprada, presentacion);
+        const cantValidada = entrada.cantidad;
 
         const stockAnterior = Math.max(0, Number(insumo.stock_actual || 0));
-        const valorAnterior = stockAnterior * Number(insumo.costo_por_unidad || 0);
+        const cppAnterior = Number(insumo.costo_por_unidad || 0);
+        const valorAnterior = stockAnterior * cppAnterior;
         const nuevoStock = Number((Number(insumo.stock_actual || 0) + cantValidada).toFixed(4));
+        let fechaActual = null;
+        try {
+            fechaActual = validarFormatoFechaYYYYMMDD(insumo.fecha_vencimiento);
+        } catch {
+            // Una fecha histórica mal formada no debe bloquear la compra.
+        }
+        const fechaResultante = !fechaDeclarada ? fechaActual
+            : (stockAnterior === 0 || !fechaActual ? fechaDeclarada : (fechaActual < fechaDeclarada ? fechaActual : fechaDeclarada));
 
         // Fórmula de Costo Promedio Ponderado (NIC 2) con precisión de 6 decimales para unidades métricas (g / ml)
         const nuevoCostoUnitario = nuevoStock > 0
@@ -94,8 +130,8 @@ async function registrarCompraInsumo(insumoId, cantidadComprada, costoTotalCompr
         const costoUnitCompra = Number((costoValidado / cantValidada).toFixed(6));
 
         await runQuery(
-            `UPDATE insumos SET stock_actual = $1, costo_por_unidad = $2 WHERE id = $3`,
-            [nuevoStock, cppResultante, insumoId]
+            `UPDATE insumos SET stock_actual = $1, costo_por_unidad = $2, fecha_vencimiento = $3 WHERE id = $4`,
+            [nuevoStock, cppResultante, fechaResultante, insumoId]
         );
 
         const provNombre = distribuidora && String(distribuidora).trim() !== ''
@@ -122,9 +158,11 @@ async function registrarCompraInsumo(insumoId, cantidadComprada, costoTotalCompr
         await runQuery(
             `INSERT INTO movimientos_insumos (
                 insumo_id, tipo, cantidad, stock_resultante, costo_unitario, costo_promedio_resultante, motivo,
-                proveedor_nombre, proveedor_nit, nro_factura_compra, con_factura, nro_autorizacion_cuf, codigo_control, monto_total_compra, usuario_id
+                proveedor_nombre, proveedor_nit, nro_factura_compra, con_factura, nro_autorizacion_cuf, codigo_control, monto_total_compra, usuario_id,
+                stock_antes, cpp_antes, presentacion_id, cantidad_presentaciones,
+                factor_base_snapshot, nombre_presentacion_snapshot
              )
-             VALUES ($1, 'compra', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+             VALUES ($1, 'compra', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)`,
             [
                 insumoId,
                 cantValidada,
@@ -139,7 +177,13 @@ async function registrarCompraInsumo(insumoId, cantidadComprada, costoTotalCompr
                 nroAutCuf,
                 codControl,
                 costoValidado,
-                usuarioId
+                usuarioId,
+                stockAnterior,
+                cppAnterior,
+                entrada.presentacionId,
+                entrada.cantidadPresentaciones,
+                entrada.factorBase,
+                entrada.nombrePresentacion
             ]
         );
 
@@ -152,14 +196,99 @@ async function registrarCompraInsumo(insumoId, cantidadComprada, costoTotalCompr
         return {
             insumoId: Number(insumoId),
             nuevoStock,
-            nuevoCostoUnitario: cppResultante
+            nuevoCostoUnitario: cppResultante,
+            cantidadBase: cantValidada
         };
     });
 }
 
+async function corregirCompraInsumo({ insumoId, compraId, cantidadNueva, costoNuevo, motivo, usuarioId = null } = {}) {
+    const id = Number(insumoId);
+    const compra = Number(compraId);
+    const motivoLimpio = String(motivo || '').trim();
+    if (!Number.isSafeInteger(id) || id <= 0 || !Number.isSafeInteger(compra) || compra <= 0) throw new Error('Insumo o compra inválidos.');
+    if (motivoLimpio.length < 3) throw new Error('Debes indicar el motivo de la corrección (mínimo 3 caracteres).');
+    const cantidadNuevaValidada = Number(numeroPositivo(cantidadNueva, 'La nueva cantidad').toFixed(4));
+    if (cantidadNuevaValidada <= 0) throw new Error('La cantidad corregida debe ser mayor a cero; no se admiten anulaciones con esta operación.');
+    const costoNuevoValidado = redondear2(numeroNoNegativo(costoNuevo, 'El nuevo costo total'));
+
+    return enTransaccion(async () => {
+        const insumo = await getQuery('SELECT id, nombre, stock_actual, costo_por_unidad FROM insumos WHERE id = $1 AND activo = 1 FOR NO KEY UPDATE', [id]);
+        if (!insumo) throw new Error('Insumo no encontrado.');
+        const original = await getQuery("SELECT * FROM movimientos_insumos WHERE id = $1 AND insumo_id = $2 AND tipo = 'compra' FOR UPDATE", [compra, id]);
+        if (!original) throw new Error('La compra no existe para este insumo.');
+        if (original.stock_antes === null || original.cpp_antes === null) throw new Error('Esta compra no tiene el snapshot de CPP requerido y no puede corregirse automáticamente.');
+
+        const reemplazoPrevio = await getQuery("SELECT id FROM movimientos_insumos WHERE tipo = 'compra' AND movimiento_origen_id = $1 LIMIT 1", [compra]);
+        if (reemplazoPrevio) throw new Error('Esta compra ya fue corregida; selecciona su reemplazo vigente en el Kardex.');
+        const posterior = await getQuery(
+            `SELECT id FROM movimientos_insumos
+             WHERE insumo_id = $1 AND id > $2
+               AND ((tipo = 'compra' AND movimiento_origen_id IS NULL)
+                 OR (tipo = 'ajuste' AND costo_promedio_resultante IS DISTINCT FROM cpp_antes))
+             ORDER BY id ASC LIMIT 1`, [id, compra]
+        );
+        if (posterior) throw new Error('No se puede corregir: existe una compra o ajuste de costo posterior. Corrige el costo manualmente con un ajuste motivado.');
+
+        const cantidadOriginal = Number(original.cantidad);
+        const stockActual = Number(insumo.stock_actual);
+        const deltaCantidad = Number((cantidadNuevaValidada - cantidadOriginal).toFixed(4));
+        if (deltaCantidad < 0 && stockActual < -deltaCantidad) {
+            throw new Error(`Stock insuficiente para reducir la compra: se necesitan ${-deltaCantidad} y quedan ${stockActual}.`);
+        }
+        const stockFinal = Number((stockActual + deltaCantidad).toFixed(4));
+        if (stockFinal < 0) throw new Error('La corrección dejaría el stock en negativo.');
+        const stockAntes = Number(original.stock_antes);
+        const cppAntes = Number(original.cpp_antes);
+        const denominador = Number((stockAntes + cantidadNuevaValidada).toFixed(4));
+        if (denominador <= 0) throw new Error('La corrección no puede reconstruir el CPP con saldo previo y compra iguales a cero.');
+        const cppFinal = Number(((stockAntes * cppAntes + costoNuevoValidado) / denominador).toFixed(6));
+        const cppProvisional = Number(insumo.costo_por_unidad || 0);
+        const cantidadUnitNueva = Number((costoNuevoValidado / cantidadNuevaValidada).toFixed(6));
+        const stockIntermedio = Number((stockActual + cantidadNuevaValidada).toFixed(4));
+        const usuario = usuarioId ? Number(usuarioId) : null;
+        const presentacion = original.presentacion_id ? {
+            id: original.presentacion_id,
+            nombre: original.nombre_presentacion_snapshot,
+            cantidad: original.cantidad_presentaciones,
+            factor: original.factor_base_snapshot
+        } : null;
+
+        const reemplazo = await getQuery(
+            `INSERT INTO movimientos_insumos (
+                insumo_id, usuario_id, tipo, cantidad, stock_resultante, costo_unitario,
+                costo_promedio_resultante, motivo, proveedor_nombre, proveedor_nit,
+                nro_factura_compra, con_factura, nro_autorizacion_cuf, codigo_control,
+                tipo_compra, monto_total_compra, stock_antes, cpp_antes,
+                presentacion_id, cantidad_presentaciones, factor_base_snapshot,
+                nombre_presentacion_snapshot, movimiento_origen_id
+             ) VALUES ($1,$2,'compra',$3,$4,$5,$6,$7,$8,$9,$10,0,'','0',$11,$12,$13,$14,$15,$16,$17,$18,$19)
+             RETURNING id`,
+            [id, usuario, cantidadNuevaValidada, stockIntermedio, cantidadUnitNueva, cppProvisional,
+                `Corrección interna de compra #${compra}: ${motivoLimpio}`, original.proveedor_nombre,
+                original.proveedor_nit, original.nro_factura_compra, original.tipo_compra,
+                costoNuevoValidado, stockAntes, cppAntes, presentacion?.id || null,
+                presentacion?.cantidad || null, presentacion?.factor || null,
+                presentacion?.nombre || null, compra]
+        );
+        await runQuery(
+            `INSERT INTO movimientos_insumos (
+                insumo_id, usuario_id, tipo, cantidad, stock_resultante, costo_unitario,
+                costo_promedio_resultante, monto_total_compra, motivo, movimiento_origen_id
+             ) VALUES ($1,$2,'reverso_compra',$3,$4,$5,$6,$7,$8,$9)`,
+            [id, usuario, -cantidadOriginal, stockFinal, cantidadUnitNueva, cppFinal,
+                redondear2(-cantidadOriginal * cantidadUnitNueva), `Reverso de compra reemplazada #${compra}: ${motivoLimpio}`, reemplazo.id]
+        );
+        await runQuery('UPDATE insumos SET stock_actual = $1, costo_por_unidad = $2 WHERE id = $3', [stockFinal, cppFinal, id]);
+
+        const productos = await allQuery('SELECT DISTINCT producto_id FROM recetas WHERE insumo_id = $1', [id]);
+        for (const producto of productos) await recalcularCostoProductoPorReceta(producto.producto_id);
+        return { insumoId: id, compraOriginalId: compra, compraReemplazoId: reemplazo.id, stockFinal, cppFinal };
+    });
+}
+
 // Registrar merma o desperdicio físico (leche cortada, recorte de madera dañado, etc.)
-async function registrarMermaInsumo(insumoId, cantidadPerdida, motivo, usuarioId = null) {
-    const cantValidada = Number(numeroPositivo(cantidadPerdida, 'La cantidad de merma').toFixed(4));
+async function registrarMermaInsumo(insumoId, cantidadPerdida, motivo, usuarioId = null, presentacion = null) {
     if (!motivo || String(motivo).trim() === '') {
         throw new Error('Debes especificar el motivo de la merma (ej. Leche derramada, corte defectuoso).');
     }
@@ -167,6 +296,8 @@ async function registrarMermaInsumo(insumoId, cantidadPerdida, motivo, usuarioId
     return await enTransaccion(async () => {
         const insumo = await getQuery(`SELECT * FROM insumos WHERE id = $1 AND activo = 1 FOR NO KEY UPDATE`, [insumoId]);
         if (!insumo) throw new Error('Insumo no encontrado.');
+        const salida = await resolverCantidadBase(insumoId, cantidadPerdida, presentacion);
+        const cantValidada = salida.cantidad;
 
         const r = await runQuery(
             `UPDATE insumos SET stock_actual = ${redondearSql('stock_actual - $1', 4)} WHERE id = $2 AND stock_actual >= $3`,
@@ -184,9 +315,10 @@ async function registrarMermaInsumo(insumoId, cantidadPerdida, motivo, usuarioId
         await runQuery(
             `INSERT INTO movimientos_insumos (
                 insumo_id, usuario_id, tipo, cantidad, stock_resultante,
-                costo_unitario, costo_promedio_resultante, monto_total_compra, motivo
+                costo_unitario, costo_promedio_resultante, monto_total_compra, motivo,
+                presentacion_id, cantidad_presentaciones, factor_base_snapshot, nombre_presentacion_snapshot
              )
-             VALUES ($1, $2, 'merma', $3, $4, $5, $6, $7, $8)`,
+             VALUES ($1, $2, 'merma', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
             [
                 insumoId,
                 usuarioId ? Number(usuarioId) : null,
@@ -195,7 +327,11 @@ async function registrarMermaInsumo(insumoId, cantidadPerdida, motivo, usuarioId
                 costoCpp,
                 costoCpp,
                 costoPerdida,
-                String(motivo).trim()
+                String(motivo).trim(),
+                salida.presentacionId,
+                salida.cantidadPresentaciones,
+                salida.factorBase,
+                salida.nombrePresentacion
             ]
         );
 
@@ -203,315 +339,70 @@ async function registrarMermaInsumo(insumoId, cantidadPerdida, motivo, usuarioId
             insumoId: Number(insumoId),
             stockRestante: nuevoStock,
             costoUnitario: costoCpp,
-            costoPerdida
+            costoPerdida,
+            cantidadBase: cantValidada
         };
     });
 }
 
-// Helper para validación estricta de fecha en formato YYYY-MM-DD
-function validarFormatoFechaYYYYMMDD(fechaStr) {
-    if (!fechaStr) return null;
-    let limpia = String(fechaStr).trim();
-    if (!limpia) return null;
-
-    if (/^\d{4}-\d{2}-\d{2}T/.test(limpia)) {
-        limpia = limpia.split('T')[0];
+async function ajustarStockPorConteo(insumoId, { presentacionId = null, envasesCerrados = 0, sueltosBase = 0, motivo } = {}, usuarioId = null) {
+    const motivoLimpio = String(motivo || '').trim();
+    if (motivoLimpio.length < 3) throw new Error('El conteo requiere un motivo de al menos 3 caracteres.');
+    const envases = numeroNoNegativo(envasesCerrados, 'Los envases cerrados');
+    if (!Number.isSafeInteger(envases)) throw new Error('Los envases cerrados deben ser un número entero.');
+    const sueltos = numeroNoNegativo(sueltosBase, 'La cantidad suelta');
+    const sueltosRedondeados = Number(sueltos.toFixed(4));
+    if (Math.abs(sueltos - sueltosRedondeados) > 0.0000001) {
+        throw new Error('La cantidad suelta admite hasta cuatro decimales.');
     }
+    if (envases > 0 && !presentacionId) throw new Error('Selecciona una presentación para contar envases cerrados.');
 
-    const regex = /^(\d{4})-(\d{2})-(\d{2})$/;
-    const match = limpia.match(regex);
-    if (!match) {
-        throw new Error(`Formato de fecha inválido: "${fechaStr}". Debe ser YYYY-MM-DD.`);
-    }
-
-    const year = parseInt(match[1], 10);
-    const month = parseInt(match[2], 10);
-    const day = parseInt(match[3], 10);
-
-    if (month < 1 || month > 12) {
-        throw new Error(`Fecha inválida: mes ${month} fuera de rango (01-12).`);
-    }
-
-    const diasPorMes = [31, (year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0)) ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-    if (day < 1 || day > diasPorMes[month - 1]) {
-        throw new Error(`Fecha inválida: el día ${day} no es válido para el mes ${month} del año ${year}.`);
-    }
-
-    return limpia;
-}
-
-// Reabastecimiento directo de artículos terminados con Costo Promedio Ponderado (NIC 2)
-async function registrarCompraProductoDirecto(productoId, cantidadComprada, costoTotalCompra, fechaVencimiento = null, datosFiscales = {}) {
-    const cantValidada = numeroPositivo(cantidadComprada, 'La cantidad comprada');
-    const costoValidado = redondear2(numeroNoNegativo(costoTotalCompra, 'El costo total de compra'));
-    const fechaVencimientoValidada = validarFormatoFechaYYYYMMDD(fechaVencimiento);
-
-    return await enTransaccion(async () => {
-        const prod = await getQuery(`SELECT * FROM productos WHERE id = $1 AND activo = 1 FOR NO KEY UPDATE`, [productoId]);
-        if (!prod) throw new Error('Producto no encontrado.');
-
-        if (prod.tipo_inventario === 'receta') {
-            throw new Error('El artículo seleccionado es de elaboración por Receta. Su stock y costo se gestionan reabasteciendo sus Insumos.');
-        }
-
-        const stockAnterior = Math.max(0, Number(prod.stock || 0));
-        const valorAnterior = stockAnterior * Number(prod.costo || 0);
-        const nuevoStock = stockAnterior + cantValidada;
-
-        // Fórmula de Costo Promedio Ponderado (NIC 2) aplicada directamente al artículo
-        const nuevoCostoUnitario = nuevoStock > 0
-            ? (valorAnterior + costoValidado) / nuevoStock
-            : (costoValidado / cantValidada);
-
-        const costoUnitCompra = Number((costoValidado / cantValidada).toFixed(4));
-        const cppResultante = Number(nuevoCostoUnitario.toFixed(4));
-
-        // Gestión individual de lotes por fecha de vencimiento
-        if (fechaVencimientoValidada) {
-            const loteExistente = await getQuery(
-                `SELECT id, stock, costo_unitario FROM producto_lotes WHERE producto_id = $1 AND fecha_vencimiento = $2 AND activo = 1`,
-                [productoId, fechaVencimientoValidada]
+    return enTransaccion(async () => {
+        const insumo = await getQuery('SELECT id, nombre, unidad_medida, stock_actual, costo_por_unidad FROM insumos WHERE id = $1 AND activo = 1 FOR NO KEY UPDATE', [insumoId]);
+        if (!insumo) throw new Error('Insumo no encontrado.');
+        let presentacion = null;
+        if (presentacionId) {
+            presentacion = await getQuery(
+                'SELECT id, nombre, cantidad_base FROM presentaciones_stock WHERE id = $1 AND insumo_id = $2 AND activo = 1 FOR SHARE',
+                [presentacionId, insumoId]
             );
-
-            if (loteExistente) {
-                const stockLoteAnterior = Math.max(0, Number(loteExistente.stock || 0));
-                const valorLoteAnterior = stockLoteAnterior * Number(loteExistente.costo_unitario || 0);
-                const nuevoStockLote = Number((stockLoteAnterior + cantValidada).toFixed(4));
-                const nuevoCostoLote = nuevoStockLote > 0
-                    ? Number(((valorLoteAnterior + costoValidado) / nuevoStockLote).toFixed(4))
-                    : costoUnitCompra;
-
-                await runQuery(
-                    `UPDATE producto_lotes SET stock = $1, costo_unitario = $2 WHERE id = $3`,
-                    [nuevoStockLote, nuevoCostoLote, loteExistente.id]
-                );
-            } else {
-                await runQuery(
-                    `INSERT INTO producto_lotes (producto_id, fecha_vencimiento, stock, costo_unitario, activo)
-                     VALUES ($1, $2, $3, $4, 1)`,
-                    [productoId, fechaVencimientoValidada, Number(cantValidada.toFixed(4)), costoUnitCompra]
-                );
-            }
+            if (!presentacion) throw new Error('La presentación no pertenece al insumo seleccionado o está inactiva.');
         }
+        const factor = presentacion ? Number(presentacion.cantidad_base) : 0;
+        const totalSinRedondear = envases * factor + sueltosRedondeados;
+        const conteoBase = Number(totalSinRedondear.toFixed(4));
+        if (!Number.isFinite(conteoBase) || Math.abs(totalSinRedondear - conteoBase) > 0.0000001) {
+            throw new Error('El conteo excede la precisión de cuatro decimales.');
+        }
+        const stockAnterior = Number(insumo.stock_actual);
+        const delta = Number((conteoBase - stockAnterior).toFixed(4));
+        if (delta === 0) return { insumoId: Number(insumoId), stockAnterior, conteoBase, diferencia: 0, sinCambio: true };
 
-        // Sincronizar siempre el stock total y vencimiento en la tabla productos
-        const lotesRes = await getQuery(
-            `SELECT COALESCE(SUM(stock), 0) as total_stock,
-                    MIN(CASE WHEN stock > 0 THEN fecha_vencimiento ELSE NULL END) as proximo_vencimiento,
-                    COUNT(*) as total_lotes
-             FROM producto_lotes
-             WHERE producto_id = $1 AND activo = 1`,
-            [productoId]
+        const actualizado = await runQuery(
+            'UPDATE insumos SET stock_actual = $1 WHERE id = $2 AND stock_actual >= $3',
+            [conteoBase, insumoId, delta < 0 ? -delta : 0]
         );
-
-        const tieneLotes = lotesRes && Number(lotesRes.total_lotes) > 0;
-        const stockSincronizado = tieneLotes
-            ? Math.max(Number(nuevoStock.toFixed(4)), Number(Number(lotesRes.total_stock).toFixed(4)))
-            : Number(nuevoStock.toFixed(4));
-
-        const vencimientoActualizado = (tieneLotes && lotesRes.proximo_vencimiento)
-            ? lotesRes.proximo_vencimiento
-            : (fechaVencimientoValidada || prod.fecha_vencimiento);
-
+        if (actualizado.changes !== 1) throw new Error('El stock cambió durante el conteo; vuelve a intentarlo.');
+        const cpp = Number(insumo.costo_por_unidad || 0);
         await runQuery(
-            `UPDATE productos
-             SET tipo_inventario = 'directo',
-                 stock = $1,
-                 costo = $2,
-                 fecha_vencimiento = $3
-             WHERE id = $4`,
-            [stockSincronizado, cppResultante, vencimientoActualizado, productoId]
+            `INSERT INTO movimientos_insumos (
+                insumo_id, usuario_id, tipo, cantidad, stock_resultante,
+                costo_unitario, costo_promedio_resultante, monto_total_compra, motivo,
+                presentacion_id, nombre_presentacion_snapshot, conteo_envases_cerrados,
+                conteo_sueltos_base, conteo_factor_base_snapshot
+             ) VALUES ($1, $2, 'ajuste', $3, $4, $5, $5, $6, $7, $8, $9, $10, $11, $12)`,
+            [insumoId, usuarioId ? Number(usuarioId) : null, delta, conteoBase, cpp,
+                redondear2(delta * cpp), motivoLimpio, presentacion?.id || null,
+                presentacion?.nombre || null, envases, sueltosRedondeados,
+                presentacion ? factor : null]
         );
-
-        const provNombre = datosFiscales?.proveedorNombre ? String(datosFiscales.proveedorNombre).trim() : null;
-        const provNit = datosFiscales?.proveedorNit ? String(datosFiscales.proveedorNit).trim() : null;
-        const nroFac = datosFiscales?.nroFacturaCompra ? String(datosFiscales.nroFacturaCompra).trim() : null;
-        const conFac = datosFiscales?.conFactura || nroFac ? 1 : 0;
-        const nroAutCuf = conFac && (datosFiscales?.nroAutorizacionCuf || datosFiscales?.cufAutorizacion)
-            ? String(datosFiscales.nroAutorizacionCuf || datosFiscales.cufAutorizacion).trim()
-            : '';
-        const codControl = conFac && datosFiscales?.codigoControl
-            ? String(datosFiscales.codigoControl).trim()
-            : '0';
-        const usuarioId = datosFiscales?.usuarioId ? Number(datosFiscales.usuarioId) : null;
-
-        let motivoKardex = provNombre ? `Compra directo a: ${provNombre}` : 'Compra de stock directo (CPP)';
-        if (fechaVencimientoValidada) motivoKardex += ` [Lote Vence: ${fechaVencimientoValidada}]`;
-        if (nroFac) motivoKardex += ` [Fact. #${nroFac}${provNit ? ` | NIT: ${provNit}` : ''}]`;
-
-        await runQuery(
-            `INSERT INTO movimientos_productos_directos (
-                producto_id, usuario_id, tipo, cantidad, stock_resultante, costo_unitario, costo_promedio_resultante, monto_total,
-                proveedor_nombre, proveedor_nit, nro_factura_compra, con_factura, nro_autorizacion_cuf, codigo_control, motivo
-             ) VALUES ($1, $2, 'compra', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
-            [
-                productoId,
-                usuarioId,
-                cantValidada,
-                stockSincronizado,
-                costoUnitCompra,
-                cppResultante,
-                costoValidado,
-                provNombre,
-                provNit,
-                nroFac,
-                conFac,
-                nroAutCuf,
-                codControl,
-                motivoKardex
-            ]
-        );
-
-        await recalcularCostoCombosQueContienenProducto(productoId);
-
-        return {
-            productoId,
-            nuevoStock: stockSincronizado,
-            nuevoCostoUnitario: cppResultante,
-            fechaVencimiento: vencimientoActualizado
-        };
+        return { insumoId: Number(insumoId), stockAnterior, conteoBase, diferencia: delta, sinCambio: false };
     });
-}
-
-// Registrar merma o baja física de productos de stock directo (descuento atómico + Kardex)
-async function registrarMermaProductoDirecto(productoId, cantidadPerdida, motivo, usuarioId = null) {
-    const cantValidada = numeroPositivo(cantidadPerdida, 'La cantidad de merma del producto');
-    if (!motivo || String(motivo).trim() === '') {
-        throw new Error('Debes especificar el motivo de la merma del producto (ej. Envase dañado, vencimiento).');
-    }
-
-    return await enTransaccion(async () => {
-        const prod = await getQuery(`SELECT * FROM productos WHERE id = $1 AND activo = 1 FOR NO KEY UPDATE`, [productoId]);
-        if (!prod) throw new Error('Producto no encontrado.');
-        if (prod.tipo_inventario !== 'directo') {
-            throw new Error(`Solo se puede registrar merma directa sobre artículos de stock directo (modalidad actual: "${prod.tipo_inventario}").`);
-        }
-
-        const r = await runQuery(
-            `UPDATE productos SET stock = ${redondearSql('stock - $1', 4)} WHERE id = $2 AND stock >= $3`,
-            [cantValidada, productoId, cantValidada]
-        );
-        if (r.changes === 0) {
-            throw new Error(
-                `Stock insuficiente para descontar ${cantValidada} ${prod.unidad_medida || 'unidades'} de "${prod.nombre}". Stock actual: ${Number(prod.stock || 0)}`
-            );
-        }
-
-        // Descontar de lotes por política PEPS si existen lotes activos
-        const lotes = await allQuery(
-            `SELECT id, stock FROM producto_lotes WHERE producto_id = $1 AND activo = 1 AND stock > 0 ORDER BY fecha_vencimiento ASC, id ASC`,
-            [productoId]
-        );
-        if (lotes.length > 0) {
-            let remMerma = cantValidada;
-            for (const lot of lotes) {
-                if (remMerma <= 0) break;
-                const desc = Math.min(Number(lot.stock), remMerma);
-                await runQuery(
-                    `UPDATE producto_lotes SET stock = ${redondearSql('stock - $1', 4)} WHERE id = $2 AND stock >= $3`,
-                    [desc, lot.id, desc]
-                );
-                remMerma = Number((remMerma - desc).toFixed(4));
-            }
-        }
-
-        const prodActualizado = await getQuery(`SELECT stock, costo FROM productos WHERE id = $1`, [productoId]);
-        const nuevoStock = Number(prodActualizado?.stock ?? 0);
-        const costoCpp = Number(prodActualizado?.costo ?? prod.costo ?? 0);
-        const costoPerdida = redondear2(cantValidada * costoCpp);
-
-        await runQuery(
-            `INSERT INTO movimientos_productos_directos (
-                producto_id, movimiento_id, usuario_id, tipo, cantidad, stock_resultante,
-                costo_unitario, costo_promedio_resultante, monto_total, motivo
-             ) VALUES ($1, NULL, $2, 'merma', $3, $4, $5, $6, $7, $8)`,
-            [
-                productoId,
-                usuarioId ? Number(usuarioId) : null,
-                cantValidada,
-                nuevoStock,
-                costoCpp,
-                costoCpp,
-                costoPerdida,
-                String(motivo).trim()
-            ]
-        );
-
-        return {
-            productoId: Number(productoId),
-            stockRestante: nuevoStock,
-            costoUnitario: costoCpp,
-            costoPerdida
-        };
-    });
-}
-
-// Consulta de control de integridad: verifica que el saldo del Kardex coincida con productos.stock
-async function verificarIntegridadKardexDirecto() {
-    const filas = await allQuery(
-        `SELECT p.id as producto_id,
-                p.nombre,
-                ${redondearSql('COALESCE(p.stock, 0)', 4)} as stock_producto,
-                ${redondearSql(`COALESCE((
-                    SELECT SUM(CASE
-                        WHEN mpd.tipo IN ('inventario_inicial', 'compra', 'reingreso_anulacion') THEN mpd.cantidad
-                        WHEN mpd.tipo IN ('venta', 'merma') THEN -mpd.cantidad
-                        WHEN mpd.tipo = 'ajuste' THEN mpd.cantidad
-                        ELSE 0
-                    END)
-                    FROM movimientos_productos_directos mpd
-                    WHERE mpd.producto_id = p.id
-                ), 0)`, 4)} as saldo_calculado_kardex,
-                (
-                    SELECT mpd2.stock_resultante
-                    FROM movimientos_productos_directos mpd2
-                    WHERE mpd2.producto_id = p.id
-                    ORDER BY mpd2.id DESC
-                    LIMIT 1
-                ) as ultimo_stock_resultante,
-                (
-                    SELECT COUNT(*)
-                    FROM movimientos_productos_directos mpd3
-                    WHERE mpd3.producto_id = p.id
-                ) as cantidad_movimientos
-         FROM productos p
-         WHERE p.activo = 1 AND p.tipo_inventario = 'directo'
-         ORDER BY p.id ASC`
-    );
-
-    const detalles = filas.map((f) => {
-        const stockProd = Number(f.stock_producto || 0);
-        const saldoCalc = Number(f.saldo_calculado_kardex || 0);
-        const ultResult = f.ultimo_stock_resultante !== null && f.ultimo_stock_resultante !== undefined
-            ? Number(f.ultimo_stock_resultante)
-            : 0;
-        const difCalculado = redondear2(stockProd - saldoCalc);
-        const difUltimo = redondear2(stockProd - ultResult);
-        const cuadra = Math.abs(difCalculado) < 0.001 && Math.abs(difUltimo) < 0.001;
-        return {
-            productoId: f.producto_id,
-            nombre: f.nombre,
-            stockProducto: stockProd,
-            saldoCalculadoKardex: saldoCalc,
-            ultimoStockResultante: ultResult,
-            cantidadMovimientos: Number(f.cantidad_movimientos || 0),
-            diferencia: difCalculado,
-            cuadra
-        };
-    });
-
-    const descuadres = detalles.filter((d) => !d.cuadra);
-    return {
-        integridadOk: descuadres.length === 0,
-        totalProductosDirectos: detalles.length,
-        totalDescuadres: descuadres.length,
-        descuadres,
-        detalles
-    };
 }
 
 // Consulta de control de integridad para Insumos: verifica que el saldo del Kardex de insumos coincida con insumos.stock_actual
 async function verificarIntegridadKardexInsumos() {
+    // En movimientos de tipo 'ajuste', cantidad lleva signo: positiva entra y negativa sale.
     const filas = await allQuery(
         `SELECT i.id as insumo_id,
                 i.nombre,
@@ -519,7 +410,7 @@ async function verificarIntegridadKardexInsumos() {
                 ${redondearSql('COALESCE(i.stock_actual, 0)', 4)} as stock_insumo,
                 ${redondearSql(`COALESCE((
                     SELECT SUM(CASE
-                        WHEN mi.tipo IN ('inventario_inicial', 'compra', 'reingreso_anulacion') THEN mi.cantidad
+                        WHEN mi.tipo IN ('inventario_inicial', 'compra', 'reingreso_anulacion', 'reverso_compra') THEN mi.cantidad
                         WHEN mi.tipo IN ('consumo_venta', 'merma') THEN -mi.cantidad
                         WHEN mi.tipo = 'ajuste' THEN mi.cantidad
                         ELSE 0
@@ -576,24 +467,8 @@ async function verificarIntegridadKardexInsumos() {
     };
 }
 
-// Obtiene el Kardex cronológico de Productos Directos y/o Insumos para auditoría en pantalla y reportes
-async function obtenerKardexDetallado({ productoId = null, insumoId = null, desde = null, hasta = null, limite = 200 } = {}) {
-    const condProd = [];
-    const paramsProd = [];
-    if (productoId) {
-        condProd.push(`mpd.producto_id = $${paramsProd.length + 1}`);
-        paramsProd.push(Number(productoId));
-    }
-    if (desde && /^\d{4}-\d{2}-\d{2}$/.test(String(desde).trim())) {
-        condProd.push(`${fechaLocal('mpd.fecha_hora')} >= $${paramsProd.length + 1}`);
-        paramsProd.push(String(desde).trim());
-    }
-    if (hasta && /^\d{4}-\d{2}-\d{2}$/.test(String(hasta).trim())) {
-        condProd.push(`${fechaLocal('mpd.fecha_hora')} <= $${paramsProd.length + 1}`);
-        paramsProd.push(String(hasta).trim());
-    }
-    const whereProd = condProd.length > 0 ? `WHERE ${condProd.join(' AND ')}` : '';
-
+// Obtiene el Kardex cronológico del inventario físico, cuya fuente única son los insumos.
+async function obtenerKardexDetallado({ insumoId = null, desde = null, hasta = null, limite = 200 } = {}) {
     const condIns = [];
     const paramsIns = [];
     if (insumoId) {
@@ -612,36 +487,7 @@ async function obtenerKardexDetallado({ productoId = null, insumoId = null, desd
 
     const lim = Math.round(Math.min(2000, Math.max(10, Number(limite) || 200)));
 
-    const [kardexProductosDirectos, kardexInsumos] = await Promise.all([
-        allQuery(
-            `SELECT mpd.id,
-                    mpd.producto_id,
-                    p.nombre as item_nombre,
-                    COALESCE(p.unidad_medida, 'unidades') as unidad_medida,
-                    mpd.movimiento_id,
-                    COALESCE(u.nombre, 'Sistema') as operador,
-                    mpd.tipo,
-                    ${fechaHoraLocal('mpd.fecha_hora')} as fecha_hora,
-                    mpd.cantidad,
-                    mpd.stock_resultante,
-                    mpd.costo_unitario,
-                    COALESCE(NULLIF(mpd.costo_promedio_resultante, 0), mpd.costo_unitario, p.costo, 0) as costo_promedio_resultante,
-                    COALESCE(mpd.monto_total, ${redondearSql('mpd.cantidad * mpd.costo_unitario', 2)}) as monto_total,
-                    COALESCE(mpd.proveedor_nombre, '') as proveedor_nombre,
-                    COALESCE(mpd.nro_factura_compra, '') as nro_factura_compra,
-                    COALESCE(mpd.nro_autorizacion_cuf, '') as nro_autorizacion_cuf,
-                    COALESCE(mpd.codigo_control, '0') as codigo_control,
-                    COALESCE(mpd.con_factura, 0) as con_factura,
-                    mpd.motivo
-             FROM movimientos_productos_directos mpd
-             INNER JOIN productos p ON mpd.producto_id = p.id
-             LEFT JOIN usuarios u ON mpd.usuario_id = u.id
-             ${whereProd}
-             ORDER BY mpd.id DESC
-             LIMIT $${paramsProd.length + 1}`,
-            [...paramsProd, lim]
-        ),
-        allQuery(
+    const kardexInsumos = await allQuery(
             `SELECT mi.id,
                     mi.insumo_id,
                     i.nombre as item_nombre,
@@ -649,8 +495,15 @@ async function obtenerKardexDetallado({ productoId = null, insumoId = null, desd
                     mi.movimiento_id,
                     COALESCE(u.nombre, 'Sistema') as operador,
                     mi.tipo,
+                    mi.movimiento_origen_id,
                     ${fechaHoraLocal('mi.fecha_hora')} as fecha_hora,
                     mi.cantidad,
+                    mi.cantidad_presentaciones,
+                    mi.factor_base_snapshot,
+                    mi.nombre_presentacion_snapshot,
+                    mi.conteo_envases_cerrados,
+                    mi.conteo_sueltos_base,
+                    mi.conteo_factor_base_snapshot,
                     mi.stock_resultante,
                     mi.costo_unitario,
                     COALESCE(NULLIF(mi.costo_promedio_resultante, 0), mi.costo_unitario, i.costo_por_unidad, 0) as costo_promedio_resultante,
@@ -668,13 +521,9 @@ async function obtenerKardexDetallado({ productoId = null, insumoId = null, desd
              ORDER BY mi.id DESC
              LIMIT $${paramsIns.length + 1}`,
             [...paramsIns, lim]
-        )
-    ]);
+        );
 
-    return {
-        kardexProductosDirectos,
-        kardexInsumos
-    };
+    return { kardexInsumos };
 }
 
 async function obtenerPrediccionComprasInsumos(diasAnalisis = 30, diasCobertura = 7) {
@@ -768,8 +617,10 @@ async function actualizarInsumo(insumoId, datos = {}, usuarioId = null) {
             : Number(insumoActual.tiempo_entrega_dias || 1);
 
         const fechaVencimientoFinal = datos.fecha_vencimiento !== undefined
-            ? datos.fecha_vencimiento
-            : (datos.fechaVencimiento !== undefined ? datos.fechaVencimiento : insumoActual.fecha_vencimiento);
+            ? validarFormatoFechaYYYYMMDD(datos.fecha_vencimiento)
+            : (datos.fechaVencimiento !== undefined
+                ? validarFormatoFechaYYYYMMDD(datos.fechaVencimiento)
+                : insumoActual.fecha_vencimiento);
 
         // Calibración o ajuste de stock / costo inicial
         const stockAjusteInput = datos.stock_actual !== undefined
@@ -814,7 +665,7 @@ async function actualizarInsumo(insumoId, datos = {}, usuarioId = null) {
                 [
                     id,
                     usuarioId ? Number(usuarioId) : null,
-                    Math.abs(diferenciaStock),
+                    diferenciaStock,
                     nuevoStock,
                     nuevoCosto,
                     nuevoCosto,
@@ -918,11 +769,11 @@ module.exports = {
     actualizarInsumo,
     eliminarInsumo,
     obtenerInsumos,
+    obtenerPresentacionesStock,
     registrarCompraInsumo,
+    corregirCompraInsumo,
     registrarMermaInsumo,
-    registrarCompraProductoDirecto,
-    registrarMermaProductoDirecto,
-    verificarIntegridadKardexDirecto,
+    ajustarStockPorConteo,
     verificarIntegridadKardexInsumos,
     obtenerKardexDetallado,
     obtenerPrediccionComprasInsumos,

@@ -15,7 +15,6 @@ import {
     CheckCircle2, 
     AlertTriangle, 
     AlertCircle, 
-    Package, 
     Save, 
     BarChart3,
     Clock,
@@ -29,9 +28,89 @@ import {
     eliminarInsumoAction,
     comprarInsumoAction,
     mermaInsumoAction,
+    ajustarStockPorConteoAction,
+    corregirCompraInsumoAction,
     verificarIntegridadKardexAction
 } from '../../../server/actions/inventario.actions';
 import { OPCIONES_UNIDADES_MEDIDA } from './TabCatalogo';
+
+const empaqueInicial = { modo: 'base', presentacionId: '', nombre: '', factor: '', envases: '', cantidadBaseReal: '' };
+
+function cantidadBaseVista(base, empaque, presentaciones) {
+    if (empaque.modo === 'base') return Number(base);
+    const seleccionada = presentaciones.find((p) => String(p.id) === String(empaque.presentacionId));
+    const factor = empaque.modo === 'nueva' ? Number(empaque.factor) : Number(seleccionada?.cantidad_base);
+    const envases = Number(empaque.envases);
+    if (!Number.isSafeInteger(envases) || envases <= 0 || !Number.isFinite(factor) || factor <= 0) return NaN;
+    return empaque.cantidadBaseReal !== '' ? Number(empaque.cantidadBaseReal) : Number((envases * factor).toFixed(4));
+}
+
+function datosPresentacion(empaque) {
+    if (empaque.modo === 'base') return null;
+    return {
+        presentacionId: empaque.modo === 'existente' ? empaque.presentacionId : null,
+        nuevaPresentacion: empaque.modo === 'nueva' ? { nombre: empaque.nombre, cantidadBase: empaque.factor } : null,
+        cantidadPresentaciones: empaque.envases,
+        cantidadBaseReal: empaque.cantidadBaseReal
+    };
+}
+
+function empaqueValido(empaque) {
+    if (empaque.modo === 'base') return true;
+    if (!Number.isSafeInteger(Number(empaque.envases)) || Number(empaque.envases) <= 0) return false;
+    if (empaque.modo === 'existente' && !empaque.presentacionId) return false;
+    if (empaque.modo === 'nueva' && (!empaque.nombre.trim() || !Number.isFinite(Number(empaque.factor)) || Number(empaque.factor) <= 0)) return false;
+    return empaque.cantidadBaseReal === '' || (Number.isFinite(Number(empaque.cantidadBaseReal)) && Number(empaque.cantidadBaseReal) > 0);
+}
+
+function EntradaPresentacion({ insumo, presentaciones, cantidadBase, onCantidadBaseChange, empaque, onEmpaqueChange }) {
+    const disponibles = presentaciones.filter((p) => Number(p.insumo_id) === Number(insumo?.id));
+    const totalBase = cantidadBaseVista(cantidadBase, empaque, disponibles);
+    const unidad = insumo?.unidad_medida || 'unidad base';
+    return (
+        <div className="flex flex-col gap-2 rounded-md border border-slate-200 bg-white p-3">
+            <label className="text-xs font-semibold text-slate-700 flex flex-col gap-1">Cómo registrar la cantidad:
+                <select value={empaque.modo} onChange={(e) => onEmpaqueChange({ ...empaqueInicial, modo: e.target.value })} className="h-9 rounded-md border border-slate-300 bg-white px-2 text-xs">
+                    <option value="base">Directamente en {unidad}</option>
+                    <option value="existente">Presentación guardada</option>
+                    <option value="nueva">Crear presentación en esta operación</option>
+                </select>
+            </label>
+            {empaque.modo === 'base' ? (
+                <label className="text-xs font-semibold text-slate-700 flex flex-col gap-1">Cantidad en {unidad}:
+                    <Input type="number" step="0.0001" min="0.0001" required value={cantidadBase} onChange={(e) => onCantidadBaseChange(e.target.value)} className="bg-white h-9 text-xs" />
+                </label>
+            ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {empaque.modo === 'existente' ? (
+                        <label className="text-xs font-semibold text-slate-700 flex flex-col gap-1 sm:col-span-2">Presentación:
+                            <select required value={empaque.presentacionId} onChange={(e) => onEmpaqueChange({ ...empaque, presentacionId: e.target.value })} className="h-9 rounded-md border border-slate-300 bg-white px-2 text-xs">
+                                <option value="">-- Selecciona una presentación --</option>
+                                {disponibles.map((p) => <option key={p.id} value={p.id}>{p.nombre} ({p.cantidad_base} {unidad})</option>)}
+                            </select>
+                        </label>
+                    ) : (
+                        <>
+                            <label className="text-xs font-semibold text-slate-700 flex flex-col gap-1">Nombre del envase:
+                                <Input required maxLength={100} placeholder="Bote Nescafé 170 g" value={empaque.nombre} onChange={(e) => onEmpaqueChange({ ...empaque, nombre: e.target.value })} className="bg-white h-9 text-xs" />
+                            </label>
+                            <label className="text-xs font-semibold text-slate-700 flex flex-col gap-1">Contenido nominal ({unidad}):
+                                <Input type="number" step="0.0001" min="0.0001" required value={empaque.factor} onChange={(e) => onEmpaqueChange({ ...empaque, factor: e.target.value })} className="bg-white h-9 text-xs" />
+                            </label>
+                        </>
+                    )}
+                    <label className="text-xs font-semibold text-slate-700 flex flex-col gap-1">Número de envases cerrados:
+                        <Input type="number" step="1" min="1" required value={empaque.envases} onChange={(e) => onEmpaqueChange({ ...empaque, envases: e.target.value })} className="bg-white h-9 text-xs" />
+                    </label>
+                    <label className="text-xs font-semibold text-slate-700 flex flex-col gap-1">Cantidad base real total ({unidad}, opcional):
+                        <Input type="number" step="0.0001" min="0.0001" value={empaque.cantidadBaseReal} onChange={(e) => onEmpaqueChange({ ...empaque, cantidadBaseReal: e.target.value })} className="bg-white h-9 text-xs" />
+                    </label>
+                </div>
+            )}
+            {Number.isFinite(totalBase) && totalBase > 0 && <p className="m-0 text-xs font-semibold text-sky-700">Movimiento físico: {totalBase} {unidad}</p>}
+        </div>
+    );
+}
 
 export default function TabKardex({
     datos,
@@ -81,7 +160,13 @@ export default function TabKardex({
     const [compraNroAutorizacionCuf, setCompraNroAutorizacionCuf] = useState('');
     const [compraCodigoControl, setCompraCodigoControl] = useState('0');
     const [compraCantidad, setCompraCantidad] = useState('');
+    const [compraEmpaque, setCompraEmpaque] = useState(empaqueInicial);
+    const [compraFechaVencimiento, setCompraFechaVencimiento] = useState('');
     const [compraCostoTotal, setCompraCostoTotal] = useState('');
+    const [compraACorregir, setCompraACorregir] = useState(null);
+    const [cantidadCorregida, setCantidadCorregida] = useState('');
+    const [costoCorregido, setCostoCorregido] = useState('');
+    const [motivoCorreccionCompra, setMotivoCorreccionCompra] = useState('');
     const [textoQrEscaneado, setTextoQrEscaneado] = useState('');
 
     function procesarLecturaQR(texto) {
@@ -129,9 +214,15 @@ export default function TabKardex({
     // Merma de insumo
     const [mermaInsId, setMermaInsId] = useState(datos?.insumos?.[0]?.id || '');
     const [mermaInsCantidad, setMermaInsCantidad] = useState('');
+    const [mermaEmpaque, setMermaEmpaque] = useState(empaqueInicial);
     const [mermaInsMotivo, setMermaInsMotivo] = useState('');
     const [mermaInsConfirmando, setMermaInsConfirmando] = useState(false);
     const [mermaInsResultado, setMermaInsResultado] = useState(null);
+    const [conteoInsumoId, setConteoInsumoId] = useState('');
+    const [conteoPresentacionId, setConteoPresentacionId] = useState('');
+    const [conteoEnvases, setConteoEnvases] = useState('0');
+    const [conteoSueltos, setConteoSueltos] = useState('0');
+    const [conteoMotivo, setConteoMotivo] = useState('');
 
     // Verificación de Integridad Kardex
     const [resultadoIntegridadKardex, setResultadoIntegridadKardex] = useState(null);
@@ -140,9 +231,8 @@ export default function TabKardex({
     const [mostrarKardex, setMostrarKardex] = useState(false);
 
     // Resumen de movimientos de Kardex
-    const totalMovsDirectos = (datos?.kardexDetallado?.kardexProductosDirectos || []).length;
     const totalMovsInsumos = (datos?.kardexDetallado?.kardexInsumos || []).length;
-    const totalMovimientosKardex = totalMovsDirectos + totalMovsInsumos;
+    const totalMovimientosKardex = totalMovsInsumos;
 
     // Filtro y Paginación de Insumos
     const listaInsumosCompleta = datos?.prediccionInsumos || [];
@@ -292,13 +382,22 @@ export default function TabKardex({
         e.preventDefault();
         limpiarAlertas?.();
         try {
+            const insumoId = Number(compraInsumoId || datos?.insumos?.[0]?.id);
+            const insumo = (datos?.insumos || []).find((i) => Number(i.id) === insumoId);
+            const disponibles = (datos?.presentacionesStock || []).filter((p) => Number(p.insumo_id) === insumoId);
+            const cantidadBase = cantidadBaseVista(compraCantidad, compraEmpaque, disponibles);
+            if (!insumo || !empaqueValido(compraEmpaque) || !Number.isFinite(cantidadBase) || cantidadBase <= 0) {
+                throw new Error('Selecciona un insumo y una cantidad válida.');
+            }
             const distLimpia = compraDistribuidora.trim();
             const motivoCompra = distLimpia ? `Distribuidora: ${distLimpia}` : 'Compra con Costo Promedio Ponderado';
 
             const res = await comprarInsumoAction({
-                insumoId: Number(compraInsumoId || datos?.insumos?.[0]?.id),
-                cantidadComprada: Number(compraCantidad),
+                insumoId,
+                cantidadComprada: compraEmpaque.modo === 'base' ? compraCantidad : null,
+                presentacion: datosPresentacion(compraEmpaque),
                 costoTotalCompra: Number(compraCostoTotal),
+                fechaVencimiento: compraFechaVencimiento || null,
                 distribuidora: distLimpia || null,
                 proveedorNit: compraNitProveedor.trim() || null,
                 nroFacturaCompra: compraNroFactura.trim() || null,
@@ -310,8 +409,10 @@ export default function TabKardex({
 
             if (!res.ok) throw new Error(res.error || 'Error al registrar la compra.');
 
-            setMensaje?.('Compra registrada con Costo Promedio Ponderado (NIC 2) y costos de ensamblaje/recetas recalculados.');
+            setMensaje?.(`Compra registrada: +${res.data?.compra?.cantidadBase ?? cantidadBase} ${insumo.unidad_medida}. CPP y costos de recetas recalculados.`);
             setCompraCantidad('');
+            setCompraEmpaque(empaqueInicial);
+            setCompraFechaVencimiento('');
             setCompraCostoTotal('');
             setCompraDistribuidora('');
             setCompraNitProveedor('');
@@ -326,6 +427,27 @@ export default function TabKardex({
         }
     }
 
+    async function handleCorregirCompra(e) {
+        e.preventDefault();
+        if (!compraACorregir) return;
+        limpiarAlertas?.();
+        try {
+            const res = await corregirCompraInsumoAction({
+                insumoId: compraACorregir.insumo_id,
+                compraId: compraACorregir.id,
+                cantidadNueva: Number(cantidadCorregida),
+                costoNuevo: Number(costoCorregido),
+                motivo: motivoCorreccionCompra.trim()
+            });
+            if (!res.ok) throw new Error(res.error || 'No se pudo corregir la compra.');
+            setMensaje?.(`Compra corregida. Nuevo stock: ${res.data.correccion.stockFinal}; CPP: Bs ${res.data.correccion.cppFinal.toFixed(6)}.`);
+            setCompraACorregir(null);
+            await cargarTodo?.();
+        } catch (err) {
+            setError?.(err.message);
+        }
+    }
+
     async function handleConfirmarMermaInsumo() {
         limpiarAlertas?.();
         try {
@@ -333,8 +455,9 @@ export default function TabKardex({
             const insSel = listaIns.find((i) => String(i.id) === String(mermaInsId || listaIns[0]?.id));
             if (!insSel) throw new Error('Selecciona un material o insumo válido.');
 
-            const cant = Number(mermaInsCantidad);
-            if (!Number.isFinite(cant) || cant <= 0) {
+            const disponibles = (datos?.presentacionesStock || []).filter((p) => Number(p.insumo_id) === Number(insSel.id));
+            const cant = cantidadBaseVista(mermaInsCantidad, mermaEmpaque, disponibles);
+            if (!empaqueValido(mermaEmpaque) || !Number.isFinite(cant) || cant <= 0) {
                 throw new Error('La cantidad de merma debe ser mayor a 0.');
             }
             if (cant > Number(insSel.stock_actual || 0)) {
@@ -346,7 +469,8 @@ export default function TabKardex({
 
             const res = await mermaInsumoAction({
                 insumoId: Number(insSel.id),
-                cantidadPerdida: cant,
+                cantidadPerdida: mermaEmpaque.modo === 'base' ? mermaInsCantidad : null,
+                presentacion: datosPresentacion(mermaEmpaque),
                 motivo: mermaInsMotivo.trim()
             });
 
@@ -363,6 +487,7 @@ export default function TabKardex({
             });
 
             setMermaInsCantidad('');
+            setMermaEmpaque(empaqueInicial);
             setMermaInsMotivo('');
             setMermaInsConfirmando(false);
             setMensaje?.(`Merma de insumo registrada: -${cant} ${insSel.unidad_medida} de "${insSel.nombre}".`);
@@ -373,15 +498,40 @@ export default function TabKardex({
         }
     }
 
+    async function handleConteoFisico(e) {
+        e.preventDefault();
+        limpiarAlertas?.();
+        try {
+            const res = await ajustarStockPorConteoAction({
+                insumoId: Number(conteoInsumoId || datos?.insumos?.[0]?.id),
+                presentacionId: conteoPresentacionId || null,
+                envasesCerrados: conteoEnvases,
+                sueltosBase: conteoSueltos,
+                motivo: conteoMotivo.trim()
+            });
+            if (!res.ok) throw new Error(res.error || 'Error al registrar el conteo.');
+            const ajuste = res.data?.ajuste;
+            setMensaje?.(ajuste?.sinCambio
+                ? 'Conteo igual al saldo del sistema; no se registró ajuste.'
+                : `Conteo registrado: ${ajuste?.conteoBase} en unidad base (ajuste ${ajuste?.diferencia > 0 ? '+' : ''}${ajuste?.diferencia}).`);
+            setConteoEnvases('0');
+            setConteoSueltos('0');
+            setConteoMotivo('');
+            await cargarTodo?.();
+        } catch (err) {
+            setError?.(err.message);
+        }
+    }
+
     async function handleVerificarIntegridadKardex() {
         limpiarAlertas?.();
         try {
             const res = await verificarIntegridadKardexAction();
             if (!res.ok) throw new Error(res.error || 'Error al verificar la integridad del Kardex.');
 
-            setResultadoIntegridadKardex(res.data);
-            if (res.data?.integro) {
-                setMensaje?.('Verificación de Kardex completada: 100% íntegro (stock real coincide con los saldos acumulados de Kardex en productos directos e insumos).');
+            setResultadoIntegridadKardex(res.data?.integridadInsumos);
+            if (res.data?.integridadInsumos?.integridadOk) {
+                setMensaje?.('Verificación de Kardex completada: stock de insumos íntegro.');
             } else {
                 setError?.('Se detectaron discrepancias en la conciliación del Kardex. Revisa el detalle en pantalla.');
             }
@@ -389,6 +539,8 @@ export default function TabKardex({
             setError?.(err.message);
         }
     }
+
+    const insumoCompra = (datos?.insumos || []).find((i) => String(i.id) === String(compraInsumoId || datos?.insumos?.[0]?.id));
 
     return (
         <div className="flex flex-col gap-6">
@@ -578,7 +730,7 @@ export default function TabKardex({
                     <form onSubmit={handleCompraCPP} className="flex flex-col gap-3">
                         <label className="text-xs font-semibold text-slate-700 flex flex-col gap-1">
                             Seleccionar Material / Insumo:
-                            <select value={compraInsumoId} onChange={(e) => setCompraInsumoId(e.target.value)} className="w-full h-9 rounded-md border border-slate-300 bg-white px-3 py-1 text-sm shadow-sm focus:outline-none">
+                            <select value={compraInsumoId} onChange={(e) => { setCompraInsumoId(e.target.value); setCompraCantidad(''); setCompraEmpaque(empaqueInicial); }} className="w-full h-9 rounded-md border border-slate-300 bg-white px-3 py-1 text-sm shadow-sm focus:outline-none">
                                 {(datos?.insumos || []).map((i) => (
                                     <option key={i.id} value={i.id}>
                                         {i.nombre} (Stock: {i.stock_actual} {i.unidad_medida})
@@ -676,9 +828,9 @@ export default function TabKardex({
                                 </label>
                             </div>
                         )}
-                        <label className="text-xs font-semibold text-slate-700 flex flex-col gap-1">
-                            Cantidad Comprada (según su unidad de medida):
-                            <Input type="number" step="0.01" placeholder="Ej. 10" required value={compraCantidad} onChange={(e) => setCompraCantidad(e.target.value)} className="bg-white" />
+                        <EntradaPresentacion insumo={insumoCompra} presentaciones={datos?.presentacionesStock || []} cantidadBase={compraCantidad} onCantidadBaseChange={setCompraCantidad} empaque={compraEmpaque} onEmpaqueChange={setCompraEmpaque} />
+                        <label className="text-xs font-semibold text-slate-700 flex flex-col gap-1">Vencimiento informativo de esta compra (opcional):
+                            <Input type="date" value={compraFechaVencimiento} onChange={(e) => setCompraFechaVencimiento(e.target.value)} className="bg-white" />
                         </label>
                         <label className="text-xs font-semibold text-slate-700 flex flex-col gap-1">
                             Costo Total Pagado por la Compra (Bs):
@@ -771,18 +923,21 @@ export default function TabKardex({
                     const insSel = listaIns.find((i) => String(i.id) === String(mermaInsId || listaIns[0]?.id)) || listaIns[0];
                     const stockIns = Number(insSel?.stock_actual ?? 0);
                     const costoUnitIns = Number(insSel?.costo_por_unidad ?? 0);
-                    const cantInsNum = Number(mermaInsCantidad) || 0;
-                    const perdidaInsBs = Number((Math.max(0, cantInsNum) * costoUnitIns).toFixed(2));
+                    const disponibles = (datos?.presentacionesStock || []).filter((p) => Number(p.insumo_id) === Number(insSel.id));
+                    const cantInsNum = cantidadBaseVista(mermaInsCantidad, mermaEmpaque, disponibles);
+                    const perdidaInsBs = Number((Math.max(0, Number.isFinite(cantInsNum) ? cantInsNum : 0) * costoUnitIns).toFixed(2));
                     const superaStockIns = cantInsNum > stockIns;
 
                     return (
-                        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-5 gap-3 items-end">
+                        <div className="flex flex-col gap-3">
                             <label className="text-xs font-semibold text-slate-700 flex flex-col gap-1">
                                 Insumo ({insSel?.unidad_medida || 'u.'}):
                                 <select
                                     value={mermaInsId || insSel?.id}
                                     onChange={(e) => {
                                         setMermaInsId(e.target.value);
+                                        setMermaInsCantidad('');
+                                        setMermaEmpaque(empaqueInicial);
                                         setMermaInsConfirmando(false);
                                         setMermaInsResultado(null);
                                     }}
@@ -795,70 +950,58 @@ export default function TabKardex({
                                     ))}
                                 </select>
                             </label>
-                            <label className="text-xs font-semibold text-slate-700 flex flex-col gap-1">
-                                Cantidad Perdida:
-                                <Input
-                                    type="number"
-                                    step="0.01"
-                                    min="0.01"
-                                    max={stockIns}
-                                    placeholder={`Máx: ${stockIns}`}
-                                    value={mermaInsCantidad}
-                                    onChange={(e) => {
-                                        setMermaInsCantidad(e.target.value);
-                                        setMermaInsConfirmando(false);
-                                    }}
-                                    className={`bg-white h-9 text-xs ${superaStockIns ? 'border-red-500' : ''}`}
-                                />
-                            </label>
-                            <div className="bg-red-50 border border-red-200 rounded-md p-2 text-right h-9 flex flex-col justify-center">
-                                <div className="text-[10px] text-red-800 font-bold uppercase">Pérdida Estimada</div>
-                                <div className="text-sm font-bold text-red-700">Bs {perdidaInsBs.toFixed(2)}</div>
-                            </div>
-                            <label className="text-xs font-semibold text-slate-700 flex flex-col gap-1">
-                                Motivo de Merma (Obligatorio):
-                                <Input
-                                    type="text"
-                                    placeholder="Ej. Derrame, caducidad..."
-                                    value={mermaInsMotivo}
-                                    onChange={(e) => {
-                                        setMermaInsMotivo(e.target.value);
-                                        setMermaInsConfirmando(false);
-                                    }}
-                                    className="bg-white h-9 text-xs"
-                                />
-                            </label>
-                            <div>
-                                {!mermaInsConfirmando ? (
-                                    <Button
-                                        type="button"
-                                        disabled={!insSel || stockIns <= 0 || cantInsNum <= 0 || superaStockIns || !mermaInsMotivo || mermaInsMotivo.trim().length < 3}
-                                        onClick={() => setMermaInsConfirmando(true)}
-                                        className="w-full bg-red-600 hover:bg-red-700 text-white font-bold h-9 text-xs disabled:opacity-50"
-                                    >
-                                        Dar de Baja
-                                    </Button>
-                                ) : (
-                                    <div className="flex gap-1.5">
+                            <EntradaPresentacion insumo={insSel} presentaciones={datos?.presentacionesStock || []} cantidadBase={mermaInsCantidad} onCantidadBaseChange={(valor) => { setMermaInsCantidad(valor); setMermaInsConfirmando(false); }} empaque={mermaEmpaque} onEmpaqueChange={(valor) => { setMermaEmpaque(valor); setMermaInsConfirmando(false); }} />
+                            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-3 items-end">
+
+                                <div className="bg-red-50 border border-red-200 rounded-md p-2 text-right h-9 flex flex-col justify-center">
+                                    <div className="text-[10px] text-red-800 font-bold uppercase">Pérdida Estimada</div>
+                                    <div className="text-sm font-bold text-red-700">Bs {perdidaInsBs.toFixed(2)}</div>
+                                </div>
+                                <label className="text-xs font-semibold text-slate-700 flex flex-col gap-1">
+                                    Motivo de Merma (Obligatorio):
+                                    <Input
+                                        type="text"
+                                        placeholder="Ej. Derrame, caducidad..."
+                                        value={mermaInsMotivo}
+                                        onChange={(e) => {
+                                            setMermaInsMotivo(e.target.value);
+                                            setMermaInsConfirmando(false);
+                                        }}
+                                        className="bg-white h-9 text-xs"
+                                    />
+                                </label>
+                                <div>
+                                    {!mermaInsConfirmando ? (
                                         <Button
                                             type="button"
-                                            size="sm"
-                                            onClick={handleConfirmarMermaInsumo}
-                                            className="h-9 text-xs bg-red-600 hover:bg-red-700 text-white font-bold flex-1"
+                                            disabled={!insSel || stockIns <= 0 || !empaqueValido(mermaEmpaque) || !Number.isFinite(cantInsNum) || cantInsNum <= 0 || superaStockIns || !mermaInsMotivo || mermaInsMotivo.trim().length < 3}
+                                            onClick={() => setMermaInsConfirmando(true)}
+                                            className="w-full bg-red-600 hover:bg-red-700 text-white font-bold h-9 text-xs disabled:opacity-50"
                                         >
-                                            Confirmar (-{cantInsNum})
+                                            Dar de Baja
                                         </Button>
-                                        <Button
-                                            type="button"
-                                            size="sm"
-                                            variant="secondary"
-                                            onClick={() => setMermaInsConfirmando(false)}
-                                            className="h-9 text-xs"
-                                        >
-                                            Cancelar
-                                        </Button>
-                                    </div>
-                                )}
+                                    ) : (
+                                        <div className="flex gap-1.5">
+                                            <Button
+                                                type="button"
+                                                size="sm"
+                                                onClick={handleConfirmarMermaInsumo}
+                                                className="h-9 text-xs bg-red-600 hover:bg-red-700 text-white font-bold flex-1"
+                                            >
+                                                Confirmar (-{cantInsNum})
+                                            </Button>
+                                            <Button
+                                                type="button"
+                                                size="sm"
+                                                variant="secondary"
+                                                onClick={() => setMermaInsConfirmando(false)}
+                                                className="h-9 text-xs"
+                                            >
+                                                Cancelar
+                                            </Button>
+                                        </div>
+                                    )}
+                                </div>
                             </div>
                         </div>
                     );
@@ -868,6 +1011,46 @@ export default function TabKardex({
                         <strong>Merma de insumo registrada:</strong> {mermaInsResultado.insumoNombre} (-{mermaInsResultado.cantidadPerdida} {mermaInsResultado.unidadMedida}) | Stock restante: <strong>{mermaInsResultado.stockRestante} {mermaInsResultado.unidadMedida}</strong> | Pérdida: <strong>Bs {Number(mermaInsResultado.costoPerdida || 0).toFixed(2)}</strong>
                     </div>
                 )}
+            </section>
+
+            <section className="bg-white p-5 rounded-lg border border-slate-200 shadow-sm flex flex-col gap-3">
+                <h3 className="text-lg font-bold text-slate-900 m-0">Conteo físico de insumos</h3>
+                <p className="text-xs text-slate-600 m-0">Cuenta envases cerrados enteros y añade la cantidad suelta en la unidad del almacén. El sistema registrará la diferencia con motivo en el Kardex.</p>
+                {(() => {
+                    const insumo = (datos?.insumos || []).find((i) => String(i.id) === String(conteoInsumoId || datos?.insumos?.[0]?.id));
+                    const presentaciones = (datos?.presentacionesStock || []).filter((p) => Number(p.insumo_id) === Number(insumo?.id));
+                    const presentacion = presentaciones.find((p) => String(p.id) === String(conteoPresentacionId));
+                    const total = Number(conteoEnvases) * Number(presentacion?.cantidad_base || 0) + Number(conteoSueltos);
+                    const diferencia = Number((total - Number(insumo?.stock_actual || 0)).toFixed(4));
+                    return (
+                        <form onSubmit={handleConteoFisico} className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            <label className="text-xs font-semibold text-slate-700 flex flex-col gap-1">Insumo a contar:
+                                <select value={conteoInsumoId || insumo?.id || ''} onChange={(e) => { setConteoInsumoId(e.target.value); setConteoPresentacionId(''); setConteoEnvases('0'); setConteoSueltos('0'); }} className="h-9 rounded-md border border-slate-300 bg-white px-2 text-xs">
+                                    {(datos?.insumos || []).map((i) => <option key={i.id} value={i.id}>{i.nombre} ({i.unidad_medida})</option>)}
+                                </select>
+                            </label>
+                            <label className="text-xs font-semibold text-slate-700 flex flex-col gap-1">Presentación de envases cerrados:
+                                <select value={conteoPresentacionId} onChange={(e) => { setConteoPresentacionId(e.target.value); setConteoEnvases('0'); }} className="h-9 rounded-md border border-slate-300 bg-white px-2 text-xs">
+                                    <option value="">Solo cantidad suelta</option>
+                                    {presentaciones.map((p) => <option key={p.id} value={p.id}>{p.nombre} ({p.cantidad_base} {insumo?.unidad_medida})</option>)}
+                                </select>
+                            </label>
+                            <label className="text-xs font-semibold text-slate-700 flex flex-col gap-1">Envases cerrados (enteros):
+                                <Input type="number" min="0" step="1" disabled={!conteoPresentacionId} value={conteoEnvases} onChange={(e) => setConteoEnvases(e.target.value)} className="bg-white h-9 text-xs" />
+                            </label>
+                            <label className="text-xs font-semibold text-slate-700 flex flex-col gap-1">Cantidad suelta ({insumo?.unidad_medida || 'unidad base'}):
+                                <Input type="number" min="0" step="0.0001" required value={conteoSueltos} onChange={(e) => setConteoSueltos(e.target.value)} className="bg-white h-9 text-xs" />
+                            </label>
+                            <label className="text-xs font-semibold text-slate-700 flex flex-col gap-1 sm:col-span-2">Motivo del conteo:
+                                <Input required minLength={3} value={conteoMotivo} onChange={(e) => setConteoMotivo(e.target.value)} placeholder="Ej. Conteo físico de cierre" className="bg-white h-9 text-xs" />
+                            </label>
+                            <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2">
+                                <p className="m-0 text-xs text-slate-700">Saldo: {insumo?.stock_actual ?? 0} {insumo?.unidad_medida} · Conteo: {Number.isFinite(total) ? total : '—'} {insumo?.unidad_medida} · Diferencia: {Number.isFinite(diferencia) ? diferencia : '—'}</p>
+                                <Button type="submit" disabled={!insumo || !Number.isFinite(total) || total < 0 || !Number.isSafeInteger(Number(conteoEnvases)) || Number(conteoEnvases) < 0 || (!conteoPresentacionId && Number(conteoEnvases) > 0)} className="bg-slate-900 hover:bg-slate-800 text-white">Registrar conteo</Button>
+                            </div>
+                        </form>
+                    );
+                })()}
             </section>
 
             {/* BARRA DESPLEGABLE DE KARDEX (OCULTO POR DEFECTO) */}
@@ -960,88 +1143,18 @@ export default function TabKardex({
                             </div>
                             {resultadoIntegridadKardex && (
                                 <div className={`p-3 rounded-lg border text-xs ${
-                                    resultadoIntegridadKardex.integro
+                                    resultadoIntegridadKardex.integridadOk
                                         ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
                                         : 'bg-red-50 border-red-200 text-red-800'
                                 }`}>
                                     <strong className="text-sm">
-                                        {resultadoIntegridadKardex.integro
+                                        {resultadoIntegridadKardex.integridadOk
                                             ? 'Estado: 100% Íntegro'
                                             : 'Estado: Discrepancias detectadas'}
                                     </strong>
                                     <div className="mt-1 text-slate-700">
-                                        Productos directos auditados: <strong>{resultadoIntegridadKardex.totalProductosAuditados ?? 0}</strong> |{' '}
-                                        Insumos auditados: <strong>{resultadoIntegridadKardex.integridadInsumos?.totalInsumosAuditados ?? resultadoIntegridadKardex.insumos?.totalInsumosAuditados ?? 0}</strong>
+                                        Insumos auditados: <strong>{resultadoIntegridadKardex.totalInsumos ?? 0}</strong> | Descuadres: <strong>{resultadoIntegridadKardex.totalDescuadres ?? 0}</strong>
                                     </div>
-                                </div>
-                            )}
-                        </section>
-
-                        {/* TABLA KARDEX CRONOLÓGICO DE PRODUCTOS DIRECTOS */}
-                        <section className="bg-white p-5 rounded-lg border border-slate-200 shadow-sm flex flex-col gap-3">
-                            <h3 className="text-lg font-bold text-slate-900 m-0 flex items-center gap-2">
-                                <Package className="w-5 h-5 text-slate-700" />
-                                <span>Kardex Cronológico de Productos Directos</span>
-                            </h3>
-                            {(datos?.kardexDetallado?.kardexProductosDirectos || []).length === 0 ? (
-                                <p className="text-slate-500 text-xs">No hay movimientos de Kardex de productos directos registrados.</p>
-                            ) : (
-                                <div className="overflow-x-auto max-h-80 border border-slate-200 rounded-lg">
-                                    <Table className="text-xs">
-                                        <TableHeader className="sticky top-0 bg-slate-50">
-                                            <TableRow>
-                                                <TableHead className="font-bold text-slate-900">ID</TableHead>
-                                                <TableHead className="font-bold text-slate-900">Fecha / Hora</TableHead>
-                                                <TableHead className="font-bold text-slate-900">Producto Directo</TableHead>
-                                                <TableHead className="font-bold text-slate-900">Tipo</TableHead>
-                                                <TableHead className="font-bold text-slate-900 text-right">Cantidad</TableHead>
-                                                <TableHead className="font-bold text-slate-900 text-right">Stock Resultante</TableHead>
-                                                <TableHead className="font-bold text-slate-900 text-right">Costo Unit.</TableHead>
-                                                <TableHead className="font-bold text-slate-900 text-right">CPP Resultante</TableHead>
-                                                <TableHead className="font-bold text-slate-900 text-right">Costo Total</TableHead>
-                                                <TableHead className="font-bold text-slate-900">Motivo / Comprobante</TableHead>
-                                            </TableRow>
-                                        </TableHeader>
-                                        <TableBody>
-                                            {(datos?.kardexDetallado?.kardexProductosDirectos || []).map((k) => (
-                                                <TableRow key={k.id}>
-                                                    <TableCell>#{k.id}</TableCell>
-                                                    <TableCell>{k.fecha_hora_local}</TableCell>
-                                                    <TableCell className="font-bold">{k.producto_nombre}</TableCell>
-                                                    <TableCell>
-                                                        {k.tipo === 'merma' ? (
-                                                            <Badge variant="destructive" className="bg-red-100 text-red-800 border-red-300 hover:bg-red-100 font-bold text-[10px]">
-                                                                MERMA
-                                                            </Badge>
-                                                        ) : k.tipo === 'venta' ? (
-                                                            <Badge variant="outline" className="bg-blue-50 text-blue-700 border-blue-300 font-bold text-[10px]">
-                                                                VENTA
-                                                            </Badge>
-                                                        ) : k.tipo === 'compra' ? (
-                                                            <Badge className="bg-emerald-100 text-emerald-800 border-emerald-300 hover:bg-emerald-100 font-bold text-[10px]">
-                                                                COMPRA
-                                                            </Badge>
-                                                        ) : (
-                                                            <Badge variant="secondary" className="font-bold text-[10px]">
-                                                                {k.tipo.toUpperCase()}
-                                                            </Badge>
-                                                        )}
-                                                    </TableCell>
-                                                    <TableCell className="text-right font-bold">
-                                                        {k.tipo === 'merma' || k.tipo === 'venta' ? `-${k.cantidad}` : `+${k.cantidad}`} {k.unidad_medida || 'u.'}
-                                                    </TableCell>
-                                                    <TableCell className="text-right font-bold">{k.stock_resultante}</TableCell>
-                                                    <TableCell className="text-right">Bs {Number(k.costo_unitario || 0).toFixed(2)}</TableCell>
-                                                    <TableCell className="text-right">Bs {Number(k.costo_promedio_resultante || 0).toFixed(2)}</TableCell>
-                                                    <TableCell className="text-right">Bs {Number(k.costo_total || 0).toFixed(2)}</TableCell>
-                                                    <TableCell>
-                                                        {k.motivo}
-                                                        {k.nro_factura_compra ? ` (Fact. #${k.nro_factura_compra}${k.nro_autorizacion_cuf ? ` | Aut: ${k.nro_autorizacion_cuf}` : ''})` : ''}
-                                                    </TableCell>
-                                                </TableRow>
-                                            ))}
-                                        </TableBody>
-                                    </Table>
                                 </div>
                             )}
                         </section>
@@ -1064,6 +1177,7 @@ export default function TabKardex({
                                                 <TableHead className="font-bold text-slate-900">Insumo</TableHead>
                                                 <TableHead className="font-bold text-slate-900">Tipo</TableHead>
                                                 <TableHead className="font-bold text-slate-900 text-right">Cantidad</TableHead>
+                                                <TableHead className="font-bold text-slate-900">Presentación registrada</TableHead>
                                                 <TableHead className="font-bold text-slate-900 text-right">Stock Resultante</TableHead>
                                                 <TableHead className="font-bold text-slate-900 text-right">CPP Resultante</TableHead>
                                                 <TableHead className="font-bold text-slate-900 text-right">Costo Total</TableHead>
@@ -1074,8 +1188,8 @@ export default function TabKardex({
                                             {(datos?.kardexDetallado?.kardexInsumos || []).map((k) => (
                                                 <TableRow key={k.id}>
                                                     <TableCell>#{k.id}</TableCell>
-                                                    <TableCell>{k.fecha_hora_local}</TableCell>
-                                                    <TableCell className="font-bold">{k.insumo_nombre}</TableCell>
+                                                    <TableCell>{k.fecha_hora}</TableCell>
+                                                    <TableCell className="font-bold">{k.item_nombre}</TableCell>
                                                     <TableCell>
                                                         {k.tipo === 'merma' ? (
                                                             <Badge variant="destructive" className="bg-red-100 text-red-800 border-red-300 hover:bg-red-100 font-bold text-[10px]">
@@ -1087,8 +1201,10 @@ export default function TabKardex({
                                                             </Badge>
                                                         ) : k.tipo === 'compra' ? (
                                                             <Badge className="bg-emerald-100 text-emerald-800 border-emerald-300 hover:bg-emerald-100 font-bold text-[10px]">
-                                                                COMPRA
+                                                                {k.movimiento_origen_id ? 'REEMPLAZO · CPP PROVISIONAL' : 'COMPRA'}
                                                             </Badge>
+                                                        ) : k.tipo === 'reverso_compra' ? (
+                                                            <Badge variant="outline" className="bg-amber-50 text-amber-900 border-amber-300 font-bold text-[10px]">CIERRE DE CORRECCIÓN</Badge>
                                                         ) : (
                                                             <Badge variant="secondary" className="font-bold text-[10px]">
                                                                 {k.tipo.toUpperCase()}
@@ -1096,14 +1212,27 @@ export default function TabKardex({
                                                         )}
                                                     </TableCell>
                                                     <TableCell className="text-right font-bold">
-                                                        {k.tipo === 'merma' || k.tipo === 'consumo_venta' ? `-${k.cantidad}` : `+${k.cantidad}`} {k.unidad_medida}
+                                                        {k.tipo === 'merma' || k.tipo === 'consumo_venta' ? `-${k.cantidad}` : `${Number(k.cantidad) < 0 ? '' : '+'}${k.cantidad}`} {k.unidad_medida}
                                                     </TableCell>
-                                                    <TableCell className="text-right font-bold">{Number(k.stock_resultante ?? 0).toFixed(2)}</TableCell>
-                                                    <TableCell className="text-right">Bs {Number(k.costo_promedio_resultante ?? 0).toFixed(4)}</TableCell>
-                                                    <TableCell className="text-right">Bs {Number(k.costo_total || 0).toFixed(2)}</TableCell>
+                                                    <TableCell>{k.conteo_envases_cerrados !== null && k.conteo_envases_cerrados !== undefined
+                                                        ? `${k.conteo_envases_cerrados} envases${k.nombre_presentacion_snapshot ? ` × ${k.nombre_presentacion_snapshot} (${k.conteo_factor_base_snapshot} ${k.unidad_medida})` : ''} + ${k.conteo_sueltos_base} ${k.unidad_medida} sueltos`
+                                                        : k.nombre_presentacion_snapshot
+                                                            ? `${k.cantidad_presentaciones} × ${k.nombre_presentacion_snapshot} (${k.factor_base_snapshot} ${k.unidad_medida} por envase)`
+                                                            : 'Unidad base'}</TableCell>
+                                                    <TableCell className="text-right font-bold">{Number(k.stock_resultante ?? 0)}</TableCell>
+                                                    <TableCell className="text-right">Bs {Number(k.costo_promedio_resultante ?? 0).toFixed(6)}</TableCell>
+                                                    <TableCell className="text-right">Bs {Number(k.monto_total || 0).toFixed(2)}</TableCell>
                                                     <TableCell>
                                                         {k.motivo}
                                                         {k.nro_factura_compra ? ` (Fact. #${k.nro_factura_compra}${k.nro_autorizacion_cuf ? ` | Aut: ${k.nro_autorizacion_cuf}` : ''})` : ''}
+                                                        {k.tipo === 'compra' && (
+                                                            <Button type="button" size="sm" variant="outline" className="ml-2 h-7 text-[10px]" onClick={() => {
+                                                                setCompraACorregir(k);
+                                                                setCantidadCorregida(String(k.cantidad));
+                                                                setCostoCorregido(String(k.monto_total));
+                                                                setMotivoCorreccionCompra('');
+                                                            }}>Corregir digitación</Button>
+                                                        )}
                                                     </TableCell>
                                                 </TableRow>
                                             ))}
@@ -1368,6 +1497,32 @@ export default function TabKardex({
                                     <Trash2 className="w-4 h-4" />
                                     <span>{eliminandoInsumo ? 'Eliminando...' : 'Confirmar Eliminación'}</span>
                                 </Button>
+                            </div>
+                        </form>
+                    </div>
+                </div>
+            )}
+            {compraACorregir && (
+                <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+                    <div className="bg-white rounded-xl shadow-2xl border border-amber-200 max-w-lg w-full overflow-hidden">
+                        <div className="px-5 py-4 border-b border-amber-100 bg-amber-50">
+                            <h3 className="text-base font-bold text-amber-950 m-0">Corregir digitación de compra #{compraACorregir.id}</h3>
+                            <p className="text-xs text-amber-800 m-0 mt-1">Solo corrige el registro interno. La factura original no cambia. Ventas previas conservan su costo congelado.</p>
+                        </div>
+                        <form onSubmit={handleCorregirCompra} className="p-5 flex flex-col gap-3">
+                            <label className="text-xs font-semibold text-slate-700 flex flex-col gap-1">Cantidad base corregida ({compraACorregir.unidad_medida}):
+                                <Input type="number" min="0.0001" step="0.0001" required value={cantidadCorregida} onChange={(e) => setCantidadCorregida(e.target.value)} />
+                            </label>
+                            <label className="text-xs font-semibold text-slate-700 flex flex-col gap-1">Costo total pagado correcto (Bs):
+                                <Input type="number" min="0" step="0.01" required value={costoCorregido} onChange={(e) => setCostoCorregido(e.target.value)} />
+                            </label>
+                            <label className="text-xs font-semibold text-slate-700 flex flex-col gap-1">Motivo obligatorio:
+                                <Input required minLength={3} value={motivoCorreccionCompra} onChange={(e) => setMotivoCorreccionCompra(e.target.value)} placeholder="Ej. Se digitó 450 en vez de 45" />
+                            </label>
+                            <p className="m-0 rounded bg-slate-50 p-2 text-xs text-slate-600">La corrección se bloquea si existe otra compra o ajuste de costo posterior, o si el stock no permite reducir la cantidad.</p>
+                            <div className="flex justify-end gap-2">
+                                <Button type="button" variant="outline" onClick={() => setCompraACorregir(null)}>Cancelar</Button>
+                                <Button type="submit" className="bg-amber-700 text-white hover:bg-amber-800">Registrar corrección</Button>
                             </div>
                         </form>
                     </div>

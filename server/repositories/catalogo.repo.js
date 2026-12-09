@@ -14,6 +14,8 @@ const {
     numeroNoNegativo
 } = require('./db');
 const { obtenerUsuarioPorId, esRolAdministrativo } = require('./auth.repo');
+const { exigirContextoTenant } = require('../tenancy/tenant-context');
+const { crearInsumoEnTransaccion } = require('./crear-insumo');
 
 const INSERTAR_CATEGORIA = 'INSERT INTO categorias (nombre, activo) VALUES ($1, 1) ON CONFLICT DO NOTHING';
 
@@ -108,10 +110,8 @@ async function asignarIngredienteReceta(productoId, insumoId, cantidadRequerida,
         const prod = await getQuery(`SELECT * FROM productos WHERE id = $1 AND activo = 1 FOR NO KEY UPDATE`, [productoId]);
         if (!prod) throw new Error('Producto no encontrado o inactivo.');
 
-        if (prod.tipo_inventario === 'directo' && Number(prod.stock) > 0) {
-            throw new Error(
-                `No se puede convertir el producto "${prod.nombre}" a modalidad de receta porque es de inventario directo y aún tiene ${prod.stock} ${prod.unidad_medida || 'unidades'} en stock. Primero debe quedar con stock en 0 o debes crear un producto nuevo para manejarlo por receta.`
-            );
+        if (!['libre', 'receta'].includes(prod.tipo_inventario)) {
+            throw new Error('Solo se pueden asignar ingredientes a productos libres o de receta.');
         }
 
         const insumo = await getQuery(`SELECT * FROM insumos WHERE id = $1 AND activo = 1`, [insumoId]);
@@ -129,7 +129,7 @@ async function asignarIngredienteReceta(productoId, insumoId, cantidadRequerida,
         );
 
         // Cambiar automáticamente el producto a modalidad 'receta'
-        await runQuery(`UPDATE productos SET tipo_inventario = 'receta', stock = NULL WHERE id = $1`, [productoId]);
+        await runQuery(`UPDATE productos SET tipo_inventario = 'receta' WHERE id = $1`, [productoId]);
 
         // Actualizar el costo del producto según su nueva receta
         const nuevoCosto = await recalcularCostoProductoPorReceta(productoId);
@@ -141,49 +141,6 @@ async function asignarIngredienteReceta(productoId, insumoId, cantidadRequerida,
             nuevoCostoProducto: nuevoCosto
         };
     });
-}
-
-// Calcula cuántos productos se pueden fabricar hoy según el insumo más escaso (Cuello de botella)
-async function calcularDisponibilidadProducto(productoId) {
-    const prod = await getQuery(`SELECT * FROM productos WHERE id = $1 AND activo = 1`, [productoId]);
-    if (!prod) throw new Error('Producto no encontrado.');
-
-    if (prod.tipo_inventario === 'libre') {
-        return { producto: prod.nombre, tipo: 'libre', disponibles: Infinity };
-    }
-    if (prod.tipo_inventario === 'directo') {
-        return { producto: prod.nombre, tipo: 'directo', disponibles: Math.floor(prod.stock || 0) };
-    }
-
-    const ingredientes = await allQuery(
-        `SELECT r.cantidad_requerida, i.nombre as insumo_nombre, i.stock_actual, i.unidad_medida
-         FROM recetas r
-         INNER JOIN insumos i ON r.insumo_id = i.id
-         WHERE r.producto_id = $1`,
-        [productoId]
-    );
-
-    if (ingredientes.length === 0) {
-        return { producto: prod.nombre, tipo: 'receta_vacia', disponibles: 0 };
-    }
-
-    let maximoPosible = Infinity;
-    let insumoLimitante = null;
-
-    for (const ing of ingredientes) {
-        const alcanzables = Math.floor(ing.stock_actual / ing.cantidad_requerida);
-        if (alcanzables < maximoPosible) {
-            maximoPosible = alcanzables;
-            insumoLimitante = `${ing.insumo_nombre} (${ing.stock_actual} ${ing.unidad_medida} disponibles)`;
-        }
-    }
-
-    return {
-        producto: prod.nombre,
-        tipo: 'receta',
-        disponibles: Math.max(0, maximoPosible),
-        insumoLimitante
-    };
 }
 
 async function obtenerCategorias() {
@@ -212,6 +169,8 @@ async function crearProductoConInsumos({
     categorias = [],
     tipoComposicion = 'unitario',
     insumoUnitarioId = null,
+    insumoNuevo = null,
+    usuarioId = null,
     insumosReceta = []
 }) {
     if (!nombre || String(nombre).trim() === '') {
@@ -253,18 +212,24 @@ async function crearProductoConInsumos({
         }
 
         if (tipoComposicion === 'unitario') {
-            if (!insumoUnitarioId) {
+            if (insumoNuevo && insumoUnitarioId) {
+                throw new Error('Selecciona un insumo existente o crea uno nuevo, no ambos.');
+            }
+            const insumoId = insumoNuevo
+                ? await crearInsumoEnTransaccion(exigirContextoTenant().client, { ...insumoNuevo, usuarioId })
+                : insumoUnitarioId;
+            if (!insumoId) {
                 throw new Error('Debes seleccionar el insumo del inventario para la venta unitaria.');
             }
-            const insumo = await getQuery(`SELECT id, nombre, costo_por_unidad, unidad_medida FROM insumos WHERE id = $1 AND activo = 1`, [insumoUnitarioId]);
+            const insumo = await getQuery(`SELECT id, nombre, costo_por_unidad, unidad_medida FROM insumos WHERE id = $1 AND activo = 1`, [insumoId]);
             if (!insumo) {
                 throw new Error('El insumo seleccionado para el producto unitario no existe o está inactivo.');
             }
             const costoInicial = Number(insumo.costo_por_unidad || 0);
 
             const resProd = await runQuery(
-                `INSERT INTO productos (nombre, precio, costo, categoria, unidad_medida, tipo_inventario, stock, stock_minimo, fecha_vencimiento)
-                 VALUES ($1, $2, $3, $4, 'unidades', 'receta', NULL, 0, NULL) RETURNING id`,
+                `INSERT INTO productos (nombre, precio, costo, categoria, unidad_medida, tipo_inventario)
+                 VALUES ($1, $2, $3, $4, 'unidades', 'receta') RETURNING id`,
                 [nombre.trim(), precioValidado, costoInicial, catFinal]
             );
             const productoId = resProd.lastID;
@@ -287,8 +252,8 @@ async function crearProductoConInsumos({
             }
 
             const resProd = await runQuery(
-                `INSERT INTO productos (nombre, precio, costo, categoria, unidad_medida, tipo_inventario, stock, stock_minimo, fecha_vencimiento)
-                 VALUES ($1, $2, 0, $3, 'unidades', 'receta', NULL, 0, NULL) RETURNING id`,
+                `INSERT INTO productos (nombre, precio, costo, categoria, unidad_medida, tipo_inventario)
+                 VALUES ($1, $2, 0, $3, 'unidades', 'receta') RETURNING id`,
                 [nombre.trim(), precioValidado, catFinal]
             );
             const productoId = resProd.lastID;
@@ -351,10 +316,9 @@ async function crearProductoConInsumos({
             const resProd = await runQuery(
                 `INSERT INTO productos (
                     nombre, precio, costo, categoria, unidad_medida, tipo_inventario,
-                    stock, stock_minimo, fecha_vencimiento,
                     limite_maximo_activo, limite_unidades_total, limite_unidades_restante,
                     fecha_inicio_vigencia, fecha_fin_vigencia
-                ) VALUES ($1, $2, 0, $3, 'unidades', 'combo', NULL, 0, NULL, $4, $5, $6, $7, $8) RETURNING id`,
+                ) VALUES ($1, $2, 0, $3, 'unidades', 'combo', $4, $5, $6, $7, $8) RETURNING id`,
                 [
                     nombre.trim(),
                     precioValidado,
@@ -405,109 +369,16 @@ async function crearProductoConInsumos({
                 tipo_inventario: 'combo'
             };
 
-        } else if (tipoComposicion === 'directo') {
-            const stockInicial = arguments[0].stockInicial !== undefined && arguments[0].stockInicial !== null && arguments[0].stockInicial !== ''
-                ? Number(numeroNoNegativo(arguments[0].stockInicial, 'El stock inicial del producto').toFixed(4))
-                : 0;
-            const costoInicial = arguments[0].costoInicial !== undefined && arguments[0].costoInicial !== null && arguments[0].costoInicial !== ''
-                ? Number(numeroNoNegativo(arguments[0].costoInicial, 'El costo unitario inicial').toFixed(4))
-                : 0;
-            const stockMinimo = arguments[0].stockMinimo !== undefined && arguments[0].stockMinimo !== null && arguments[0].stockMinimo !== ''
-                ? Number(numeroNoNegativo(arguments[0].stockMinimo, 'El stock mínimo').toFixed(4))
-                : 0;
-            const unidadMedida = arguments[0].unidadMedida && String(arguments[0].unidadMedida).trim() !== ''
-                ? String(arguments[0].unidadMedida).trim().toLowerCase()
-                : 'unidades';
-            const fechaVenc = arguments[0].fechaVencimiento && String(arguments[0].fechaVencimiento).trim() !== ''
-                ? String(arguments[0].fechaVencimiento).trim()
-                : null;
-            const usuarioId = arguments[0].usuarioId ? Number(arguments[0].usuarioId) : null;
-
-            const resProd = await runQuery(
-                `INSERT INTO productos (nombre, precio, costo, categoria, unidad_medida, tipo_inventario, stock, stock_minimo, fecha_vencimiento)
-                 VALUES ($1, $2, $3, $4, $5, 'directo', $6, $7, $8) RETURNING id`,
-                [nombre.trim(), precioValidado, costoInicial, catFinal, unidadMedida, stockInicial, stockMinimo, fechaVenc]
-            );
-            const productoId = resProd.lastID;
-
-            if (fechaVenc && stockInicial > 0) {
-                await runQuery(
-                    `INSERT INTO producto_lotes (producto_id, fecha_vencimiento, stock, costo_unitario, activo)
-                     VALUES ($1, $2, $3, $4, 1)`,
-                    [productoId, fechaVenc, stockInicial, costoInicial]
-                );
-            }
-
-            await runQuery(
-                `INSERT INTO movimientos_productos_directos (
-                    producto_id, usuario_id, tipo, cantidad, stock_resultante, costo_unitario, costo_promedio_resultante, monto_total, motivo
-                 ) VALUES ($1, $2, 'inventario_inicial', $3, $4, $5, $6, $7, 'Inventario inicial de creación')`,
-                [productoId, usuarioId, stockInicial, stockInicial, costoInicial, costoInicial, redondear2(stockInicial * costoInicial)]
-            );
-
-            return {
-                id: productoId,
-                nombre: nombre.trim(),
-                precio: precioValidado,
-                costo: costoInicial,
-                categoria: catFinal,
-                tipo_inventario: 'directo',
-                stock: stockInicial
-            };
-
-        } else {
+        } else if (tipoComposicion === 'libre') {
             // Venta libre / servicio sin insumo
             const resProd = await runQuery(
-                `INSERT INTO productos (nombre, precio, costo, categoria, unidad_medida, tipo_inventario, stock, stock_minimo, fecha_vencimiento)
-                 VALUES ($1, $2, 0, $3, 'unidades', 'libre', NULL, 0, NULL) RETURNING id`,
+                `INSERT INTO productos (nombre, precio, costo, categoria, unidad_medida, tipo_inventario)
+                 VALUES ($1, $2, 0, $3, 'unidades', 'libre') RETURNING id`,
                 [nombre.trim(), precioValidado, catFinal]
             );
             return { id: resProd.lastID, nombre: nombre.trim(), precio: precioValidado, costo: 0, categoria: catFinal };
         }
-    });
-}
-
-async function crearProducto(nombre, precio, costo = 0, categoria = '', stock = null, unidadMedida = 'unidades', stockMinimo = 0, fechaVencimiento = null, usuarioId = null) {
-    if (!nombre || String(nombre).trim() === '') {
-        throw new Error('El nombre del producto es obligatorio.');
-    }
-    const precioValidado = redondear2(numeroNoNegativo(precio, 'El precio del producto'));
-    const costoValidado = redondear2(numeroNoNegativo(costo ?? 0, 'El costo del producto'));
-    const stockValidado = (stock !== null && stock !== undefined && stock !== '')
-        ? redondear2(numeroNoNegativo(stock, 'El stock inicial del producto'))
-        : null;
-    const stockMinimoValidado = redondear2(numeroNoNegativo(stockMinimo ?? 0, 'El stock mínimo de alerta'));
-    const tipoInventario = stockValidado !== null ? 'directo' : 'libre';
-
-    return await enTransaccion(async () => {
-        const res = await runQuery(
-            `INSERT INTO productos (nombre, precio, costo, categoria, unidad_medida, tipo_inventario, stock, stock_minimo, fecha_vencimiento)
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
-            [nombre.trim(), precioValidado, costoValidado, categoria ? String(categoria).trim() : '', unidadMedida ? String(unidadMedida).trim().toLowerCase() : 'unidades', tipoInventario, stockValidado, stockMinimoValidado, fechaVencimiento || null]
-        );
-        const prodId = res.lastID;
-
-        if (tipoInventario === 'directo') {
-            const fechaVencLimpia = fechaVencimiento && String(fechaVencimiento).trim() !== ''
-                ? String(fechaVencimiento).trim()
-                : null;
-            if (fechaVencLimpia && stockValidado > 0) {
-                await runQuery(
-                    `INSERT INTO producto_lotes (producto_id, fecha_vencimiento, stock, costo_unitario, activo)
-                     VALUES ($1, $2, $3, $4, 1)`,
-                    [prodId, fechaVencLimpia, stockValidado, costoValidado]
-                );
-            }
-
-            await runQuery(
-                `INSERT INTO movimientos_productos_directos (
-                    producto_id, usuario_id, tipo, cantidad, stock_resultante, costo_unitario, costo_promedio_resultante, monto_total, motivo
-                 ) VALUES ($1, $2, 'inventario_inicial', $3, $4, $5, $6, $7, 'Inventario inicial de creación')`,
-                [prodId, usuarioId, stockValidado, stockValidado, costoValidado, costoValidado, redondear2(stockValidado * costoValidado)]
-            );
-        }
-
-        return prodId;
+        throw new Error('Modalidad no admitida. Para controlar stock, crea una reventa vinculada a un insumo.');
     });
 }
 
@@ -710,7 +581,7 @@ async function asignarModificadoresAProducto(productoId, grupoIds, adminId) {
 }
 
 async function obtenerProductos() {
-    const [productos, gruposModificadores, enlaces, todosInsumos, recetasTodas, componentesCombos, lotesActivos] = await Promise.all([
+    const [productos, gruposModificadores, enlaces, todosInsumos, recetasTodas, componentesCombos] = await Promise.all([
         allQuery(`
             SELECT p.*, (SELECT COUNT(*) FROM recetas WHERE producto_id = p.id)::int AS num_ingredientes,
                    limite.*
@@ -730,7 +601,7 @@ async function obtenerProductos() {
         `),
         obtenerGruposModificadores(true),
         allQuery(`SELECT producto_id, grupo_id FROM producto_grupos_modificadores`),
-        allQuery(`SELECT id, nombre, unidad_medida, stock_actual, costo_por_unidad FROM insumos WHERE activo = 1`),
+        allQuery(`SELECT id, nombre, unidad_medida, stock_actual, costo_por_unidad, fecha_vencimiento, stock_seguridad FROM insumos WHERE activo = 1`),
         allQuery(`
             SELECT r.producto_id, r.insumo_id, r.cantidad_requerida,
                    i.nombre as insumo_nombre, i.unidad_medida as insumo_unidad, i.costo_por_unidad as insumo_costo
@@ -740,16 +611,10 @@ async function obtenerProductos() {
         allQuery(`
             SELECT cc.combo_producto_id, cc.componente_producto_id, cc.cantidad,
                    p.nombre as componente_nombre, p.tipo_inventario as componente_tipo,
-                   p.stock as componente_stock, p.costo as componente_costo
+                   p.costo as componente_costo
             FROM combo_componentes cc
             INNER JOIN productos p ON cc.componente_producto_id = p.id
             WHERE p.activo = 1
-        `),
-        allQuery(`
-            SELECT id, producto_id, fecha_vencimiento, stock, costo_unitario
-            FROM producto_lotes
-            WHERE activo = 1 AND stock > 0
-            ORDER BY fecha_vencimiento ASC, id ASC
         `)
     ]);
 
@@ -758,18 +623,6 @@ async function obtenerProductos() {
     for (const e of enlaces) {
         if (!gruposPorProducto[e.producto_id]) gruposPorProducto[e.producto_id] = [];
         gruposPorProducto[e.producto_id].push(e.grupo_id);
-    }
-
-    const lotesPorProducto = {};
-    for (const l of lotesActivos) {
-        if (!lotesPorProducto[l.producto_id]) lotesPorProducto[l.producto_id] = [];
-        lotesPorProducto[l.producto_id].push({
-            id: l.id,
-            producto_id: l.producto_id,
-            fecha_vencimiento: l.fecha_vencimiento,
-            stock: Number(l.stock || 0),
-            costo_unitario: Number(l.costo_unitario || 0)
-        });
     }
 
     const mapaInsumos = new Map(todosInsumos.map((i) => [i.id, i]));
@@ -791,15 +644,13 @@ async function obtenerProductos() {
     const ahora = new Date();
 
     return productos.map((p) => {
-        let unidadesDisponibles = null;
+        let unidadesDisponibles = 0;
         let insumoLimitante = null;
         let estaVigente = true;
         let motivoNoVigente = null;
 
         if (p.tipo_inventario === 'libre') {
             unidadesDisponibles = Infinity;
-        } else if (p.tipo_inventario === 'directo') {
-            unidadesDisponibles = Math.floor(p.stock || 0);
         } else if (p.tipo_inventario === 'receta') {
             if (p.num_ingredientes === 0) {
                 unidadesDisponibles = 0;
@@ -831,23 +682,14 @@ async function obtenerProductos() {
                 unidadesDisponibles = 0;
                 insumoLimitante = 'Sin componentes definidos';
             } else {
-                // Sumar consumo total de insumos y stock directo requeridos por 1 unidad de combo
+                // Sumar el consumo de insumos de todos los componentes por unidad de combo.
                 const insumosRequeridosCombo = {};
-                const productosDirectosRequeridosCombo = {};
-
                 for (const comp of componentes) {
                     const prodComp = mapaProductosBase.get(comp.componente_producto_id);
                     const cantComp = Number(comp.cantidad || 0);
                     if (!prodComp) continue;
 
-                    if (prodComp.tipo_inventario === 'directo') {
-                        productosDirectosRequeridosCombo[prodComp.id] = {
-                            productoId: prodComp.id,
-                            nombre: prodComp.nombre,
-                            stock: Number(prodComp.stock || 0),
-                            requerido: Number(((productosDirectosRequeridosCombo[prodComp.id]?.requerido || 0) + cantComp).toFixed(4))
-                        };
-                    } else if (prodComp.tipo_inventario === 'receta') {
+                    if (prodComp.tipo_inventario === 'receta') {
                         const recs = recetasPorProducto[prodComp.id] || [];
                         for (const r of recs) {
                             const insumo = mapaInsumos.get(r.insumo_id);
@@ -872,18 +714,6 @@ async function obtenerProductos() {
                 let maxPorInventario = Infinity;
                 let limitanteDetectado = null;
 
-                // Evaluar limitantes directos
-                for (const pId in productosDirectosRequeridosCombo) {
-                    const info = productosDirectosRequeridosCombo[pId];
-                    if (info.requerido > 0) {
-                        const posible = Math.max(0, Math.floor(info.stock / info.requerido));
-                        if (posible < maxPorInventario) {
-                            maxPorInventario = posible;
-                            limitanteDetectado = `${info.nombre} (${info.stock} disponibles)`;
-                        }
-                    }
-                }
-
                 // Evaluar limitantes de insumos
                 for (const iId in insumosRequeridosCombo) {
                     const info = insumosRequeridosCombo[iId];
@@ -895,8 +725,6 @@ async function obtenerProductos() {
                         }
                     }
                 }
-
-                if (maxPorInventario === Infinity) maxPorInventario = 0;
 
                 // Aplicar restricción de límite máximo si está activo
                 if (Number(p.limite_maximo_activo) === 1) {
@@ -940,13 +768,15 @@ async function obtenerProductos() {
             componentes_combo: componentesPorCombo[p.id] || [],
             grupos_modificadores_ids: idsGrupos,
             grupos_modificadores: gruposAsignados,
-            lotes: p.tipo_inventario === 'directo' ? (lotesPorProducto[p.id] || []) : []
+            fecha_vencimiento: p.tipo_inventario === 'receta' && (recetasPorProducto[p.id] || []).length === 1
+                ? mapaInsumos.get(recetasPorProducto[p.id][0].insumo_id)?.fecha_vencimiento || null
+                : null,
         };
     });
 }
 
 /**
- * Actualiza los datos de un producto (nombre, precio, categoría, stock mínimo, recetas y combos).
+ * Actualiza los datos comerciales de un producto, sus recetas y sus componentes de combo.
  */
 async function actualizarProducto(productoId, datos = {}, usuarioId = null) {
     const prodId = Number(productoId);
@@ -1000,20 +830,11 @@ async function actualizarProducto(productoId, datos = {}, usuarioId = null) {
             }
         }
 
-        const stockMinimoInput = datos.stock_minimo !== undefined ? datos.stock_minimo : datos.stockMinimo;
-        const stockMinimoFinal = stockMinimoInput !== undefined
-            ? Number(numeroNoNegativo(stockMinimoInput, 'El stock mínimo').toFixed(4))
-            : Number(prod.stock_minimo || 0);
-
-        const fechaVencimientoFinal = datos.fecha_vencimiento !== undefined
-            ? datos.fecha_vencimiento
-            : (datos.fechaVencimiento !== undefined ? datos.fechaVencimiento : prod.fecha_vencimiento);
-
         await runQuery(
             `UPDATE productos
-             SET nombre = $1, precio = $2, categoria = $3, stock_minimo = $4, fecha_vencimiento = $5
-             WHERE id = $6`,
-            [nombreFinal, precioFinal, catFinal, stockMinimoFinal, fechaVencimientoFinal ? String(fechaVencimientoFinal).trim() : null, prodId]
+             SET nombre = $1, precio = $2, categoria = $3
+             WHERE id = $4`,
+            [nombreFinal, precioFinal, catFinal, prodId]
         );
 
         // Si es receta y se envían insumosReceta, reemplazar atómicamente y recalcular costos
@@ -1144,7 +965,7 @@ async function actualizarProducto(productoId, datos = {}, usuarioId = null) {
             }
         }
 
-        // Si otros combos contienen a este producto (directo o receta), recalcular sus costos
+        // Recalcular los combos que contienen este producto.
         await recalcularCostoCombosQueContienenProducto(prodId);
 
         return await getQuery(`SELECT * FROM productos WHERE id = $1`, [prodId]);
@@ -1190,11 +1011,9 @@ module.exports = {
     recalcularCostoCombosQueContienenProducto,
     recalcularCostoProductoPorReceta,
     asignarIngredienteReceta,
-    calcularDisponibilidadProducto,
     obtenerCategorias,
     crearCategoria,
     crearProductoConInsumos,
-    crearProducto,
     actualizarProducto,
     eliminarProducto,
     obtenerGruposModificadores,

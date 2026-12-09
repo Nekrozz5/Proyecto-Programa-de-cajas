@@ -6,7 +6,7 @@
  * 100% aislado (base PostgreSQL temporal):
  *  1. Setup inicial de usuarios (developer, admin, cajeros) y autenticación con rate limiting.
  *  2. Configuración del negocio, régimen tributario (IVA/IT), y estaciones físicas de caja.
- *  3. Creación de catálogo: Insumos métricos, recetas compuestas, modificadores, combos y lotes PEPS.
+ *  3. Creación de catálogo: insumos métricos, reventa 1:1, recetas, modificadores y combos.
  *  4. Compras con actualización de Costo Promedio Ponderado (CPP NIC 2) y Kardex.
  *  5. Operación de turno de caja:
  *     - Apertura con fondo inicial.
@@ -221,8 +221,8 @@ async function ejecutarSimulador(base) {
         // 1. Configuración de modalidades de inventario y flags de negocio por rol técnico/developer
         await q.guardarConfiguracionNegocio(ctx.devId, {
             nombreNegocio: 'Café & Bistro París',
-            modalidadNombre: 'Elaboración con Recetas y Lotes PEPS',
-            usaStockDirecto: true,
+            modalidadNombre: 'Elaboración con Recetas y Vencimiento Informativo',
+            usaStockDirecto: false,
             usaVencimiento: true,
             usaRecetasEnsamblaje: true,
             habilitaAppsComida: true,
@@ -278,7 +278,7 @@ async function ejecutarSimulador(base) {
     });
 
     // -----------------------------------------------------------------
-    // FASE 3: CATÁLOGO, INSUMOS, RECETAS, LOTES Y COMBOS
+    // FASE 3: CATÁLOGO, INSUMOS, RECETAS, VENCIMIENTO INFORMATIVO Y COMBOS
     // -----------------------------------------------------------------
     await simularPaso('CATALOGO', 'Crear Insumo: Café de Grano Especial (g)', async () => {
         return await q.crearInsumo('Café de Grano Especial', 'g', 1000, 0.05, 200, 2, null, 'Proveedor Los Yungas', ctx.adminId);
@@ -384,59 +384,53 @@ async function ejecutarSimulador(base) {
         }
     });
 
-    await simularPaso('CATALOGO', 'Crear Producto Directo con Lotes PEPS: Muffin Gourmet', async () => {
-        const prod = await q.crearProducto(
-            'Muffin Gourmet de Chocolate',
-            12.0, // precio
-            5.0,  // costo inicial
-            'Pastelería',
-            0,    // stock inicial
-            'unidades',
-            5,
-            null,
-            ctx.adminId
-        );
-        ctx.prodMuffinId = prod;
-        return prod;
+    await simularPaso('CATALOGO', 'Crear reventa Muffin Gourmet 1:1', async () => {
+        const prod = await q.crearProductoConInsumos({
+            nombre: 'Muffin Gourmet de Chocolate', precio: 12, categoria: 'Pastelería',
+            tipoComposicion: 'unitario',
+            usuarioId: ctx.adminId,
+            insumoNuevo: { nombre: 'Muffin físico', unidadMedida: 'unidades', stockInicial: 0, costoPorUnidad: 5, stockSeguridad: 5 }
+        });
+        ctx.prodMuffinId = prod.id;
+        ctx.insMuffinId = (await getSql('SELECT insumo_id FROM recetas WHERE producto_id = $1', [prod.id])).insumo_id;
+        return prod.id;
     }, {
         validar: async (id) => {
             const p = await getSql('SELECT * FROM productos WHERE id = $1', [id]);
-            return { ok: !!p && p.tipo_inventario === 'directo', motivo: `Producto directo creado (ID ${id})` };
+            return { ok: !!p && p.tipo_inventario === 'receta', motivo: `Reventa creada (ID ${id})` };
         }
     });
 
-    await simularPaso('CATALOGO', 'Ingreso de Lote A de Muffin (Vence en 3 días - 10 unidades)', async () => {
+    await simularPaso('CATALOGO', 'Compra de Muffin con fecha informativa (10 unidades)', async () => {
         const fechaCercana = new Date(Date.now() + 3 * 86400000).toISOString().split('T')[0];
-        ctx.fechaLoteA = fechaCercana;
-        return await q.registrarCompraProductoDirecto(ctx.prodMuffinId, 10, 50.0, fechaCercana, {
+        ctx.fechaVencimientoA = fechaCercana;
+        return await q.registrarCompraInsumo(ctx.insMuffinId, 10, 50.0, 'Compra muffin', null, {
             conFactura: true,
-            nroFacturaCompra: 'F-LOTE-A'
-        });
+            nroFacturaCompra: 'F-VENC-A'
+        }, fechaCercana);
     }, {
         validar: async () => {
-            const lote = await getSql('SELECT * FROM producto_lotes WHERE producto_id = $1 AND fecha_vencimiento = $2', [ctx.prodMuffinId, ctx.fechaLoteA]);
-            ctx.loteAId = lote?.id;
+            const insumo = await getSql('SELECT stock_actual, fecha_vencimiento FROM insumos WHERE id = $1', [ctx.insMuffinId]);
             return {
-                ok: !!lote && Number(lote.stock) === 10,
-                motivo: `Lote A creado (ID ${lote?.id}) con 10 unidades a vencer el ${ctx.fechaLoteA}.`
+                ok: !!insumo && Number(insumo.stock_actual) === 10 && insumo.fecha_vencimiento === ctx.fechaVencimientoA,
+                motivo: `Saldo de 10 unidades con fecha informativa ${ctx.fechaVencimientoA}.`
             };
         }
     });
 
-    await simularPaso('CATALOGO', 'Ingreso de Lote B de Muffin (Vence en 30 días - 20 unidades)', async () => {
+    await simularPaso('CATALOGO', 'Reposición de Muffin con fecha posterior (20 unidades)', async () => {
         const fechaLejana = new Date(Date.now() + 30 * 86400000).toISOString().split('T')[0];
-        ctx.fechaLoteB = fechaLejana;
-        return await q.registrarCompraProductoDirecto(ctx.prodMuffinId, 20, 100.0, fechaLejana, {
+        ctx.fechaVencimientoB = fechaLejana;
+        return await q.registrarCompraInsumo(ctx.insMuffinId, 20, 100.0, 'Reposición muffin', null, {
             conFactura: true,
-            nroFacturaCompra: 'F-LOTE-B'
-        });
+            nroFacturaCompra: 'F-VENC-B'
+        }, fechaLejana);
     }, {
         validar: async () => {
-            const prod = await getSql('SELECT stock FROM productos WHERE id = $1', [ctx.prodMuffinId]);
-            const lotes = await allSql('SELECT * FROM producto_lotes WHERE producto_id = $1', [ctx.prodMuffinId]);
+            const insumo = await getSql('SELECT stock_actual, fecha_vencimiento FROM insumos WHERE id = $1', [ctx.insMuffinId]);
             return {
-                ok: Number(prod.stock) === 30 && lotes.length === 2,
-                motivo: `Stock consolidado: ${prod.stock} unidades distribuidas en 2 lotes.`
+                ok: Number(insumo.stock_actual) === 30 && insumo.fecha_vencimiento === ctx.fechaVencimientoA,
+                motivo: `Stock consolidado: ${insumo.stock_actual} unidades; fecha más próxima ${insumo.fecha_vencimiento}.`
             };
         }
     });
@@ -506,7 +500,7 @@ async function ejecutarSimulador(base) {
         }
     });
 
-    await simularPaso('VENTAS', 'Venta 2: Pago por QR bancario (1 Muffin = Bs 12) con consumo PEPS automático', async () => {
+    await simularPaso('VENTAS', 'Venta 2: Pago por QR bancario (1 Muffin = Bs 12)', async () => {
         return await q.registrarVentaCompleta(
             ctx.cajaId,
             [{ productoId: ctx.prodMuffinId, cantidad: 1 }],
@@ -518,14 +512,14 @@ async function ejecutarSimulador(base) {
     }, {
         validar: async (v) => {
             ctx.venta2Id = v.movimientoId || v.id;
-            const loteA = await getSql('SELECT stock FROM producto_lotes WHERE id = $1', [ctx.loteAId]);
+            const insumo = await getSql('SELECT stock_actual FROM insumos WHERE id = $1', [ctx.insMuffinId]);
             const movPago = await getSql('SELECT * FROM movimientos_pagos WHERE movimiento_id = $1', [ctx.venta2Id]);
 
-            const pepsOk = Number(loteA.stock) === 9; // De 10 a 9
+            const saldoOk = Number(insumo.stock_actual) === 29;
             const qrOk = movPago.metodo_pago === 'qr' && Number(movPago.monto) === 12.0;
             return {
-                ok: pepsOk && qrOk,
-                motivo: `Venta QR de Bs 12.00 imputada a Lote A por PEPS (Stock restante Lote A: ${loteA.stock} unid).`
+                ok: saldoOk && qrOk,
+                motivo: `Venta QR de Bs 12.00; saldo de Muffin: ${insumo.stock_actual} unidades.`
             };
         }
     });
@@ -759,17 +753,6 @@ async function ejecutarSimulador(base) {
         }
     });
 
-    await simularPaso('AUDITORIA', 'Verificar Integridad Algebraica de Kardex de Productos Directos', async () => {
-        return await q.verificarIntegridadKardexDirecto();
-    }, {
-        validar: async (diagnosticos) => {
-            return {
-                ok: diagnosticos.integridadOk === true && diagnosticos.totalDescuadres === 0,
-                motivo: `Descuadres detectados: ${diagnosticos.totalDescuadres}.`
-            };
-        }
-    });
-
     await simularPaso('AUDITORIA', 'Verificar lectura de tablas y validez de índices PostgreSQL', async () => {
         const tablas = await allSql(`
             SELECT c.relname AS nombre, pg_relation_size(c.oid) >= 0 AS legible
@@ -812,7 +795,7 @@ async function ejecutarSimulador(base) {
         })
     });
 
-    await simularPaso('REPORTES', 'Generación de Libro Contable Excel (10 hojas) en Memoria', async () => {
+    await simularPaso('REPORTES', 'Generación de Libro Contable Excel (9 hojas) en Memoria', async () => {
         return await q.generarReporteExcel(ctx.cajaId);
     }, {
         validar: async (buffer) => {
@@ -820,8 +803,8 @@ async function ejecutarSimulador(base) {
             await libro.xlsx.load(buffer);
             const tamanioKb = buffer ? (buffer.byteLength / 1024).toFixed(1) : 0;
             return {
-                ok: libro.worksheets.length === 10 && buffer.byteLength > 5000,
-                motivo: `Libro Excel .xlsx binario compilado exitosamente (${tamanioKb} KB con 10 hojas contables completas).`
+                ok: libro.worksheets.length === 9 && buffer.byteLength > 5000,
+                motivo: `Libro Excel .xlsx binario compilado exitosamente (${tamanioKb} KB con 9 hojas contables completas).`
             };
         }
     });
@@ -890,7 +873,7 @@ async function ejecutarSimulador(base) {
 conBasesPostgres(['operativa'], async ({ operativa }, plan) => {
     await ejecutarMigracionesEnPool(operativa);
     await ejecutarConContextoTenant(contextoOperativo(operativa), () => ejecutarSimulador(plan.operativa.base));
-    if (contadores.total !== 37 || contadores.ok !== 37) process.exitCode = 1;
+    if (contadores.total !== 36 || contadores.ok !== 36) process.exitCode = 1;
 }).catch((error) => {
     const detalle = error.code ? ` (${error.code})` : '';
     console.error(`Fallo estructural del simulador PostgreSQL${detalle}.`);

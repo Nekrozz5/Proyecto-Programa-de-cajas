@@ -11,7 +11,7 @@ Este documento describe la arquitectura del sistema POS y Control de Cajas en AW
 - **Base de Datos:** PostgreSQL con el cliente `pg` y SQL parametrizado (`$1`, `$2`, etc.). El registro central y las bases operativas de los negocios tienen pools separados.
 - **Autenticación y Criptografía:** JWT firmado con `jose` (`^6.2.17`) en cookies `HttpOnly` (`pos_session`) y hash de contraseñas con `bcryptjs` (`^3.0.3`) (10 rondas de salt).
 - **Reportes y Visualización:**
-  - `exceljs` (`^4.4.0`): Generación en servidor de libros Excel `.xlsx` con 10 hojas contables y de auditoría.
+  - `exceljs` (`^4.4.0`): Generación en servidor de libros Excel `.xlsx` con 9 hojas contables y de auditoría.
   - `jspdf` (`^4.2.1`) y `jspdf-autotable` (`^5.0.9`): Generación en cliente de reportes PDF de balance fiscal, arqueo ciego y auditoría de turno.
   - `recharts` (`^3.10.1`): Gráficos interactivos de métricas financieras en `/admin` (flujo horario, balance de 7 días, top productos, métodos de pago).
 - **Servicio de Notificaciones:** `nodemailer` (`^10.5.0`): Envíos SMTP en segundo plano con plantilla HTML ejecutiva, configuración dinámica en BD (`configuracion_smtp`), verificación de destinatarios (`notificacion_destinatarios`) y libro Excel `.xlsx` adjunto en caliente.
@@ -49,7 +49,7 @@ El sistema implementa una arquitectura en capas limpias que separa la interfaz v
 │   │   ├── configuracion/page.js     # Subruta: Configuración fiscal, SMTP y parámetros del negocio
 │   │   ├── exportacion/page.js       # Subruta: Descarga de reportes contables Excel/PDF
 │   │   └── _components/              # Componentes modulares administrativos:
-│   │       ├── TabCatalogo.js        # Gestión de catálogo, combos, lotes y modificadores
+│   │       ├── TabCatalogo.js        # Gestión de catálogo, combos y modificadores
 │   │       ├── TabTurnosArqueos.js   # Historial de turnos, arqueos, reaperturas y auditoría
 │   │       ├── TabUsuariosCajas.js   # ABM de cajeros, estaciones físicas y permisos
 │   │       ├── TabKardex.js          # Kardex detallado e integridad matemática
@@ -66,7 +66,7 @@ El sistema implementa una arquitectura en capas limpias que separa la interfaz v
 │       ├── pos/page.js               # Subruta: Terminal táctil de cobro, categorías y carrito
 │       ├── movimientos/page.js       # Subruta: Historial de movimientos del turno e ingresos/egresos
 │       ├── _components/              # Componentes visuales atómicos del POS:
-│       │   ├── CatalogoProductos.js  # Grilla táctil de productos, buscador y selector de lotes
+│       │   ├── CatalogoProductos.js  # Grilla táctil de productos y buscador
 │       │   ├── CarritoVenta.js       # Carrito reactivo con cálculo de totales y descuentos
 │       │   ├── ModalCobro.js         # Modal multi-método (Efectivo, QR, Mixto, PedidosYa, Yango)
 │       │   ├── ModalModificadores.js # Modal de personalización de recetas y complementos
@@ -97,7 +97,7 @@ El sistema implementa una arquitectura en capas limpias que separa la interfaz v
 │   │   ├── cajas.repo.js             # Terminales físicas, turnos, arqueos y reaperturas
 │   │   ├── catalogo.repo.js          # Catálogo, categorías, recetas, modificadores y combos
 │   │   ├── configuracion.repo.js     # Parámetros del negocio, régimen fiscal y SMTP dinámico
-│   │   ├── inventario.repo.js        # Kardex de productos directos, insumos, compras RCV y mermas
+│   │   ├── inventario.repo.js        # Kardex único de insumos, compras RCV y mermas
 │   │   ├── reportes.repo.js          # Extracción de estadísticas y generación de libro Excel
 │   │   ├── ventas.repo.js            # Ventas, pagos multi-método, snapshot fiscal y anulaciones
 │   │   └── index.js                  # Barrel de repositorios
@@ -117,7 +117,7 @@ El sistema implementa una arquitectura en capas limpias que separa la interfaz v
 │   └── icons/                        # Iconos para PWA y dispositivos móviles
 ├── scripts/
 │   ├── backup-postgres.js            # Respaldo lógico por tenant con pg_dump
-│   └── seed_cafeteria.js             # Sembrado integral con catálogo, lotes, fiscal y Kardex
+│   └── seed_cafeteria.js             # Sembrado integral con catálogo, fiscal y Kardex de insumos
 └── tests/
     ├── postgres-*.test.js           # Integración, migraciones y aislamiento PostgreSQL
     ├── simulador_integral.js         # Simulador integral de flujo comercial automatizado
@@ -146,7 +146,7 @@ El sistema implementa una arquitectura en capas limpias que separa la interfaz v
 
 - `database/postgres.js` mantiene un pool por URL. `CONTROL_DATABASE_URL` apunta al registro de tenants y `TENANT_DATABASE_URLS_JSON` resuelve la conexión operativa por UUID o slug.
 - `database/migraciones-control.js` prepara `control_tenants`. `database/migraciones-tenant.js` aplica las versiones pendientes en cada base operativa. El DDL y las entradas en `schema_migrations` se confirman en una misma transacción.
-- El esquema operativo reúne configuración, usuarios y dispositivos POS, cajas y turnos, catálogo y recetas, ventas y pagos, Kardex y lotes, fiscalidad, SMTP y notificaciones. PostgreSQL aplica las claves foráneas, restricciones e índices de las migraciones.
+- El esquema operativo reúne configuración, usuarios y dispositivos POS, cajas y turnos, catálogo y recetas, ventas y pagos, Kardex de insumos, presentaciones y vencimiento informativo, fiscalidad, SMTP y notificaciones. PostgreSQL aplica las claves foráneas, restricciones e índices de las migraciones.
 - `npm run provision:tenant -- <slug>` ejecuta las migraciones e inicializa el negocio registrado. Después de confirmar la base operativa, actualiza la versión en el registro central.
 - Los reportes agrupan los instantes de PostgreSQL por día en `America/La_Paz`. El aislamiento y la resolución de conexiones se detallan en [Arquitectura multi-negocio](ARQUITECTURA_MULTI_TENANT.md).
 
@@ -187,20 +187,14 @@ El sistema implementa una arquitectura en capas limpias que separa la interfaz v
 - **Fuente de verdad:** `movimientos_pagos` almacena el desglose por método de pago para cada venta.
 - **Cálculo de cambio:** Cuando un cliente realiza un pago mixto y entrega un billete mayor para la porción en efectivo, el sistema calcula el cambio exclusivamente sobre la parte en efectivo.
 
-### F. Kardex Cronológico Dual y NIC 2 (Costo Promedio Ponderado)
-- **Kardex de Productos Directos (`movimientos_productos_directos`):** Registra `inventario_inicial`, `compra`, `venta`, `merma`, `reingreso_anulacion` y `ajuste`, manteniendo `stock_resultante` y `costo_promedio_resultante`.
-- **Kardex de Insumos de Receta (`movimientos_insumos`):** Registra todos los consumos por ventas de recetas, combos, compras y mermas. Preserva hasta 6 decimales de precisión en el costo unitario de insumos métricos (ej. `0.0015 Bs/ml`).
-- **Auditoría Matemática de Integridad:** Las funciones `verificarIntegridadKardexDirecto()` y `verificarIntegridadKardexInsumos()` comprueban algebraicamente que la sumatoria histórica de movimientos coincida exactamente con el stock actual y el último saldo de Kardex, detectando cualquier inconsistencia con 0 descuadres tolerados.
-
-### G. Trazabilidad de Vencimientos por Lote y Política PEPS (v12)
-- **Tabla `producto_lotes`:** Almacena cada partida de productos directos con fecha de vencimiento, stock y costo unitario.
-- **Descuento Atómico y Salida PEPS (FIFO):**
-  - *Selección manual de lote:* El cajero puede vender seleccionando un lote concreto en el POS.
-  - *Política Automática PEPS:* Si no se especifica lote, el motor consume automáticamente los lotes más próximos a caducar (`ORDER BY fecha_vencimiento ASC, id ASC`).
-  - *Validación concurrente:* `WHERE id = ? AND stock >= ?` previene existencias negativas.
+### F. Kardex Único y NIC 2 (Costo Promedio Ponderado)
+- **Stock físico:** `insumos` es la única entidad que mantiene existencias; productos de reventa enlazan a un insumo mediante una receta 1:1.
+- **Kardex (`movimientos_insumos`):** registra inventario inicial, compras, consumo por venta, mermas, ajustes, reingresos por anulación y reversos de compra. Conserva la cantidad en unidad base, `stock_resultante`, snapshots de costo y presentaciones de entrada.
+- **Auditoría matemática:** `verificarIntegridadKardexInsumos()` comprueba que movimientos y saldo vigente coincidan.
+- **Vencimiento informativo:** `insumos.fecha_vencimiento` alimenta el radar; no representa lotes físicos ni determina FEFO.
 
 ### H. Combos, Promociones y Modificadores de Receta (v7-v8)
-- **Combos (`combo_componentes`):** Descuento atómico de stock de componentes directos e insumos de recetas, con costeo dinámico en cascada, vigencia temporal y modos con o sin límite de unidades.
+- **Combos (`combo_componentes`):** Descuento atómico de insumos requeridos por componentes de recetas, con costeo dinámico en cascada, vigencia temporal y modos con o sin límite de unidades.
 - **Modificadores (`grupos_modificadores`):** Reemplazos inteligentes de insumos (sustitución atómica sin descontar el insumo base), adición de extras y modificadores operativos, congelados en `detalle_movimientos_modificadores`.
 
 ---
@@ -221,7 +215,7 @@ La configuración dinámica se mantiene por negocio. La contraseña guardada des
 
 ---
 
-## 7. Reportes Contables y Auditoría (Excel 10 Hojas y PDF Fiscal)
+## 7. Reportes Contables y Auditoría (Excel 9 Hojas y PDF Fiscal)
 
 - **Libro Excel `.xlsx` (`server/repositories/reportes.repo.js` con `exceljs`):** Servido desde `GET /api/reportes?formato=xlsx`:
   1. *Movimientos:* Registro cronológico completo de ingresos y egresos.
@@ -230,10 +224,9 @@ La configuración dinámica se mantiene por negocio. La contraseña guardada des
   4. *Rentabilidad por Producto:* Unidades vendidas, ingresos netos, costo total y margen porcentual.
   5. *Compras y Mermas:* Entradas con crédito fiscal y salidas por desperdicio.
   6. *Inventario Kardex:* Resumen consolidado de existencias y valorización.
-  7. *Kardex Productos:* Trazabilidad cronológica de productos directos.
-  8. *Kardex Insumos:* Trazabilidad cronológica de insumos con saldos acumulados.
-  9. *Historial Anulaciones:* Auditoría de tickets cancelados con responsable y motivo.
-  10. *Resumen Contable:* Balance general y liquidación impositiva.
+  7. *Kardex Insumos:* Kardex cronológico único con saldos acumulados.
+  8. *Historial Anulaciones:* Auditoría de tickets cancelados con responsable y motivo.
+  9. *Resumen Contable:* Balance general y liquidación impositiva.
 - **Reporte PDF de Auditoría de Caja (`app/admin/exportarPDF.js` con `jspdf`):** Resumen financiero de la caja auditada, desglose por método de pago, liquidación de impuestos (Débito IVA, IT, Crédito Fiscal IVA en compras/egresos), arqueo ciego y detalle de movimientos.
 
 ---

@@ -141,7 +141,7 @@ export default function TabResumen({
                             <p className="text-amber-800/90 text-xs mt-0.5 truncate">
                                 {[
                                     itemsReposicion.length > 0 ? `${itemsReposicion.length} artículo(s) con stock crítico/agotado` : null,
-                                    alertasVencimiento.length > 0 ? `${alertasVencimiento.length} lote(s) con vencimiento urgente` : null
+                                    alertasVencimiento.length > 0 ? `${alertasVencimiento.length} insumo(s) con vencimiento urgente` : null
                                 ].filter(Boolean).join(' • ')}
                             </p>
                         </div>

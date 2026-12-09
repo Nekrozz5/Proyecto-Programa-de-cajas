@@ -1,6 +1,6 @@
 # Checklist de Pruebas Funcionales y de Concurrencia
 
-Lista de verificación manual para validar arranque, seguridad, control de caja, stock atómico, arqueo ciego, recetas, modificadores, combos, régimen fiscal, pagos mixtos, Kardex dual cronológico, anulaciones, multicaja, reportes y notificaciones en AWS.
+Lista de verificación manual para validar arranque, seguridad, control de caja, stock atómico, arqueo ciego, recetas, modificadores, combos, régimen fiscal, pagos mixtos, Kardex único de insumos, anulaciones, multicaja, reportes y notificaciones en AWS.
 
 ## Suite automatizada sobre PostgreSQL
 
@@ -21,7 +21,7 @@ operación, reportes y aislamiento), `simular` (flujo comercial y auditoría) y
 
 ## 1. Arranque y Migraciones
 - [ ] Aprovisiona un tenant de pruebas, inicia `npm run dev` y abre su subdominio.
-- [ ] Repite el aprovisionamiento y verifica que `schema_migrations` conserva una fila por versión y que los datos operativos permanecen intactos.
+- [ ] Repite el aprovisionamiento y verifica que `schema_migrations` conserva una fila por versión. La migración 9 elimina las estructuras de inventario directo y lotes; aplícala solo sobre tenants de prueba ya recreados o resembrados.
 
 ## 2. Seguridad y Sesión
 - [ ] Inicia sesión con una clave correcta y luego con una incorrecta. Después de 5 fallos seguidos debe bloquear temporalmente por rate limiting.
@@ -39,11 +39,11 @@ operación, reportes y aislamiento), `simular` (flujo comercial y auditoría) y
 - [ ] Con la caja cerrada, entra como cajero y abre un nuevo turno: debe permitirlo y asignar un número de turno correlativo.
 
 ## 4. Stock y Concurrencia
-- [ ] Crea un producto directo con stock `3`.
-- [ ] Vende `4`: debe ser rechazado por falta de stock.
-- [ ] Vende el mismo producto en dos líneas del carrito (`2 + 2 = 4`): la validación atómica total debe rechazarlo.
+- [ ] Registra una compra de un artículo de reventa por su presentación (p. ej. una caja de 24 unidades) y confirma que el saldo del insumo aumente en unidades base.
+- [ ] Intenta vender más unidades de las disponibles: debe rechazarse por falta de stock.
+- [ ] Vende el mismo artículo en dos líneas del carrito y confirma que la validación agrupe el consumo antes del descuento.
 - [ ] Venta de dos productos donde el segundo no tiene stock suficiente: la transacción debe hacer rollback completo y no descontar el primero.
-- [ ] Abre la pantalla de venta en dos pestañas del navegador e intenta vender la última unidad disponible en ambas casi al mismo tiempo: solo una debe completarse (descuento atómico con una condición parametrizada sobre el stock).
+- [ ] Intenta vender la última unidad disponible desde dos pestañas: solo una venta debe completarse por el descuento atómico del insumo.
 
 ## 5. Efectivo, Cambio y Arqueo Ciego
 - [ ] Venta de `25 Bs` recibiendo `50 Bs`: el cálculo reactivo debe indicar un cambio de `25 Bs`.
@@ -57,7 +57,7 @@ operación, reportes y aislamiento), `simular` (flujo comercial y auditoría) y
 - [ ] Crea un insumo en kilogramos y asigna una receta en gramos a un producto; realiza una venta y comprueba el descuento exacto de la masa del insumo.
 - [ ] Costo Promedio Ponderado (NIC 2): registra una compra de `10 kg` a `10 Bs/kg` y luego otra compra de `10 kg` a `20 Bs/kg`. El costo unitario del insumo debe quedar en `15 Bs/kg` y el costo calculado de las recetas vinculadas debe actualizarse en cascada.
 - [ ] Intenta vender una cantidad que exceda la disponibilidad del insumo limitante: la venta debe ser rechazada sin alterar el inventario.
-- [ ] Intenta asignar una receta a un producto directo que posee stock: el sistema debe impedirlo con un mensaje claro.
+- [ ] Crea una reventa: debe quedar vinculada a un insumo mediante una receta 1:1; no debe existir una modalidad de producto con stock propio.
 
 ## 7. Anulación de Ventas (Prueba Crítica)
 - [ ] Vende un producto con receta y toma nota del stock del insumo antes y después.
@@ -73,7 +73,7 @@ operación, reportes y aislamiento), `simular` (flujo comercial y auditoría) y
 - [ ] Intenta desactivar la única caja física activa del establecimiento: el sistema debe bloquear la operación para garantizar que siempre exista al menos una estación disponible.
 
 ## 9. Reportes y Exportación Multiformato
-- [ ] En `/admin`, ingresa a la sección de reportes y descarga el reporte en formato **Excel (`.xlsx`)**: verifica que contenga las 10 hojas contables completas con costos congelados, prorrateo de descuentos y Kardex detallado.
+- [ ] En `/admin`, ingresa a la sección de reportes y descarga el reporte en formato **Excel (`.xlsx`)**: verifica que contenga las 9 hojas contables completas con costos congelados, prorrateo de descuentos y Kardex detallado.
 - [ ] En la auditoría de un turno específico, haz clic en **"Exportar PDF"**: verifica que el documento se genere correctamente con el resumen financiero, liquidación de impuestos (Débito IVA, IT, Crédito Fiscal) y tabla de movimientos.
 - [ ] Descarga el reporte en formato **CSV** y confirma que se abra con la estructura de columnas esperada.
 - [ ] Valida que los gráficos interactivos de Recharts en `/admin` (7 días, flujo por hora, top productos y métodos de pago) reflejen los datos reales de ventas sin incluir anulaciones.
@@ -112,10 +112,10 @@ Ejecuta estos casos manuales desde un navegador contra un negocio de prueba en A
   - En la vista de mostrador (`/caja`), prueba activar varias categorías simultáneamente o escribir en el buscador: comprueba que el listado de productos y los contadores se actualicen reactivamente y que el filtro se reinicie automáticamente tras registrar la venta.
 
 ## 13. Combos y Promociones con Descuento Atómico de Inventario y Límites (v8)
-- [ ] **Creación de Combo:** En `/admin` (pestaña Combos), crea un combo que combine un producto directo y un producto por receta (ej. "Combo Desayuno" = Cappuccino + Croissant). Verifica que el costo del combo se calcule dinámicamente como la suma de los costos de sus componentes.
+- [ ] **Creación de Combo:** En `/admin` (pestaña Combos), crea un combo que combine una receta y una reventa 1:1 (ej. "Combo Desayuno" = Cappuccino + Croissant vinculado a un insumo). Verifica que el costo del combo se calcule dinámicamente como la suma de los costos de sus componentes.
 - [ ] **Modo con Límite de Unidades:** Configura un combo con límite máximo activo de 5 unidades. Realiza ventas y confirma que el contador regresivo disminuya y que, al llegar a 0, el combo se bloquee automáticamente en el POS impidiendo sobreventas.
 - [ ] **Vigencia Temporal:** Configura una promoción con fecha de inicio futura: verifica que no aparezca habilitada en el POS hasta que se alcance dicha fecha.
-- [ ] **Descomposición Atómica y Anulación:** Vende un combo y comprueba que se descuenten tanto los componentes directos como los insumos de las recetas. Al anular el ticket, verifica que tanto el stock de los componentes como el contador de unidades restantes del combo se reintegren atómicamente.
+- [ ] **Descomposición Atómica y Anulación:** Vende un combo y comprueba que se descuenten los insumos de todos los componentes. Al anular el ticket, verifica que el stock de los insumos y el contador de unidades restantes del combo se reintegren atómicamente.
 
 ## 14. Régimen Tributario, Facturación y Snapshot Fiscal Inmutable (v9-v10)
 - [ ] **Configuración Contable:** En `/admin` (pestaña Configuración), conmuta entre Régimen Simplificado y Régimen General: comprueba que en Simplificado el sistema impida terminantemente emitir facturas fiscales.
@@ -128,23 +128,19 @@ Ejecuta estos casos manuales desde un navegador contra un negocio de prueba en A
 - [ ] **Cambio sobre Porción en Efectivo:** En una comanda de `30 Bs` con `10 Bs` en efectivo y `20 Bs` en QR, ingresa un billete recibido de `50 Bs`: el sistema debe calcular el cambio de `40 Bs` (`50 - 10`), sin restar la porción cubierta por QR.
 - [ ] **Descuento Comercial y Prorrateo de Centavos:** Aplica un descuento de `5 Bs` a un ticket con 3 productos de precios distintos. En la base de datos o en el libro Excel (hoja *Detalle Ventas (CMV)*), verifica que el descuento se haya distribuido proporcionalmente entre las líneas y que la suma de ingresos netos coincida al centavo con el total cobrado.
 
-## 16. Kardex Cronológico Dual y Auditoría de Integridad (v11)
-- [ ] **Kardex de Productos Directos:** Registra compras, ventas y una merma de un producto directo. Abre la pestaña Kardex en `/admin` y verifica que cada fila refleje el `stock_resultante` y el `costo_promedio_resultante`.
+## 16. Kardex Único y Auditoría de Integridad (v11-v9)
 - [ ] **Kardex de Insumos Métricos:** Revisa el Kardex de un insumo medido en mililitros o gramos (ej. Café en grano o Leche). Confirma que los costos unitarios preserven hasta 6 decimales sin truncamientos a 0.
 - [ ] **Compras de Insumos con Respaldo Fiscal:** Registra una compra de insumos con proveedor, NIT y N° Factura: confirma que aparezca en el Kardex y sume al Crédito Fiscal IVA de la hoja *Resumen Contable* de Excel y del PDF.
-- [ ] **Auditoría Matemática Automática:** En la consola o ejecutando `npm run seed`, verifica que las funciones `verificarIntegridadKardexDirecto()` y `verificarIntegridadKardexInsumos()` reporten `integridadOk: true` con 0 descuadres.
+- [ ] **Auditoría Matemática Automática:** En la consola o ejecutando `npm run seed`, verifica que `verificarIntegridadKardexInsumos()` reporte `integridadOk: true` con 0 descuadres.
 
-## 17. Trazabilidad de Lotes, Vencimientos y Política PEPS (v12)
-- [ ] **Creación de Producto con Lote Inicial:** Crea un producto directo con stock inicial y fecha de vencimiento configurada: comprueba que se inserte automáticamente una fila en `producto_lotes` asociada al producto con el stock y costo inicial.
-- [ ] **Entrada de Mercadería por Lote en Compras:** Registra una compra de producto directo indicando una fecha de vencimiento específica: verifica que se actualice o genere el lote en `producto_lotes` y que el stock global del producto incremente en consonancia.
-- [ ] **Venta con Selección de Lote Específico en POS:** En la pantalla de cobro `/caja/pos`, añade un producto con lotes al carrito y selecciona manualmente un lote específico: realiza la venta y verifica que el stock del lote seleccionado se decremente con precisión.
-- [ ] **Venta Automática con Política PEPS (FIFO):** Realiza una venta sin seleccionar lote específico sobre un producto con múltiples lotes (ej. Lote A vence en 5 días con 2 unidades, Lote B vence en 30 días con 5 unidades). Al vender 3 unidades, comprueba que el motor consuma primero las 2 unidades del Lote A y la unidad restante del Lote B (`ORDER BY fecha_vencimiento ASC, id ASC`).
-- [ ] **Control de Concurrencia y Sobreventas por Lote:** Intenta vender una cantidad que exceda el stock disponible del lote específico seleccionado: el servidor debe rechazar la transacción con un mensaje descriptivo indicando el stock restante en dicho lote.
-- [ ] **Mermas por Lote Vencido:** Registra una merma seleccionando un lote vencido o dañado: verifica que se descuenten las unidades del lote en `producto_lotes`, del stock global de `productos` y que quede debidamente asentado en el Kardex con motivo obligatorio.
-- [ ] **Navegación Modular por Subrutas y Contextos Compartidos:** Navega entre `/admin/resumen`, `/admin/catalogo`, `/admin/insumos`, `/admin/arqueos` y `/caja/pos`, `/caja/movimientos`: confirma que la navegación sea instantánea, que el estado de sesión y contexto se preserve de forma fluida a través de `AdminContext` y `CajaContext`, y que el componente `password-input` funcione correctamente con toggle de visibilidad.
+## 17. Presentaciones y Vencimiento Informativo
+- [ ] Define una presentación (p. ej. bote de café de 170 g), compra 1 presentación y confirma que el saldo aumente 170 g y el Kardex conserve el factor y nombre usados.
+- [ ] Registra una merma de una presentación cerrada; confirma que el saldo disminuya en unidad base y que CPP no cambie.
+- [ ] Cuenta envases cerrados enteros y sueltos; comprueba que el movimiento de ajuste guarde el desglose y el delta en unidad base.
+- [ ] Declara vencimientos en compras sucesivas: con saldo previo positivo debe conservarse la fecha más próxima; con saldo previo cero debe tomar la fecha nueva. El radar informa fechas, sin selector de lote ni FEFO.
 
 ## 18. Respaldo Fiscal RCV SIAT en Compras (v13)
-- [ ] **Registro de Compra de Mercadería con Datos RCV:** Registra una compra de insumos o productos directos completando los campos fiscales de respaldo: N° Autorización / CUF, Código de Control y Tipo de Compra (ej. 1 = Compra estándar para mercado interno).
+- [ ] **Registro de Compra de Mercadería con Datos RCV:** Registra una compra de insumo completando los campos fiscales de respaldo: N° Autorización / CUF, Código de Control y Tipo de Compra (ej. 1 = Compra estándar para mercado interno).
 - [ ] **Persistencia en Kardex y Movimientos:** Comprueba en la base de datos o en la hoja de auditoría de compras que las columnas `nro_autorizacion_cuf`, `codigo_control` y `tipo_compra` se encuentren correctamente registradas.
 - [ ] **Cálculo de Crédito Fiscal en Reportes:** Confirma que las compras con respaldo computen automáticamente el 13% de Crédito Fiscal IVA en la hoja *Resumen Contable* del libro Excel y en el reporte PDF de auditoría.
 

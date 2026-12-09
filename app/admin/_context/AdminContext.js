@@ -19,9 +19,10 @@ export function AdminProvider({ children }) {
         desglosePagos: [],
         productos: [],
         insumos: [],
+        presentacionesStock: [],
         usuarios: [],
         prediccionInsumos: [],
-        kardexDetallado: { kardexProductosDirectos: [], kardexInsumos: [] }
+        kardexDetallado: { kardexInsumos: [] }
     });
     const [tendencias, setTendencias] = useState(null);
     const [metricasInteligencia, setMetricasInteligencia] = useState(null);
