@@ -73,6 +73,14 @@ ese tenant; esta tarea rechaza cualquier otro slug.
 Esta limitación corresponde solo al comando de migración del entorno AWS dev.
 Las correcciones contables v10 son parte de la base común del POS y deben
 aplicarse a todos los negocios; `cafeteria` no tiene una función exclusiva.
+`up` despliega código e infraestructura, pero no recorre automáticamente todas
+las bases para aplicar nuevas versiones de esquema. Antes de dar por terminada
+una migración general, enumera los negocios registrados, respalda cada base,
+ejecuta la migración con un rol que pueda modificar sus objetos y confirma por
+negocio `schema_migrations` y `control_tenants.schema_version`. El respaldo
+`backup --all` incluye bases activas, suspendidas o con versión previa; revisa
+el resultado de cada una. La [guía de v10](CONTABILIDAD_B_V10.md) describe las
+comprobaciones y la recuperación.
 
 Consulta el [registro de verificación de RDS y ECS](EVIDENCIA_RDS_ECS_DEV.md)
 para ver las pruebas por tenant y los datos de reversión.

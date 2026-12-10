@@ -146,6 +146,7 @@ El sistema implementa una arquitectura en capas limpias que separa la interfaz v
 
 - `database/postgres.js` mantiene un pool por URL. `CONTROL_DATABASE_URL` apunta al registro de tenants y `TENANT_DATABASE_URLS_JSON` resuelve la conexión operativa por UUID o slug.
 - `database/migraciones-control.js` prepara `control_tenants`. `database/migraciones-tenant.js` aplica las versiones pendientes en cada base operativa. El DDL y las entradas en `schema_migrations` se confirman en una misma transacción.
+- Las migraciones operativas definen un esquema común para todos los negocios. El aislamiento por base determina dónde se ejecutan; no crea funciones distintas por negocio. La [v10 contable](CONTABILIDAD_B_V10.md) añade integridad histórica y datos fiscales básicos a ese esquema común.
 - El esquema operativo reúne configuración, usuarios y dispositivos POS, cajas y turnos, catálogo y recetas, ventas y pagos, Kardex de insumos, presentaciones y vencimiento informativo, fiscalidad, SMTP y notificaciones. PostgreSQL aplica las claves foráneas, restricciones e índices de las migraciones.
 - `npm run provision:tenant -- <slug>` ejecuta las migraciones e inicializa el negocio registrado. Después de confirmar la base operativa, actualiza la versión en el registro central.
 - Los reportes agrupan los instantes de PostgreSQL por día en `America/La_Paz`. El aislamiento y la resolución de conexiones se detallan en [Arquitectura multi-negocio](ARQUITECTURA_MULTI_TENANT.md).
@@ -171,12 +172,12 @@ El sistema implementa una arquitectura en capas limpias que separa la interfaz v
 - **Inyecciones de sencillo (`ingreso_efectivo`):** Aumentan el dinero físico esperado en cajón sin sumarse a las ventas ni alterar las utilidades operativas.
 - **Cobros por QR y Apps:** Se concilian aparte (`qr_esperado`) sin mezclarse con el dinero físico del cajón.
 
-### C. Régimen Tributario Modular y Respaldo RCV SIAT (v9-v13)
+### C. Régimen tributario e integridad fiscal local
 - **Modalidades de Régimen:**
   - `simplificado_control_interno`: IVA = 0, IT = 0. Prohibición estricta de emitir facturas tanto en frontend como en backend.
-  - `regimen_general`: Alícuotas configurables (`iva_porcentaje = 13%`, `it_porcentaje = 3%`), base del IT configurable (`it_base = 'todas_las_ventas'` o `'solo_facturadas'`), y emisión de facturas con NIT, razón social y CUF.
+  - `regimen_general`: Alícuotas configurables (`iva_porcentaje = 13%`, `it_porcentaje = 3%`), base del IT configurable (`it_base = 'todas_las_ventas'` o `'solo_facturadas'`) y captura local de datos fiscales. La emisión confirmada por un proveedor externo sigue pendiente.
 - **Inmutabilidad Tributaria (Snapshot Fiscal):** Cada venta y egreso congela sus parámetros fiscales (`regimen_tributario`, `iva_porcentaje`, `it_porcentaje`, `iva_monto`, `it_monto`) en la fila de `movimientos`.
-- **Respaldo Fiscal SIAT RCV (v13):** Las compras de mercadería e insumos registran `nro_autorizacion_cuf`, `codigo_control` y `tipo_compra`, permitiendo generar el libro contable de compras homologado al formato RCV de Impuestos Nacionales.
+- **Datos para RCV Compras:** Las compras de mercadería e insumos registran `nro_autorizacion_cuf`, `codigo_control` y `tipo_compra`. La exportación actual es un borrador para revisión; la validación y conciliación fiscal corresponden a la fase C de la [auditoría contable](AUDITORIA_CONTABLE_BOLIVIA.md).
 
 ### D. Canales de Venta, Delivery y Apps de Comida (v14)
 - **Canales soportados:** `local` (consumo en sala/mostrador), `delivery_propio`, `pedidos_ya` y `yango`.

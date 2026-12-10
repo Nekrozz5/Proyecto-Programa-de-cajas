@@ -1,10 +1,10 @@
 # Sistema POS y Control de Cajas (Cloud / AWS)
 
-Aplicación web integral de Punto de Venta (POS), control de turnos/arqueo ciego, estaciones multicaja, motor fiscal modular (IVA / IT / RCV SIAT), canales de delivery (PedidosYa / Yango), vencimiento informativo de insumos, combos/promociones, modificadores de recetas, Kardex único cronológico de insumos (NIC 2), notificaciones SMTP dinámicas con verificación de código y reportes contables en Excel (9 hojas) y PDF, construida con **Next.js (App Router)** y desplegada en **AWS**.
+Aplicación web de Punto de Venta (POS), control de turnos y arqueo ciego, estaciones multicaja, datos fiscales básicos, delivery, inventario de insumos, combos, notificaciones y reportes. Está construida con **Next.js (App Router)** y PostgreSQL para ejecutarse en AWS.
 
-PostgreSQL es el único motor de persistencia. El registro central y cada negocio usan bases independientes, tanto en desarrollo como en producción.
+**Un solo producto para todos los negocios.** Las correcciones y funciones de la base común, incluida Contabilidad B / v10, se incorporan para cualquier negocio existente o nuevo. «Tenant» es el nombre técnico del aislamiento de datos: PostgreSQL mantiene un registro central y una base operativa independiente por negocio. Por eso una migración común se ejecuta una vez en cada base existente y se aplica al crear nuevos negocios. `cafeteria`, `demo` y `verificacion-rds` son ejemplos o bases de prueba; no reciben funciones exclusivas por su nombre.
 
-AWS es el entorno final de producción de Programa Cajas. La plataforma ejecuta la aplicación en ECS Fargate, usa Amazon RDS para PostgreSQL y recibe el tráfico web a través de un Application Load Balancer (ALB). El cliente final accede desde un navegador y no debe instalar PostgreSQL, Node.js ni `cloudflared`. El instalador local está retirado del producto final.
+AWS es la plataforma prevista para producción: ECS Fargate ejecuta la aplicación, RDS aloja PostgreSQL y un balanceador recibe el tráfico web. El cliente final usa un navegador; no instala PostgreSQL ni Node.js. La v10 se verificó en dos bases de AWS dev y el entorno se apagó después de la prueba. La API externa de facturación y el corte público de producción siguen pendientes.
 
 ---
 
@@ -16,12 +16,24 @@ AWS es el entorno final de producción de Programa Cajas. La plataforma ejecuta 
 | [docs/ARQUITECTURA.md](docs/ARQUITECTURA.md) | Diseño técnico, modelo de seguridad, base de datos relacional, migraciones, motor fiscal, Kardex único de insumos, delivery, SMTP dinámico y reportes. |
 | [docs/PRUEBAS.md](docs/PRUEBAS.md) | Batería de escenarios de verificación funcional, concurrencia, stock, presentaciones, arqueo, combos, modificadores, régimen fiscal, pagos mixtos, delivery y SMTP. |
 | [docs/ARQUITECTURA_MULTI_TENANT.md](docs/ARQUITECTURA_MULTI_TENANT.md) | Resolución de tenants, aislamiento y respaldo por negocio. |
+| [docs/CONTABILIDAD_B_V10.md](docs/CONTABILIDAD_B_V10.md) | Correcciones contables generales de v10, migración por base y recuperación. |
+| [docs/EVIDENCIA_RDS_ECS_DEV.md](docs/EVIDENCIA_RDS_ECS_DEV.md) | Resultados de la prueba de v10 en AWS dev y estado final del entorno. |
+| [docs/AWS-DEV.md](docs/AWS-DEV.md) | Encendido, respaldo, migración de prueba y apagado de AWS dev. |
+| [docs/AUDITORIA_CONTABLE_BOLIVIA.md](docs/AUDITORIA_CONTABLE_BOLIVIA.md) | Auditoría que originó las fases contables B, C y D; distingue lo implementado de lo pendiente. |
 | [docs/ESTADO_MIGRACION_CLOUD.md](docs/ESTADO_MIGRACION_CLOUD.md) | Estado del entorno AWS y tareas pendientes para el corte operativo del piloto. |
+| [docs/RESPALDOS_S3.md](docs/RESPALDOS_S3.md) | Respaldo y restauración por negocio en S3. |
+| [docs/RED_AWS_VPC_SUBREDES_SG.md](docs/RED_AWS_VPC_SUBREDES_SG.md) | Diseño de red, subredes y grupos de seguridad de AWS. |
 | [docs/ADR-001-POSTGRES-ONLY.md](docs/ADR-001-POSTGRES-ONLY.md) | Decisión aceptada de usar PostgreSQL como fuente canónica. |
 | [docs/MODELO_NEGOCIO_Y_PLANES.md](docs/MODELO_NEGOCIO_Y_PLANES.md) | Modelo comercial, funciones por plan, colaboración y uso obligatorio de Trello. |
 | [docs/CONTRATO_INFRA_AWS.md](docs/CONTRATO_INFRA_AWS.md) | Reglas de ramas, integración y contrato entre Red AWS, RDS y la aplicación. |
-| [docs/DOCKER_ECS_FARGATE.md](docs/DOCKER_ECS_FARGATE.md) | Empaquetado Docker para ECS Fargate, variables secretas, health check HTTP y diagnóstico de `.next` en OneDrive. |
+| [docs/DOCKER_ECS_FARGATE.md](docs/DOCKER_ECS_FARGATE.md) | Empaquetado Docker para ECS Fargate, secretos y health check HTTP. |
 | [docs/ENTORNO_WSL.md](docs/ENTORNO_WSL.md) | Entorno WSL del equipo de desarrollo. |
+| [docs/FUNCIONES_OCULTAS_Y_RESERVADAS.md](docs/FUNCIONES_OCULTAS_Y_RESERVADAS.md) | Funciones existentes que no se muestran al usuario final. |
+| [docs/PLAN_AWS.md](docs/PLAN_AWS.md) | Plan de AWS; consultar el estado verificado antes de ejecutarlo. |
+| [docs/diseno-inventario-v2.md](docs/diseno-inventario-v2.md) | Registro histórico del diseño de inventario anterior a las migraciones 8 y 9. |
+| [docs/REVISION_SEGURIDAD.md](docs/REVISION_SEGURIDAD.md) | Revisión histórica de seguridad y sus pendientes. |
+| [HANDOFF.md](HANDOFF.md) | Relevo histórico del 7 de diciembre; consultar documentos actuales para el estado vigente. |
+| [AGENTS.md](AGENTS.md) | Instrucciones permanentes para chats que trabajan en este repositorio. |
 | [.agents/PROJECT_CONTEXT.md](.agents/PROJECT_CONTEXT.md) | Reglas de negocio, directrices técnicas y variables de entorno. |
 
 ---
@@ -31,11 +43,12 @@ AWS es el entorno final de producción de Programa Cajas. La plataforma ejecuta 
 - **Control de Turnos y Arqueo Ciego:** Apertura de caja, cobro reactivo con cálculo de cambio, conciliación separada de efectivo vs. QR, egresos documentados e inyección de sencillo (`ingreso_efectivo`). Cierre ciego con detección de descuadres (sobrante/faltante) y trazabilidad inmutable de reaperturas auditadas.
 - **Multicaja y Estaciones Físicas:** Gestión de terminales físicas de cobro (`cajas_fisicas`) operando turnos independientes en paralelo, con protección de última caja activa y baja lógica protegida.
 - **Inventario en unidad base:** cada existencia física se administra como insumo; las presentaciones convierten compras y mermas a gramos, mililitros o unidades, y el vencimiento es informativo.
-- **Respaldo Fiscal SIAT RCV (v13):** Captura y validación de campos fiscales para el Registro de Compras y Ventas (N° Autorización / CUF, Código de Control, Tipo de Compra) en compras de insumos y movimientos.
-- **Canales de Delivery y Apps de Comida (v14):** Soporte nativo para ventas por mostrador o delivery (PedidosYa y Yango Delivery) con registro de datos de entrega, referencias externas y conciliación de métodos de pago específicos.
-- **Configuración SMTP Dinámica y Verificación por Email (v15):** Administración en caliente del servidor de correo en base de datos (`configuracion_smtp`) y lista de destinatarios autorizados con verificación de seguridad mediante código numérico temporal (`notificacion_destinatarios`).
-- **Rol Propietario y Jerarquía Segura (v16):** Consolidación del perfil de máxima autoridad empresarial (`propietario`), diferenciado de administradores (`admin`), cajeros (`user`) y soporte técnico (`developer`).
-- **Régimen Tributario Modular y Snapshot Fiscal (v9-v11):** Soporte de Régimen Simplificado (control interno) y Régimen General con alícuotas configurables (IVA 13%, IT 3%, base IT configurable). Snapshot inmutable congelado en cada venta (`movimientos`), garantizando integridad histórica.
+- **Datos fiscales para revisión contable:** Captura de autorización o CUF, código de control y tipo de compra. Las exportaciones RCV requieren revisión y conciliación; el POS no sustituye la declaración oficial.
+- **Integridad contable general (migración v10):** Bitácora de anulaciones, cierres, reaperturas y cambios de configuración; protección de importes y registros históricos; recibos internos separados de la numeración fiscal; datos del proveedor y del comprador. El mismo esquema corresponde a todos los negocios.
+- **Canales de delivery:** Ventas por mostrador o delivery (PedidosYa y Yango) con datos de entrega, referencias externas y medios de pago específicos.
+- **Configuración SMTP y verificación por correo:** Servidor de correo en `configuracion_smtp` y destinatarios autorizados mediante código temporal.
+- **Roles y permisos:** `propietario`, `admin`, `user` y `developer` con acceso según su función.
+- **Régimen tributario y snapshot fiscal:** Control interno sin emisión fiscal y Régimen General con alícuotas configurables. Cada movimiento conserva sus parámetros fiscales al registrarse; la v10 protege ese historial.
 - **Pagos Mixtos Flexibles (Efectivo + QR):** Fuente de verdad normalizada en `movimientos_pagos`. Desglose exacto por método de pago con cálculo y entrega de cambio exclusivamente sobre la porción en efectivo.
 - **Kardex único y Costo Promedio Ponderado (NIC 2):** `movimientos_insumos` registra entradas, consumos, mermas, ajustes y anulaciones con saldo resultante y costo promedio; el verificador audita su integridad.
 - **Combos y Paquetes Promocionales (v8):** Descomposición atómica del consumo de insumos de sus componentes, con costeo dinámico en cascada, vigencia por fecha/hora y modo con límite de unidades restante o sin límite.
@@ -139,17 +152,17 @@ El equipo de desarrollo puede ejecutar el proyecto localmente desde WSL. La inst
    DEVELOPER_PASSWORD=TuPasswordDeveloperLocal
    ```
 
-3. **Inicializar el registro y el tenant.** Aplica el esquema de control.
+3. **Inicializar el registro y un negocio de ejemplo.** Aplica el esquema de control.
    ```bash
    node --env-file=.env.local database/migraciones-control.js
    ```
-   Ejecuta esta consulta en `control_plane` para registrar un tenant local nuevo.
+   Ejecuta esta consulta en `control_plane` para registrar `cafeteria` como negocio local de prueba.
    ```sql
    INSERT INTO control_tenants (tenant_id, nombre, slug, database_name)
    VALUES (gen_random_uuid(), 'Cafetería', 'cafeteria', 'negocio_001')
    ON CONFLICT (slug) DO NOTHING;
    ```
-   Aplica el esquema operativo y crea la cuenta técnica.
+   Aplica el esquema operativo común y crea la cuenta técnica. En este ejemplo se aplica a la base de `cafeteria`; cada negocio nuevo recibe el mismo esquema.
    ```bash
    node --env-file=.env.local database/provisionar-tenant.js cafeteria
    ```
@@ -168,6 +181,9 @@ El equipo de desarrollo puede ejecutar el proyecto localmente desde WSL. La inst
 
 En AWS, `TENANT_HOST_SUFFIX` debe ser el dominio base y `ALLOWED_ORIGINS` debe
 contener los hosts permitidos para Server Actions, sin incluir `https://`.
+El comando de migración dedicado a `cafeteria` en AWS dev es una herramienta de
+prueba de ese entorno; la aplicación y el esquema v10 son comunes a todos los
+negocios. Para bases existentes, planifica respaldo y migración de cada una.
 Ejemplo:
 
 ```env
@@ -188,8 +204,8 @@ ejecutan varias instancias; debe mantenerse igual en todas ellas.
 | `npm run build` | Compila la aplicación para producción (`next build --webpack`). |
 | `npm run start` | Inicia la aplicación compilada en modo producción. |
 | `npm run migrate:control` | Aplica o actualiza el esquema del registro central de tenants. |
-| `npm run migrate:tenant` | Aplica el esquema operativo usando `TENANT_DATABASE_URL`. |
-| `npm run provision:tenant -- <slug>` | Provisiona un tenant registrado y sincroniza su versión de esquema. |
+| `npm run migrate:tenant` | Aplica el esquema operativo común a la base indicada por `TENANT_DATABASE_URL`. |
+| `npm run provision:tenant -- <slug>` | Aplica las versiones pendientes a un negocio registrado y sincroniza su versión en el registro central. Repetir para cada negocio existente. |
 | `npm run test:all` | Ejecuta integración PostgreSQL, simulador comercial y E2E. La configuración está en [docs/PRUEBAS.md](docs/PRUEBAS.md). |
 | `npm run seed` | Carga el seed integral de prueba con régimen fiscal, combos, modificadores, compras con factura, pagos mixtos y auditoría de Kardex. |
 | `npm run demo:seed` | Crea o reutiliza el tenant `demo`, lo provisiona y carga datos aislados para una demostración. |

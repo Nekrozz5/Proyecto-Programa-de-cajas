@@ -1,5 +1,11 @@
 # Plan de despliegue AWS
 
+**Estado:** este plan conserva decisiones y tareas de diseño. Para hechos
+verificados y el apagado de AWS dev tras la v10, consulta
+[ESTADO_MIGRACION_CLOUD.md](ESTADO_MIGRACION_CLOUD.md). La aplicación y sus
+migraciones operativas son comunes a todos los negocios; `cafeteria` es un caso
+de prueba y cada negocio conserva una base de datos propia.
+
 El modelo comercial, los beneficios preliminares de cada plan y el proceso de
 trabajo del equipo están documentados en
 [MODELO_NEGOCIO_Y_PLANES.md](MODELO_NEGOCIO_Y_PLANES.md). La integración entre
@@ -32,7 +38,7 @@ RDS PostgreSQL     Secrets Manager
    +--> negocio_cafeteria
    +--> negocio_<tenant>
 
-Backups por tenant -------> S3 privado y versionado (pendiente)
+Backups por negocio ------> S3 privado y versionado (verificado en AWS dev)
 CloudWatch Logs ----------> logs de ECS (definidos en CDK)
 ```
 

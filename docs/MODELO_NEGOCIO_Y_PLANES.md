@@ -19,6 +19,9 @@ Todos los planes usan la misma aplicación y el mismo código. Cada negocio es u
 tenant con su propia base operativa PostgreSQL, incluido el plan Básico. Una
 base de control central registra los tenants, planes, estados, versiones y
 referencias técnicas de conexión.
+Las correcciones de integridad y los datos fiscales básicos de la
+[v10 contable](CONTABILIDAD_B_V10.md) forman parte de esa base común: se aplican
+a cualquier negocio, sin depender del plan ni del nombre usado en pruebas.
 
 `miapp.com`, `cafeteria.miapp.com` y nombres parecidos son ejemplos ficticios.
 No representan un dominio comprado ni deben configurarse como si fueran reales.
@@ -28,11 +31,11 @@ No representan un dominio comprado ni deben configurarse como si fueran reales.
 `cafeteria` es el tenant piloto porque utiliza casi todas las capacidades del
 sistema:
 
-- Productos directos y productos con recetas.
+- Reventa vinculada a insumo mediante receta 1:1, productos libres y recetas.
 - Insumos, sustituciones y modificadores.
 - Combos y promociones.
-- Compras, mermas, lotes y vencimientos.
-- Kardex, costo promedio y salidas PEPS/FIFO.
+- Compras, mermas y vencimiento informativo de insumos.
+- Kardex único y costo promedio ponderado, sin gestión de lotes ni salida PEPS/FIFO.
 - Ventas en efectivo, QR y pagos mixtos.
 - Turnos, arqueos ciegos, egresos e inyecciones de efectivo.
 - Anulaciones auditadas y reportes financieros.
@@ -59,16 +62,16 @@ El sistema permite registrar cajas físicas, autorizar dispositivos, abrir y
 cerrar turnos, declarar arqueos ciegos, registrar ingresos y egresos, controlar
 sobrantes o faltantes y auditar reaperturas.
 
-Las ventas admiten productos libres, directos, recetas, combos, modificadores,
+Las ventas admiten productos libres, reventa como receta 1:1, recetas, combos, modificadores,
 sustituciones, descuentos autorizados, efectivo, QR y pagos mixtos. Cada venta
 debe descontar inventario de forma atómica y conservar el precio, costo e
 información fiscal vigentes al momento de la operación.
 
 ### Inventario y reportes
 
-El inventario controla insumos, productos, recetas, combos, compras, mermas,
-ajustes, lotes, vencimientos, Kardex, costo promedio y PEPS/FIFO. No se debe
-permitir stock negativo.
+El inventario controla insumos, recetas, combos, compras, mermas, ajustes,
+vencimiento informativo, Kardex único y costo promedio ponderado. No gestiona
+lotes ni salidas PEPS/FIFO; tampoco permite stock negativo.
 
 Los reportes cubren ventas, costos, ganancias, rentabilidad, compras, mermas,
 inventario, Kardex, turnos, arqueos, impuestos y anulaciones. Los cierres y
@@ -121,7 +124,7 @@ Será el plan principal para operar diariamente:
 - Recetas, insumos y modificadores.
 - Sustitución de ingredientes.
 - Combos y promociones.
-- Lotes, vencimientos y PEPS/FIFO.
+- Vencimiento informativo de insumos, sin lotes ni PEPS/FIFO.
 - Kardex y costo promedio.
 - Pagos en efectivo, QR y mixtos.
 - Arqueo ciego y anulaciones auditadas.
@@ -153,6 +156,8 @@ Para negocios que necesitan adaptación y soporte prioritario:
 
 Las personalizaciones deben resolverse mediante configuración, módulos o
 extensiones controladas. No se crearán forks completos del proyecto por cliente.
+Estas personalizaciones no sustituyen ni restringen las correcciones generales
+del POS, como la v10 contable.
 
 ### Empresarial o dedicado
 

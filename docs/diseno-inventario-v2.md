@@ -1,5 +1,11 @@
 # Diseño de inventario v2
 
+**Registro de diseño histórico:** la nota de propuesta que sigue describe el
+estado anterior a las migraciones 8 y 9. El esquema vigente usa `insumos` como
+único saldo físico y vencimiento informativo, como resumen el [README](../README.md)
+y la [arquitectura](ARQUITECTURA.md). Las migraciones operativas son comunes a
+todos los negocios y se ejecutan en cada base aislada.
+
 **Estado:** propuesta; no se ejecutaron cambios de código, esquema ni datos. **Premisa confirmada:** todavía no hay clientes ni datos reales que conservar; los tenants actuales, incluido `cafeteria`, contienen pruebas. El objetivo es llegar al primer cliente con un solo saldo físico, en `insumos`. Toda descripción del estado vigente se apoya en `ruta::función`; el SQL y las operaciones v2 son propuestas.
 
 ## 1. Diagnóstico y alcance

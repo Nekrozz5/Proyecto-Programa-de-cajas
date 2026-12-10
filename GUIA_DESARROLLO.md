@@ -8,6 +8,8 @@ Bienvenido al proyecto. Si eres nuevo en el repositorio o vienes a colaborar, es
 
 Este proyecto utiliza **Next.js (App Router)** y PostgreSQL como único motor de persistencia, con un registro central de tenants y una base operativa por negocio.
 
+La aplicación y sus correcciones son comunes a todos los negocios. «Tenant» se refiere a la base de datos aislada de cada negocio, no a una versión distinta del producto. Cada migración operativa, incluida la [v10 contable](docs/CONTABILIDAD_B_V10.md), define el mismo esquema para todos: se ejecuta en cada base existente y queda disponible para negocios nuevos.
+
 En lugar de tener dos servidores o carpetas separadas (como un frontend en Vite y un backend en Express en puertos distintos), el Frontend y el Backend **coexisten dentro del mismo proyecto pero están limpiamente separados por carpetas especializadas**.
 
 ```text
@@ -63,21 +65,21 @@ El Frontend es todo lo visual que se ejecuta en el navegador o en la ventana del
 
 ### 🔹 Casos de Frontend (Diseño, Pantallas, Botones):
 1. **"Quiero cambiar cómo se ve el carrito o la calculadora de cambio":**
-   👉 Ve a [app/caja/_components/ModalCobro.js](file:///app/caja/_components/ModalCobro.js) o [app/caja/_components/CarritoVenta.js](file:///app/caja/_components/CarritoVenta.js).
+   👉 Ve a [app/caja/_components/ModalCobro.js](app/caja/_components/ModalCobro.js) o [app/caja/_components/CarritoVenta.js](app/caja/_components/CarritoVenta.js).
 2. **"Quiero agregar una pestaña o un botón nuevo en el panel de administración":**
-   👉 Revisa la subruta correspondiente en [app/admin/](file:///app/admin/) y sus componentes en `app/admin/_components/`.
+   👉 Revisa la subruta correspondiente en [app/admin/](app/admin/) y sus componentes en `app/admin/_components/`.
 3. **"Quiero cambiar colores o estilos globales":**
-   👉 Revisa [app/globals.css](file:///app/globals.css) o las clases de Tailwind en los componentes.
+   👉 Revisa [app/globals.css](app/globals.css) o las clases de Tailwind en los componentes.
 
 ### 🔹 Casos de Backend (Datos, Lógica, Base de Datos):
 1. **"Quiero agregar un campo nuevo a la base de datos":**
-   👉 Agrega una nueva versión en [database/migraciones-tenant.js](database/migraciones-tenant.js). Para cambios en el registro central, actualiza [database/migraciones-control.js](database/migraciones-control.js).
+   👉 Agrega una nueva versión en [database/migraciones-tenant.js](database/migraciones-tenant.js) y comprueba su aplicación en más de una base operativa. Para cambios en el registro central, actualiza [database/migraciones-control.js](database/migraciones-control.js).
 2. **"Quiero cambiar las reglas de cómo se descuenta el stock o los combos al vender":**
-   👉 Ve a [server/actions/ventas.actions.js](file:///server/actions/ventas.actions.js) o a las reglas de dominio en [server/domain/](file:///server/domain/).
+   👉 Ve a [server/actions/ventas.actions.js](server/actions/ventas.actions.js) o a las reglas de dominio en [server/domain/](server/domain/).
 3. **"Quiero modificar una consulta SQL de reporte o catálogo":**
-   👉 Ve al repositorio correspondiente en [server/repositories/](file:///server/repositories/).
+   👉 Ve al repositorio correspondiente en [server/repositories/](server/repositories/).
 4. **"Quiero modificar el correo que se envía al cerrar caja":**
-   👉 Ve a [server/lib/mailer.js](file:///server/lib/mailer.js) y a la acción en [server/actions/notificaciones.actions.js](file:///server/actions/notificaciones.actions.js).
+   👉 Ve a [server/lib/mailer.js](server/lib/mailer.js) y a la acción en [server/actions/notificaciones.actions.js](server/actions/notificaciones.actions.js).
 
 ---
 

@@ -38,7 +38,7 @@ Aplicar v10 primero a dos copias de tenants distintos. Comprobar que cada copia 
 
 La bitácora registra eventos posteriores a v10. Los cierres y reaperturas anteriores siguen en las columnas heredadas de `cajas`, incluidas sus limitaciones históricas. Las ventas antiguas pueden carecer de tipo de documento. Esos datos no se infieren.
 
-El proyecto usa el mismo propietario PostgreSQL para migrar y escribir datos operativos. Un `REVOKE UPDATE/DELETE` sobre ese propietario no sería un límite efectivo y bloquearía transiciones legítimas si se aplicara a otro rol sin funciones dedicadas. La v10 usa triggers para rechazar cambios de importes, borrados y `TRUNCATE` de las tablas históricas. Un rol con permisos de dueño o superusuario todavía puede desactivar triggers; limitar ese acceso es una tarea de despliegue independiente.
+El rol que aplica la migración debe poder modificar los objetos de la base correspondiente; el rol de aplicación puede tener solo permisos de datos. En AWS dev, el intento de migrar `verificacion-rds` con su rol de aplicación falló y se completó desde una tarea aislada con el propietario de las tablas. Un `REVOKE UPDATE/DELETE` sobre el propietario no sería un límite efectivo. La v10 usa triggers para rechazar cambios de importes, borrados y `TRUNCATE` de las tablas históricas. Un rol con permisos de dueño o superusuario todavía puede desactivar triggers; limitar ese acceso es una tarea de despliegue independiente.
 
 ## Recuperación
 
@@ -46,4 +46,4 @@ Si la transacción de migración falla, PostgreSQL revierte v10 completa; revisa
 
 ## Verificación local del 10 de diciembre de 2026
 
-`npm run test:all` terminó correctamente contra PostgreSQL local, sin AWS: 25 archivos de pruebas PostgreSQL, 36 pasos de simulación y 10 pruebas E2E. `tests/postgres-contabilidad-v10.test.js` creó dos bases operativas temporales, comprobó v10 e idempotencia por separado, bloqueó alteraciones y borrados históricos y verificó eventos de anulación, cierre y reapertura. Esta verificación no aplica la migración a tenants de producción.
+`npm run test:all` terminó correctamente contra PostgreSQL local, sin AWS: 25 archivos de pruebas PostgreSQL, 36 pasos de simulación y 10 pruebas E2E. `tests/postgres-contabilidad-v10.test.js` creó dos bases operativas temporales, comprobó v10 e idempotencia por separado, bloqueó alteraciones y borrados históricos y verificó eventos de anulación, cierre y reapertura. Además, la v10 se aplicó y verificó en las dos bases de AWS dev; [evidencia](EVIDENCIA_RDS_ECS_DEV.md). No se ha documentado una migración de producción pública.

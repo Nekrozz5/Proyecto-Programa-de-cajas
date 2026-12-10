@@ -1,5 +1,12 @@
 # Auditoría contable y tributaria de Bolivia — fase A
 
+**Estado posterior:** este documento conserva los hallazgos y propuestas de
+la fase A. La fase B / v10 se implementó como corrección general para todos los
+negocios y se documenta en [CONTABILIDAD_B_V10.md](CONTABILIDAD_B_V10.md).
+Las fases C (reportes) y D (API externa de facturación) siguen pendientes.
+Las referencias a «migración tenant» describen una base separada por negocio,
+no una función exclusiva de uno de ellos.
+
 **Fecha de corte:** 10 de diciembre de 2026. **Alcance:** lectura del esquema tenant v1–v9, dominio fiscal, ventas, cajas, configuración, fragmentos pertinentes de reportes y compras de insumos, y dos vistas administrativas. No se inspeccionó una base de datos en ejecución ni se validaron archivos exportados con el SIN. Referencia: comercio minorista/cafetería aún sin cliente. `simplificado_control_interno` es un modo interno sin cálculo tributario, **no** el Régimen Tributario Simplificado del SIN ([`database/migraciones-tenant.js:24`](../database/migraciones-tenant.js#L24), [`server/domain/fiscal.js:159`](../server/domain/fiscal.js#L159)).
 
 **Criterio:** la evidencia `archivo:línea` muestra el comportamiento del código, no certifica cumplimiento legal. Cuando se citan normas, se enlaza la fuente consultada. El alcance contable y la obligación formal dependerán del contribuyente, su actividad y la modalidad autorizada de facturación.

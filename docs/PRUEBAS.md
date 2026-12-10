@@ -16,12 +16,16 @@ npm run test:all
 El comando ejecuta `test:postgres` (migraciones, aprovisionamiento, identidad,
 operación, reportes y aislamiento), `simular` (flujo comercial y auditoría) y
 `test:e2e` (navegador y autenticación de dispositivos POS).
+La v10 contable se prueba en dos bases operativas temporales. Es una corrección
+general del POS: cada negocio existente debe recibir la misma migración y los
+negocios nuevos deben recibirla al aprovisionarse.
 
 ---
 
 ## 1. Arranque y Migraciones
 - [ ] Aprovisiona un tenant de pruebas, inicia `npm run dev` y abre su subdominio.
 - [ ] Repite el aprovisionamiento y verifica que `schema_migrations` conserva una fila por versión. La migración 9 elimina las estructuras de inventario directo y lotes; aplícala solo sobre tenants de prueba ya recreados o resembrados.
+- [ ] En dos bases operativas de prueba, comprueba que la v10 queda aplicada una sola vez en cada una, que `control_tenants.schema_version` coincide y que los registros de un negocio no aparecen en el otro. [Casos de v10](CONTABILIDAD_B_V10.md).
 
 ## 2. Seguridad y Sesión
 - [ ] Inicia sesión con una clave correcta y luego con una incorrecta. Después de 5 fallos seguidos debe bloquear temporalmente por rate limiting.
@@ -117,18 +121,19 @@ Ejecuta estos casos manuales desde un navegador contra un negocio de prueba en A
 - [ ] **Vigencia Temporal:** Configura una promoción con fecha de inicio futura: verifica que no aparezca habilitada en el POS hasta que se alcance dicha fecha.
 - [ ] **Descomposición Atómica y Anulación:** Vende un combo y comprueba que se descuenten los insumos de todos los componentes. Al anular el ticket, verifica que el stock de los insumos y el contador de unidades restantes del combo se reintegren atómicamente.
 
-## 14. Régimen Tributario, Facturación y Snapshot Fiscal Inmutable (v9-v10)
-- [ ] **Configuración Contable:** En `/admin` (pestaña Configuración), conmuta entre Régimen Simplificado y Régimen General: comprueba que en Simplificado el sistema impida terminantemente emitir facturas fiscales.
-- [ ] **Venta con Factura en Régimen General:** En `/caja`, activa la casilla "Emitir Factura", introduce NIT y Razón Social: comprueba que el movimiento se guarde con `tipo_comprobante = 'factura'`, N° Factura y CUF, y con el snapshot fiscal de IVA (13%) e IT (3%) congelado en la fila.
+## 14. Régimen tributario y respaldo fiscal local
+- [ ] **Configuración Contable:** En `/admin` (pestaña Configuración), conmuta entre control interno sin emisión fiscal y Régimen General: comprueba que el primer modo impida registrar una venta como factura fiscal.
+- [ ] **Datos de venta con respaldo fiscal en Régimen General:** En `/caja`, registra el tipo y número de documento del comprador (CI sin NIT cuando corresponda) y comprueba que el movimiento conserve el snapshot fiscal. La captura local no confirma emisión ante el SIN: la API del proveedor externo sigue pendiente.
 - [ ] **Inmutabilidad de Snapshot:** Cambia las tasas de IVA o IT en la configuración del negocio. Consulta las ventas anteriores y confirma que sus importes de IVA e IT históricos permanezcan intactos.
-- [ ] **Validación de Permisos en Backend:** Intenta emitir una factura desde una caja física o con un cajero que tenga deshabilitado el permiso fiscal (`habilita_respaldo_fiscal = 0` o `puede_registrar_respaldo_fiscal = 0`): el servidor debe rechazar la transacción con un error 400 descriptivo.
+- [ ] **Integridad v10:** En dos negocios de prueba, intenta modificar un importe o borrar un pago histórico: PostgreSQL debe rechazarlo. Comprueba los eventos de anulación, cierre y reapertura en `eventos_auditoria` y que los recibos internos usen una secuencia distinta de la numeración fiscal.
+- [ ] **Validación de Permisos en Backend:** Intenta registrar respaldo fiscal con un cajero que tenga deshabilitado el permiso correspondiente (`habilita_respaldo_fiscal = 0` o `puede_registrar_respaldo_fiscal = 0`): el servidor debe rechazar la transacción.
 
 ## 15. Pagos Mixtos (Efectivo + QR) y Descuentos con Prorrateo de Centavos
 - [ ] **Pago Mixto Exacto:** En `/caja`, selecciona método de pago Mixto en una comanda de `30 Bs`. Ingresa `10 Bs` en efectivo y `20 Bs` por QR: verifica que la transacción se complete y que `movimientos_pagos` registre ambas filas vinculadas al mismo movimiento.
 - [ ] **Cambio sobre Porción en Efectivo:** En una comanda de `30 Bs` con `10 Bs` en efectivo y `20 Bs` en QR, ingresa un billete recibido de `50 Bs`: el sistema debe calcular el cambio de `40 Bs` (`50 - 10`), sin restar la porción cubierta por QR.
 - [ ] **Descuento Comercial y Prorrateo de Centavos:** Aplica un descuento de `5 Bs` a un ticket con 3 productos de precios distintos. En la base de datos o en el libro Excel (hoja *Detalle Ventas (CMV)*), verifica que el descuento se haya distribuido proporcionalmente entre las líneas y que la suma de ingresos netos coincida al centavo con el total cobrado.
 
-## 16. Kardex Único y Auditoría de Integridad (v11-v9)
+## 16. Kardex único y auditoría de integridad
 - [ ] **Kardex de Insumos Métricos:** Revisa el Kardex de un insumo medido en mililitros o gramos (ej. Café en grano o Leche). Confirma que los costos unitarios preserven hasta 6 decimales sin truncamientos a 0.
 - [ ] **Compras de Insumos con Respaldo Fiscal:** Registra una compra de insumos con proveedor, NIT y N° Factura: confirma que aparezca en el Kardex y sume al Crédito Fiscal IVA de la hoja *Resumen Contable* de Excel y del PDF.
 - [ ] **Auditoría Matemática Automática:** En la consola o ejecutando `npm run seed`, verifica que `verificarIntegridadKardexInsumos()` reporte `integridadOk: true` con 0 descuadres.
@@ -139,10 +144,12 @@ Ejecuta estos casos manuales desde un navegador contra un negocio de prueba en A
 - [ ] Cuenta envases cerrados enteros y sueltos; comprueba que el movimiento de ajuste guarde el desglose y el delta en unidad base.
 - [ ] Declara vencimientos en compras sucesivas: con saldo previo positivo debe conservarse la fecha más próxima; con saldo previo cero debe tomar la fecha nueva. El radar informa fechas, sin selector de lote ni FEFO.
 
-## 18. Respaldo Fiscal RCV SIAT en Compras (v13)
+## 18. Datos de respaldo para RCV Compras
 - [ ] **Registro de Compra de Mercadería con Datos RCV:** Registra una compra de insumo completando los campos fiscales de respaldo: N° Autorización / CUF, Código de Control y Tipo de Compra (ej. 1 = Compra estándar para mercado interno).
 - [ ] **Persistencia en Kardex y Movimientos:** Comprueba en la base de datos o en la hoja de auditoría de compras que las columnas `nro_autorizacion_cuf`, `codigo_control` y `tipo_compra` se encuentren correctamente registradas.
 - [ ] **Cálculo de Crédito Fiscal en Reportes:** Confirma que las compras con respaldo computen automáticamente el 13% de Crédito Fiscal IVA en la hoja *Resumen Contable* del libro Excel y en el reporte PDF de auditoría.
+
+Las salidas actuales son borradores para revisión contable. La fase C debe validar campos obligatorios y conciliación antes de usar una exportación para la presentación oficial.
 
 ## 19. Delivery y Canales de Venta con Apps de Comida (v14)
 - [ ] **Habilitación en Configuración del Negocio:** En `/admin/configuracion`, activa la bandera "Habilitar Apps de Comida y Delivery".

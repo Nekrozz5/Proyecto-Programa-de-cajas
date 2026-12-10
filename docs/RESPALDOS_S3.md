@@ -1,5 +1,10 @@
 # Respaldos PostgreSQL en S3
 
+El respaldo lógico es una capacidad general del POS: cada negocio tiene su
+propia base y su propio dump. `cafeteria` y `verificacion-rds` son los nombres
+usados en las pruebas de AWS dev; las restricciones de la tarea de restauración
+de este entorno no limitan el esquema ni las funciones de otros negocios.
+
 El bucket de dev es `programa-cajas-dev-tenant-backups-195920580707` en `us-east-2`.
 El stack `ProgramaCajasBackupDev` declara Block Public Access, propiedad del
 bucket sin ACL, versionado, cifrado SSE-S3, bloqueo de SSE-C y acceso por TLS.
