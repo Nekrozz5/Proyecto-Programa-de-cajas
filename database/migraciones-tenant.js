@@ -597,6 +597,158 @@ const migraciones = [
                 DROP COLUMN IF EXISTS fecha_vencimiento;
             ALTER TABLE configuracion_negocio DROP COLUMN IF EXISTS usa_stock_directo;
         `
+    },
+    {
+        version: 10,
+        sql: `
+            CREATE TABLE proveedores (
+                id BIGSERIAL PRIMARY KEY,
+                nit TEXT,
+                nombre TEXT NOT NULL,
+                creado_en TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE INDEX proveedores_nit_idx ON proveedores (nit) WHERE nit IS NOT NULL AND btrim(nit) <> '';
+
+            ALTER TABLE movimientos
+                ADD COLUMN proveedor_id BIGINT REFERENCES proveedores(id),
+                ADD COLUMN proveedor_nit_snapshot TEXT,
+                ADD COLUMN proveedor_nombre_snapshot TEXT,
+                ADD COLUMN cliente_tipo_documento TEXT,
+                ADD COLUMN cliente_complemento TEXT,
+                ADD COLUMN cliente_correo TEXT,
+                ADD COLUMN cliente_excepcion_identificacion TEXT,
+                ADD COLUMN fecha_factura DATE,
+                ADD COLUMN motivo_descuento TEXT,
+                ADD COLUMN subcategoria_gasto TEXT,
+                ADD COLUMN motivo_diferencia TEXT,
+                ADD COLUMN nro_recibo_interno BIGINT,
+                ADD COLUMN fiscal_ambito TEXT;
+            ALTER TABLE movimientos_insumos
+                ADD COLUMN proveedor_id BIGINT REFERENCES proveedores(id),
+                ADD COLUMN fecha_factura DATE,
+                ADD COLUMN datos_fiscales_pendientes BOOLEAN NOT NULL DEFAULT FALSE;
+            ALTER TABLE cajas ADD COLUMN motivo_diferencia TEXT;
+
+            CREATE SEQUENCE recibos_internos_seq;
+            ALTER TABLE movimientos ALTER COLUMN nro_recibo_interno SET DEFAULT nextval('recibos_internos_seq');
+            CREATE UNIQUE INDEX movimientos_recibo_interno_uq ON movimientos (nro_recibo_interno) WHERE nro_recibo_interno IS NOT NULL;
+            -- El ámbito lo entrega el emisor; sin él no se presupone que el número sea global.
+            CREATE UNIQUE INDEX movimientos_cuf_emitido_uq ON movimientos (cuf_autorizacion)
+                WHERE tipo = 'ingreso' AND tipo_comprobante = 'factura' AND estado <> 'anulado'
+                  AND fiscal_ambito IS NOT NULL
+                  AND NULLIF(btrim(cuf_autorizacion), '') IS NOT NULL AND btrim(cuf_autorizacion) <> '0';
+            CREATE UNIQUE INDEX movimientos_numero_fiscal_ambito_uq ON movimientos (fiscal_ambito, nro_factura)
+                WHERE tipo = 'ingreso' AND tipo_comprobante = 'factura' AND estado <> 'anulado'
+                  AND fiscal_ambito IS NOT NULL AND nro_factura IS NOT NULL;
+
+            ALTER TABLE movimientos_pagos DROP CONSTRAINT movimientos_pagos_movimiento_id_fkey;
+            ALTER TABLE movimientos_pagos ADD CONSTRAINT movimientos_pagos_movimiento_id_fkey
+                FOREIGN KEY (movimiento_id) REFERENCES movimientos(id) ON DELETE RESTRICT;
+
+            UPDATE movimientos
+               SET proveedor_nit_snapshot = NULLIF(btrim(cliente_nit_ci), ''),
+                   proveedor_nombre_snapshot = NULLIF(btrim(cliente_razon_social), '')
+             WHERE tipo = 'egreso' AND tipo_comprobante = 'factura';
+
+            CREATE TABLE eventos_auditoria (
+                id BIGSERIAL PRIMARY KEY,
+                entidad TEXT NOT NULL,
+                entidad_id BIGINT NOT NULL,
+                evento TEXT NOT NULL,
+                antes JSONB,
+                despues JSONB,
+                actor_id BIGINT REFERENCES usuarios(id),
+                motivo TEXT,
+                ocurrido_en TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE INDEX eventos_auditoria_entidad_idx ON eventos_auditoria (entidad, entidad_id, id);
+            CREATE FUNCTION proteger_eventos_auditoria() RETURNS trigger LANGUAGE plpgsql AS $audit$
+            BEGIN
+                RAISE EXCEPTION 'La bitácora de auditoría es inmutable';
+            END $audit$;
+            CREATE TRIGGER eventos_auditoria_inmutables BEFORE UPDATE OR DELETE ON eventos_auditoria
+                FOR EACH ROW EXECUTE FUNCTION proteger_eventos_auditoria();
+
+            CREATE FUNCTION auditar_historia_v10() RETURNS trigger LANGUAGE plpgsql AS $audit$
+            DECLARE nombre_evento TEXT;
+            BEGIN
+                IF TG_OP = 'TRUNCATE' THEN
+                    RAISE EXCEPTION 'No se puede vaciar la tabla histórica %', TG_TABLE_NAME;
+                END IF;
+                IF TG_OP = 'DELETE' THEN
+                    RAISE EXCEPTION 'No se pueden borrar registros históricos de %', TG_TABLE_NAME;
+                END IF;
+                IF TG_TABLE_NAME IN ('movimientos_pagos', 'detalle_movimientos') THEN
+                    RAISE EXCEPTION 'No se pueden modificar registros históricos de %', TG_TABLE_NAME;
+                ELSIF TG_TABLE_NAME = 'movimientos' THEN
+                    -- La aplicación v9 añade texto al anular; se conserva el original también durante rollback.
+                    IF OLD.estado = 'completado' AND NEW.estado = 'anulado' THEN
+                        NEW.descripcion := OLD.descripcion;
+                    END IF;
+                    IF (to_jsonb(NEW) - 'estado' - 'anulado_por' - 'fecha_anulacion' - 'motivo_anulacion')
+                        IS DISTINCT FROM (to_jsonb(OLD) - 'estado' - 'anulado_por' - 'fecha_anulacion' - 'motivo_anulacion')
+                        OR OLD.estado IS DISTINCT FROM 'completado' OR NEW.estado IS DISTINCT FROM 'anulado'
+                        OR NEW.anulado_por IS NULL OR NULLIF(btrim(NEW.motivo_anulacion), '') IS NULL
+                        OR NEW.fecha_anulacion IS NULL THEN
+                        RAISE EXCEPTION 'Solo se permite la anulación auditada de movimientos';
+                    END IF;
+                    nombre_evento := 'anulacion';
+                ELSIF TG_TABLE_NAME = 'cajas' THEN
+                    IF (to_jsonb(NEW) - 'estado' - 'veces_reabierta' - 'historial_reaperturas'
+                        - 'efectivo_esperado' - 'efectivo_real' - 'qr_esperado' - 'qr_real'
+                        - 'diferencia_efectivo' - 'diferencia_qr' - 'observaciones_cierre'
+                        - 'fecha_cierre' - 'motivo_diferencia')
+                        IS DISTINCT FROM (to_jsonb(OLD) - 'estado' - 'veces_reabierta' - 'historial_reaperturas'
+                        - 'efectivo_esperado' - 'efectivo_real' - 'qr_esperado' - 'qr_real'
+                        - 'diferencia_efectivo' - 'diferencia_qr' - 'observaciones_cierre'
+                        - 'fecha_cierre' - 'motivo_diferencia') THEN
+                        RAISE EXCEPTION 'No se pueden modificar datos originales de caja';
+                    END IF;
+                    IF OLD.estado = 'abierta' AND NEW.estado = 'cerrada' AND NEW.fecha_cierre IS NOT NULL THEN
+                        nombre_evento := 'cierre';
+                    ELSIF OLD.estado = 'cerrada' AND NEW.estado = 'abierta'
+                        AND NEW.veces_reabierta = OLD.veces_reabierta + 1
+                        AND NEW.historial_reaperturas IS DISTINCT FROM OLD.historial_reaperturas THEN
+                        nombre_evento := 'reapertura';
+                    ELSE
+                        RAISE EXCEPTION 'Transición de caja no autorizada';
+                    END IF;
+                ELSE
+                    nombre_evento := 'cambio_configuracion';
+                END IF;
+                INSERT INTO eventos_auditoria (entidad, entidad_id, evento, antes, despues, actor_id, motivo)
+                VALUES (TG_TABLE_NAME, OLD.id, nombre_evento, to_jsonb(OLD), to_jsonb(NEW),
+                    CASE WHEN TG_TABLE_NAME = 'movimientos' THEN (to_jsonb(NEW)->>'anulado_por')::BIGINT
+                         ELSE NULLIF(current_setting('app.actor_id', true), '')::BIGINT END,
+                    CASE WHEN TG_TABLE_NAME = 'movimientos' THEN to_jsonb(NEW)->>'motivo_anulacion'
+                         WHEN TG_TABLE_NAME = 'cajas' AND nombre_evento = 'reapertura'
+                             THEN current_setting('app.audit_reason', true)
+                         WHEN TG_TABLE_NAME = 'cajas' THEN to_jsonb(NEW)->>'motivo_diferencia' ELSE NULL END);
+                RETURN NEW;
+            END $audit$;
+            CREATE TRIGGER movimientos_historia_v10 BEFORE UPDATE OR DELETE ON movimientos
+                FOR EACH ROW EXECUTE FUNCTION auditar_historia_v10();
+            CREATE TRIGGER pagos_historia_v10 BEFORE UPDATE OR DELETE ON movimientos_pagos
+                FOR EACH ROW EXECUTE FUNCTION auditar_historia_v10();
+            CREATE TRIGGER detalles_historia_v10 BEFORE UPDATE OR DELETE ON detalle_movimientos
+                FOR EACH ROW EXECUTE FUNCTION auditar_historia_v10();
+            CREATE TRIGGER cajas_historia_v10 BEFORE UPDATE OR DELETE ON cajas
+                FOR EACH ROW EXECUTE FUNCTION auditar_historia_v10();
+            CREATE TRIGGER configuracion_historia_v10 BEFORE UPDATE OR DELETE ON configuracion_negocio
+                FOR EACH ROW EXECUTE FUNCTION auditar_historia_v10();
+            CREATE TRIGGER movimientos_no_truncar_v10 BEFORE TRUNCATE ON movimientos
+                FOR EACH STATEMENT EXECUTE FUNCTION auditar_historia_v10();
+            CREATE TRIGGER pagos_no_truncar_v10 BEFORE TRUNCATE ON movimientos_pagos
+                FOR EACH STATEMENT EXECUTE FUNCTION auditar_historia_v10();
+            CREATE TRIGGER detalles_no_truncar_v10 BEFORE TRUNCATE ON detalle_movimientos
+                FOR EACH STATEMENT EXECUTE FUNCTION auditar_historia_v10();
+            CREATE TRIGGER cajas_no_truncar_v10 BEFORE TRUNCATE ON cajas
+                FOR EACH STATEMENT EXECUTE FUNCTION auditar_historia_v10();
+
+            -- Los datos anteriores siguen disponibles; los vacíos se señalan para revisión fiscal.
+            UPDATE movimientos_insumos SET datos_fiscales_pendientes = TRUE
+                WHERE tipo = 'compra' AND con_factura = 1;
+        `
     }
 ];
 

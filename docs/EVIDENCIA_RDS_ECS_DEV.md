@@ -1,5 +1,15 @@
 # Verificación de RDS y ECS en desarrollo
 
+## Contabilidad B / v10 — 10 de diciembre de 2026
+
+- Imagen `v3.6.0` publicada en ECR con digest `sha256:8b7ba319a10c31b5c1f835662f2385f55d52df26a598f15c3afd73a470371b1c`.
+- Snapshot previo de RDS `programa-cajas-v10-pre-20261210` disponible. `backup --all` guardó dos respaldos en S3 con resultado `ok`: `cafeteria` y `verificacion-rds` (ejecución `20261210T211653659Z-a4957270-aaaa-4533-9794-b8fd34577a2a`).
+- La tarea dedicada `migrate cafeteria` aplicó la versión 10. El tenant de prueba `verificacion-rds` se migró con una tarea aislada que usó el propietario de sus tablas (`posadmin`), ya que su rol de aplicación no puede modificar el esquema.
+- Lectura posterior en ambas bases: `schema_migrations` llega a 10; existen `proveedores`, `eventos_auditoria`, `movimientos.nro_recibo_interno` y el trigger `movimientos_historia_v10`. En `control_tenants`, ambos registros quedaron `activo` y `schema_version = 10`.
+- `/api/health` respondió HTTP 200 antes y después de las migraciones. La API externa de facturación sigue fuera de este alcance.
+- El despliegue reutiliza el secreto retenido `programa-cajas/dev/migrations/cafeteria`; la plantilla anterior falló al intentar crearlo por segunda vez. El script de despliegue ahora pasa su ARN existente a CDK.
+- Al terminar, `down --yes` eliminó `ProgramaCajasEcsDev` y RDS alcanzó el estado `stopped`. Se conservaron el snapshot y los respaldos de S3.
+
 Pruebas del 28 de noviembre de 2026 (Bolivia), en `us-east-2`, contra
 `programa-cajas-dev-db`. Se usó la imagen de ECR `v3.2.1` y se invocó la
 aplicación por IP privada desde la VPC con `Host: cafeteria.pos.test`.

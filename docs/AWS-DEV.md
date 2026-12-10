@@ -33,6 +33,9 @@ El servicio de desarrollo configura `PG_POOL_MAX=3` por base operativa. El
 pool de `control_plane` admite hasta cinco conexiones por proceso. El comando
 `up` despliega el stack ECS y su tarea puede leer secretos bajo
 `programa-cajas/dev/tenants/`.
+Si el secreto `programa-cajas/dev/migrations/cafeteria` ya existe de un
+despliegue anterior, `up` obtiene su ARN completo y lo reutiliza. Si no existe,
+el stack lo crea y lo conserva al apagarse para las siguientes migraciones.
 
 El stack de base de datos de desarrollo declara **7 días de retención** para
 `programa-cajas-dev-db` aun cuando se omita `RDS_BACKUP_RETENTION_DAYS`.

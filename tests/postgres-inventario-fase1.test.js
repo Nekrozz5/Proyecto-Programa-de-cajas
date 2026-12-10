@@ -61,7 +61,7 @@ test('Inventario: saldo único, reventa y vencimiento', { timeout: 60_000 }, (t)
                 await assert.rejects(vender(receta), /El producto "Receta vacía" no tiene ingredientes en su receta\./);
                 await assert.rejects(vender(combo), /El componente "Receta vacía" del combo "Combo vacío" no tiene ingredientes en su receta\./);
                 assert.equal(Number((await getQuery('SELECT COUNT(*) AS total FROM movimientos')).total), 0);
-                await cajas.cerrarCaja(caja, 0, admin, 0);
+                await cajas.cerrarCaja(caja, 0, admin, 0, 'Conciliación de prueba');
             });
 
             await t.test('compra registra base de CPP y vencimiento informativo R2', async () => {
@@ -112,7 +112,7 @@ test('Inventario: saldo único, reventa y vencimiento', { timeout: 60_000 }, (t)
                 const caja = await cajas.abrirCaja(admin, 0, estacion);
                 await ventas.registrarVentaCompleta({ cajaId: caja, usuarioId: admin, items: [{ productoId: receta, cantidad: 1 }], metodoPago: 'qr' });
                 assert.equal((await getQuery('SELECT stock_actual FROM insumos WHERE id = $1', [cafe])).stock_actual, 168);
-                await cajas.cerrarCaja(caja, 0, admin, 0);
+                await cajas.cerrarCaja(caja, 0, admin, 0, 'Conciliación de prueba');
 
                 const presentacionId = (await getQuery('SELECT id FROM presentaciones_stock WHERE insumo_id = $1', [cafe])).id;
                 await inventario.registrarCompraInsumo(cafe, null, 45, 'Reposición', null, {}, null, { presentacionId, cantidadPresentaciones: 1 });
@@ -186,7 +186,7 @@ test('Inventario: saldo único, reventa y vencimiento', { timeout: 60_000 }, (t)
                 const caja = await cajas.abrirCaja(admin, 0, cajaFisica);
                 const producto = (await catalogo.crearProductoConInsumos({ nombre: 'Uso de café', precio: 2, tipoComposicion: 'receta', insumosReceta: [{ insumoId: cafe, cantidad: 20, unidadReceta: 'gramos' }] })).id;
                 await ventas.registrarVentaCompleta({ cajaId: caja, usuarioId: admin, items: [{ productoId: producto, cantidad: 1 }], metodoPago: 'qr' });
-                await cajas.cerrarCaja(caja, 0, admin, 0);
+                await cajas.cerrarCaja(caja, 0, admin, 0, 'Conciliación de prueba');
                 const costoVenta = Number((await getQuery('SELECT costo_unitario FROM detalle_movimientos WHERE producto_id = $1', [producto])).costo_unitario);
                 assert.equal((await getQuery('SELECT stock_actual FROM insumos WHERE id = $1', [cafe])).stock_actual, 250);
                 const segunda = await inventario.corregirCompraInsumo({ insumoId: cafe, compraId: reemplazoId, cantidadNueva: 170, costoNuevo: 50, motivo: 'Ajuste al precio real', usuarioId: admin });
@@ -239,7 +239,7 @@ test('Inventario: saldo único, reventa y vencimiento', { timeout: 60_000 }, (t)
                 await ventas.anularMovimientoConPermiso(admin, venta.movimientoId, 'Devolución combo libre');
                 assert.equal((await getQuery('SELECT estado FROM movimientos WHERE id = $1', [venta.movimientoId])).estado, 'anulado');
                 assert.equal((await getQuery('SELECT limite_unidades_restante FROM productos WHERE id = $1', [combo.id])).limite_unidades_restante, 2);
-                await cajas.cerrarCaja(caja, 0, admin, 0);
+                await cajas.cerrarCaja(caja, 0, admin, 0, 'Conciliación de prueba');
             });
 
             await t.test('el esquema rechaza productos directos y conserva anulaciones libres', async () => {
@@ -253,7 +253,7 @@ test('Inventario: saldo único, reventa y vencimiento', { timeout: 60_000 }, (t)
                 const venta = await ventas.registrarVentaCompleta({ cajaId: caja, usuarioId: admin, items: [{ productoId: libre, cantidad: 1 }], metodoPago: 'qr' });
                 await ventas.anularMovimientoConPermiso(admin, venta.movimientoId, 'Servicio cancelado');
                 assert.equal((await getQuery('SELECT estado FROM movimientos WHERE id = $1', [venta.movimientoId])).estado, 'anulado');
-                await cajas.cerrarCaja(caja, 0, admin, 0);
+                await cajas.cerrarCaja(caja, 0, admin, 0, 'Conciliación de prueba');
             });
 
             await t.test('venta y anulación de reventa y combo restituyen solo insumos', async () => {
@@ -281,7 +281,7 @@ test('Inventario: saldo único, reventa y vencimiento', { timeout: 60_000 }, (t)
                     assert.equal((await getQuery('SELECT stock_actual FROM insumos WHERE id = $1', [insumo])).stock_actual, 4);
                 }
                 assert.equal((await getQuery('SELECT limite_unidades_restante FROM productos WHERE id = $1', [combo.id])).limite_unidades_restante, 2);
-                await cajas.cerrarCaja(caja, 0, admin, 0);
+                await cajas.cerrarCaja(caja, 0, admin, 0, 'Conciliación de prueba');
             });
 
             await t.test('ticket libre se anula; receta sin consumo se rechaza; directo no es un tipo válido', async () => {

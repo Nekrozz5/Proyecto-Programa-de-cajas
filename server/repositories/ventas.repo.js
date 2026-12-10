@@ -17,6 +17,7 @@ const {
 } = require('./db');
 const { obtenerUsuarioPorId, esRolAdministrativo } = require('./auth.repo');
 const { prorratearDescuentoTicket } = require('../domain/costos');
+const { validarFormatoFechaYYYYMMDD } = require('../domain/fechas');
 const { agruparItemsVenta, validarVigenciaCombo, planificarLineaConsumo } = require('../domain/consumo');
 const {
     validarRegimenYPermisosVenta,
@@ -356,13 +357,20 @@ async function registrarVentaCompleta(
         const clienteRazonSocial = opcionesExtra?.clienteRazonSocial && String(opcionesExtra.clienteRazonSocial).trim() !== ''
             ? String(opcionesExtra.clienteRazonSocial).trim()
             : null;
-        let nroFactura = opcionesExtra?.nroFactura && String(opcionesExtra.nroFactura).trim() !== ''
+        const nroFactura = opcionesExtra?.nroFactura && String(opcionesExtra.nroFactura).trim() !== ''
             ? String(opcionesExtra.nroFactura).trim()
             : null;
-
-        if (conFactura && !nroFactura) {
-            // Asignación correlativa automática si no se proporcionó número manual
-            nroFactura = String(await consultarNumeroFactura());
+        const tipoDocumento = conFactura ? (opcionesExtra?.clienteTipoDocumento || null) : null;
+        if (conFactura && tipoDocumento && !['NIT', 'CI', 'EXCEPCION'].includes(tipoDocumento)) {
+            throw new Error('Tipo de documento del comprador inválido.');
+        }
+        const motivoExcepcion = opcionesExtra?.clienteExcepcionIdentificacion?.trim() || null;
+        if (conFactura && tipoDocumento === 'EXCEPCION' &&
+            (!clienteNitCi || !motivoExcepcion || montoNeto > 1000 || clienteNitCi === '0' || clienteNitCi.toUpperCase() === 'S/N')) {
+            throw new Error('La excepción requiere código individualizador y motivo, y solo puede solicitarse hasta Bs 1.000 sujeto a validación del proveedor.');
+        }
+        if (conFactura && tipoDocumento !== 'EXCEPCION' && (!clienteNitCi || clienteNitCi === '0' || clienteNitCi.toUpperCase() === 'S/N')) {
+            throw new Error('Para solicitar factura ingresa un NIT o CI real del comprador.');
         }
 
         const snapshotFiscal = calcularSnapshotFiscalVenta({
@@ -383,11 +391,12 @@ async function registrarVentaCompleta(
                 metodo_pago, monto_efectivo, monto_qr, referencia_qr,
                 monto_recibido, cambio,
                 tipo_comprobante, nro_factura, cliente_nit_ci, cliente_razon_social,
+                cliente_tipo_documento, cliente_complemento, cliente_correo, cliente_excepcion_identificacion, motivo_descuento,
                 regimen_tributario, iva_porcentaje, it_porcentaje, iva_monto, it_monto,
                 descripcion, estado,
                 canal_venta, datos_entrega, referencia_externa
              )
-             VALUES ($1, $2, 'ingreso', 'venta', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, 'completado', $22, $23, $24) RETURNING id`,
+             VALUES ($1, $2, 'ingreso', 'venta', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, 'completado', $27, $28, $29) RETURNING id`,
             [
                 cajaId,
                 operador.id,
@@ -404,6 +413,11 @@ async function registrarVentaCompleta(
                 nroFactura,
                 clienteNitCi,
                 clienteRazonSocial,
+                tipoDocumento,
+                opcionesExtra?.clienteComplemento?.trim() || null,
+                opcionesExtra?.clienteCorreo?.trim() || null,
+                motivoExcepcion,
+                descuentoTotal > 0 ? (opcionesExtra?.motivoDescuento?.trim() || null) : null,
                 snapshotFiscal.regimenTributario,
                 snapshotFiscal.ivaPorcentaje,
                 snapshotFiscal.itPorcentaje,
@@ -653,6 +667,10 @@ async function registrarEgreso(cajaId, monto, descripcion, metodoPago = 'efectiv
         const proveedorNombre = opcionesFiscales?.proveedorNombre && String(opcionesFiscales.proveedorNombre).trim() !== ''
             ? String(opcionesFiscales.proveedorNombre).trim()
             : null;
+        const proveedorId = conFactura && proveedorNombre
+            ? (await runQuery('INSERT INTO proveedores (nit, nombre) VALUES ($1, $2) RETURNING id',
+                [proveedorNit, proveedorNombre])).lastID
+            : null;
         const referenciaQr = opcionesFiscales?.referenciaQr && String(opcionesFiscales.referenciaQr).trim() !== ''
             ? String(opcionesFiscales.referenciaQr).trim()
             : null;
@@ -673,11 +691,12 @@ async function registrarEgreso(cajaId, monto, descripcion, metodoPago = 'efectiv
                 caja_id, usuario_id, tipo, categoria_contable,
                 subtotal_bruto, descuento_total, monto,
                 metodo_pago, monto_efectivo, monto_qr, referencia_qr,
-                tipo_comprobante, nro_factura, cuf_autorizacion, codigo_control, cliente_nit_ci, cliente_razon_social,
+                tipo_comprobante, nro_factura, cuf_autorizacion, codigo_control,
+                proveedor_id, proveedor_nit_snapshot, proveedor_nombre_snapshot, fecha_factura, subcategoria_gasto,
                 regimen_tributario, iva_porcentaje, it_porcentaje, iva_monto, it_monto,
                 descripcion, estado
              )
-             VALUES ($1, $2, 'egreso', $3, $4, 0, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, 0, $18, 0, $19, 'completado') RETURNING id`,
+             VALUES ($1, $2, 'egreso', $3, $4, 0, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, 0, $21, 0, $22, 'completado') RETURNING id`,
             [
                 cajaId,
                 ejecutor.id,
@@ -692,8 +711,11 @@ async function registrarEgreso(cajaId, monto, descripcion, metodoPago = 'efectiv
                 nroFactura,
                 cufAutorizacion,
                 codigoControl,
+                proveedorId,
                 proveedorNit,
                 proveedorNombre,
+                conFactura ? validarFormatoFechaYYYYMMDD(opcionesFiscales?.fechaFactura) : null,
+                opcionesFiscales?.subcategoriaGasto?.trim() || null,
                 regimenSnapshot,
                 ivaPorcSnapshot,
                 ivaMontoSnapshot,
@@ -855,16 +877,15 @@ async function anularMovimientoConPermiso(adminId, movimientoId, motivoAnulacion
             );
         }
 
-        const nuevaDesc = `${mov.descripcion} [ANULADO por ${ejecutor.nombre}: ${motivoLimpio}]`;
+        await runQuery(`SELECT set_config('app.actor_id', $1, true)`, [String(ejecutor.id)]);
         await runQuery(
             `UPDATE movimientos
              SET estado = 'anulado',
-                 descripcion = $1,
-                 anulado_por = $2,
+                 anulado_por = $1,
                  fecha_anulacion = CURRENT_TIMESTAMP,
-                 motivo_anulacion = $3
-             WHERE id = $4`,
-            [nuevaDesc, ejecutor.id, motivoLimpio, movimientoId]
+                 motivo_anulacion = $2
+             WHERE id = $3`,
+            [ejecutor.id, motivoLimpio, movimientoId]
         );
         return true;
     });
@@ -887,23 +908,14 @@ async function obtenerMovimientosCaja(cajaId) {
 }
 
 /**
- * Obtiene el siguiente número correlativo para facturas de venta.
- * @returns {Promise<number>}
+ * La identidad fiscal la asigna el proveedor externo, nunca una secuencia local.
  */
 async function consultarNumeroFactura() {
-    // Conserva el prefijo numérico en comprobantes que incluyen otros caracteres.
-    const numero = `SUBSTRING(LTRIM(nro_factura) FROM '^[+-]?[0-9]+')::numeric`;
-    const fila = await getQuery(
-        `SELECT COALESCE(MAX(${numero}), 0) + 1 AS siguiente_nro
-         FROM movimientos
-         WHERE tipo_comprobante = 'factura'
-           AND ${numero} > 0`
-    );
-    return fila?.siguiente_nro || 1;
+    return null;
 }
 
 async function obtenerSiguienteNumeroFactura() {
-    return Number(await consultarNumeroFactura());
+    return await consultarNumeroFactura();
 }
 
 module.exports = {

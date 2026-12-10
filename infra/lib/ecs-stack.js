@@ -101,13 +101,16 @@ class EcsStack extends cdk.Stack {
 
         // Tarea puntual para preparar un rol de migración del tenant de pruebas y aplicar el esquema.
         // Las credenciales maestras solo se inyectan en esta tarea, nunca en el servicio web.
-        const migrationSecret = new secretsmanager.Secret(this, 'CafeteriaMigrationSecret', {
-            secretName: 'programa-cajas/dev/migrations/cafeteria',
-            secretObjectValue: {
-                connectionString: cdk.SecretValue.unsafePlainText('postgresql://pending:pending@127.0.0.1/pending')
-            },
-            removalPolicy: cdk.RemovalPolicy.RETAIN
-        });
+        const migrationSecretArn = app.node.tryGetContext('cafeteriaMigrationSecretArn');
+        const migrationSecret = migrationSecretArn
+            ? secretsmanager.Secret.fromSecretCompleteArn(this, 'CafeteriaMigrationSecret', migrationSecretArn)
+            : new secretsmanager.Secret(this, 'CafeteriaMigrationSecret', {
+                secretName: 'programa-cajas/dev/migrations/cafeteria',
+                secretObjectValue: {
+                    connectionString: cdk.SecretValue.unsafePlainText('postgresql://pending:pending@127.0.0.1/pending')
+                },
+                removalPolicy: cdk.RemovalPolicy.RETAIN
+            });
         const migrationTask = new ecs.FargateTaskDefinition(this, 'TenantMigrationTask', {
             cpu: 512,
             memoryLimitMiB: 1024,

@@ -156,6 +156,7 @@ export default function TabKardex({
     const [compraDistribuidora, setCompraDistribuidora] = useState('');
     const [compraNitProveedor, setCompraNitProveedor] = useState('');
     const [compraNroFactura, setCompraNroFactura] = useState('');
+    const [compraFechaFactura, setCompraFechaFactura] = useState('');
     const [compraConFactura, setCompraConFactura] = useState(false);
     const [compraNroAutorizacionCuf, setCompraNroAutorizacionCuf] = useState('');
     const [compraCodigoControl, setCompraCodigoControl] = useState('0');
@@ -401,6 +402,7 @@ export default function TabKardex({
                 distribuidora: distLimpia || null,
                 proveedorNit: compraNitProveedor.trim() || null,
                 nroFacturaCompra: compraNroFactura.trim() || null,
+                fechaFactura: compraConFactura ? compraFechaFactura || null : null,
                 conFactura: compraConFactura,
                 nroAutorizacionCuf: compraConFactura && compraNroAutorizacionCuf.trim() !== '' ? compraNroAutorizacionCuf.trim() : null,
                 codigoControl: compraConFactura && compraCodigoControl.trim() !== '' ? compraCodigoControl.trim() : '0',
@@ -417,6 +419,7 @@ export default function TabKardex({
             setCompraDistribuidora('');
             setCompraNitProveedor('');
             setCompraNroFactura('');
+            setCompraFechaFactura('');
             setCompraConFactura(false);
             setCompraNroAutorizacionCuf('');
             setCompraCodigoControl('0');
@@ -806,6 +809,10 @@ export default function TabKardex({
                         </label>
                         {compraConFactura && (
                             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 p-3 bg-sky-50/50 border border-sky-100 rounded-lg">
+                                <label className="text-xs font-semibold text-slate-700 flex flex-col gap-1">
+                                    Fecha real de la factura:
+                                    <Input type="date" value={compraFechaFactura} onChange={(e) => setCompraFechaFactura(e.target.value)} className="bg-white" />
+                                </label>
                                 <label className="text-xs font-semibold text-slate-700 flex flex-col gap-1">
                                     N° Autorización / CUF (Opcional):
                                     <Input

@@ -33,20 +33,20 @@ test('la base PostgreSQL vacía migra de forma atómica, concurrente e idempoten
 
         assert.deepEqual(await Promise.all([
             ejecutarMigracionesEnPool(pool), ejecutarMigracionesEnPool(pool)
-        ]), [9, 9]);
+        ]), [10, 10]);
         const historial = () => pool.query('SELECT version, applied_at FROM schema_migrations ORDER BY version');
         const { rows: aplicadas } = await historial();
-        assert.deepEqual(aplicadas.map(({ version }) => version), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        assert.deepEqual(aplicadas.map(({ version }) => version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
         assert.ok(aplicadas.every(({ applied_at }) => applied_at instanceof Date));
         assert.deepEqual((await tablasPublicas()).rows.map(({ tablename }) => tablename), [
             'cajas', 'cajas_fisicas', 'categorias', 'combo_componentes', 'configuracion_negocio',
             'configuracion_smtp', 'correos_cierre', 'detalle_movimientos', 'detalle_movimientos_combos',
             'detalle_movimientos_modificadores', 'dispositivo_pruebas_usadas', 'dispositivos_pos',
-            'dispositivos_pos_desafios', 'grupos_modificadores',
+            'dispositivos_pos_desafios', 'eventos_auditoria', 'grupos_modificadores',
             'insumos', 'login_intentos', 'modificadores_opciones', 'movimientos', 'movimientos_insumos',
             'movimientos_pagos', 'notificacion_destinatarios',
             'presentaciones_stock',
-            'producto_grupos_modificadores', 'productos', 'recetas',
+            'producto_grupos_modificadores', 'productos', 'proveedores', 'recetas',
             'schema_migrations', 'sesiones_admin', 'usuarios'
         ]);
         assert.equal((await pool.query('SELECT COUNT(*)::int AS total FROM configuracion_negocio')).rows[0].total, 0);
@@ -65,7 +65,7 @@ test('la base PostgreSQL vacía migra de forma atómica, concurrente e idempoten
         assert.deepEqual(leido, {
             precio: 0.3, costo: 1.23456789, fecha_inicio_vigencia: new Date('2026-01-01T12:00:00Z')
         });
-        assert.equal(await ejecutarMigracionesEnPool(pool), 9);
+        assert.equal(await ejecutarMigracionesEnPool(pool), 10);
         assert.deepEqual((await historial()).rows, aplicadas);
 
         const columnasNuevas = [
@@ -79,6 +79,24 @@ test('la base PostgreSQL vacía migra de forma atómica, concurrente e idempoten
         )).rows.map((fila) => fila.column_name);
         assert.ok(columnasNuevas.every((nombre) => columnas.includes(nombre)));
         await pool.query(`
+            -- Simula una base que aún está en v7 para volver a comprobar v8/v9/v10.
+            DROP FUNCTION auditar_historia_v10() CASCADE;
+            DROP FUNCTION proteger_eventos_auditoria() CASCADE;
+            DROP TABLE eventos_auditoria;
+            DROP TABLE proveedores CASCADE;
+            ALTER TABLE movimientos
+                DROP COLUMN proveedor_id, DROP COLUMN proveedor_nit_snapshot,
+                DROP COLUMN proveedor_nombre_snapshot, DROP COLUMN cliente_tipo_documento,
+                DROP COLUMN cliente_complemento, DROP COLUMN cliente_correo,
+                DROP COLUMN cliente_excepcion_identificacion, DROP COLUMN fecha_factura,
+                DROP COLUMN motivo_descuento, DROP COLUMN subcategoria_gasto,
+                DROP COLUMN motivo_diferencia, DROP COLUMN nro_recibo_interno,
+                DROP COLUMN fiscal_ambito;
+            ALTER TABLE movimientos_insumos
+                DROP COLUMN proveedor_id, DROP COLUMN fecha_factura,
+                DROP COLUMN datos_fiscales_pendientes;
+            ALTER TABLE cajas DROP COLUMN motivo_diferencia;
+            DROP SEQUENCE recibos_internos_seq;
             ALTER TABLE movimientos_insumos DROP CONSTRAINT movimientos_insumos_tipo_ck;
             ALTER TABLE movimientos_insumos
                 ADD CONSTRAINT movimientos_insumos_tipo_ck CHECK (tipo IN (
@@ -98,8 +116,8 @@ test('la base PostgreSQL vacía migra de forma atómica, concurrente e idempoten
             INSERT INTO productos (nombre, precio, tipo_inventario) VALUES ('Directo de prueba legado', 1, 'directo');
             DELETE FROM schema_migrations WHERE version >= 8;
         `);
-        assert.equal(await ejecutarMigracionesEnPool(pool), 9);
-        assert.deepEqual((await historial()).rows.map(({ version }) => version), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        assert.equal(await ejecutarMigracionesEnPool(pool), 10);
+        assert.deepEqual((await historial()).rows.map(({ version }) => version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
         assert.ok((await pool.query("SELECT to_regclass('presentaciones_stock') AS tabla")).rows[0].tabla);
         assert.equal((await pool.query("SELECT to_regclass('movimientos_productos_directos') AS tabla")).rows[0].tabla, null);
         assert.equal((await pool.query("SELECT to_regclass('producto_lotes') AS tabla")).rows[0].tabla, null);
@@ -131,9 +149,9 @@ test('la base PostgreSQL vacía migra de forma atómica, concurrente e idempoten
         await assert.rejects(pool.query('INSERT INTO cajas (usuario_id, monto_inicial) VALUES ($1, 0)', [usuario.id]),
             { code: '23505' });
         await pool.query("INSERT INTO notificacion_destinatarios (email, creado_por) VALUES ('prueba@example.test', $1)", [usuario.id]);
-        await pool.query('DELETE FROM cajas WHERE usuario_id = $1', [usuario.id]);
-        await pool.query('DELETE FROM usuarios WHERE id = $1', [usuario.id]);
-        assert.equal((await pool.query('SELECT creado_por FROM notificacion_destinatarios')).rows[0].creado_por, null);
+        await assert.rejects(pool.query('DELETE FROM cajas WHERE usuario_id = $1', [usuario.id]), /registros históricos/);
+        await assert.rejects(pool.query('UPDATE cajas SET monto_inicial = 10 WHERE usuario_id = $1', [usuario.id]), /datos originales/);
+        assert.equal((await pool.query('SELECT creado_por FROM notificacion_destinatarios')).rows[0].creado_por, usuario.id);
     } catch (error) {
         if (error instanceof assert.AssertionError) throw error;
         const codigo = /^[A-Z0-9]{5}$/.test(error.code) ? ` (${error.code})` : '';

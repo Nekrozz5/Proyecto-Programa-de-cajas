@@ -30,6 +30,7 @@ export async function comprarInsumoAction(datos) {
             {
                 proveedorNombre: datos.distribuidora || datos.proveedorNombre || null,
                 proveedorNit: datos.proveedorNit || null,
+                fechaFactura: datos.fechaFactura || null,
                 nroFacturaCompra: datos.nroFacturaCompra || null,
                 conFactura: Boolean(datos.conFactura),
                 nroAutorizacionCuf: Boolean(datos.conFactura) && (datos.nroAutorizacionCuf || datos.cufAutorizacion)

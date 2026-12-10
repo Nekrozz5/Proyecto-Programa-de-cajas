@@ -85,9 +85,10 @@ async function obtenerConfiguracionNegocio() {
     return enTransaccion(inicializar);
 }
 
-async function actualizarConfiguracionSingleton(sql, parametros) {
+async function actualizarConfiguracionSingleton(sql, parametros, actorId = null) {
     return enTransaccion(async () => {
         await inicializarConfiguracion();
+        if (actorId) await runQuery(`SELECT set_config('app.actor_id', $1, true)`, [String(actorId)]);
         await runQuery(sql, parametros);
         return getQuery(CONSULTA_CONFIGURACION);
     });
@@ -152,7 +153,7 @@ async function guardarConfiguracionNegocio(adminId, config) {
             itPorc,
             itBase,
             config.usaRespaldoComprasEgresos !== undefined ? (config.usaRespaldoComprasEgresos ? 1 : 0) : null
-        ]
+        ], adminId
     );
 }
 
@@ -221,7 +222,7 @@ async function actualizarConfiguracionNegocio(config, adminId = null) {
             branding.colorPrimario,
             branding.colorSecundario,
             branding.temaVisual
-        ]
+        ], adminId
     );
 
 }
@@ -262,7 +263,7 @@ async function guardarConfiguracionContable(adminId, config) {
             itPorc,
             itBase,
             usaRespaldo
-        ]
+        ], adminId
     );
 }
 

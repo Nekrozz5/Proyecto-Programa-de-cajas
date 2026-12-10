@@ -1,0 +1,47 @@
+# Migración contable tenant v10
+
+La v10 es una funcionalidad general del POS: debe aplicarse a **todos** los negocios activos y a cada negocio nuevo. «Tenant» solo describe que cada negocio guarda sus datos en una base operativa separada; no es una opción de activación ni una función exclusiva de un negocio. `database/provisionar-tenant.js` usa la última migración disponible al crear o actualizar un negocio. En los negocios existentes, el despliegue debe recorrer cada registro activo y comprobar que su base y `control_tenants.schema_version` queden en 10.
+
+La versión 10 se ejecuta por base operativa en una transacción. No modifica `control_plane`. La tabla `schema_migrations` garantiza una sola aplicación por tenant. No ejecutar en producción sin respaldo verificable de cada base y ventana de mantenimiento.
+
+## Antes de migrar cada tenant
+
+1. Identificar la base operativa y comprobar que `SELECT max(version) FROM schema_migrations` devuelve `9`. Si devuelve otra versión, detenerse.
+2. Guardar un respaldo lógico de esa base y confirmar que puede restaurarse en una base temporal aislada.
+3. Revisar importes y duplicados fiscales sin corregirlos automáticamente:
+
+```sql
+SELECT cuf_autorizacion, count(*)
+FROM movimientos
+WHERE tipo = 'ingreso' AND tipo_comprobante = 'factura'
+  AND NULLIF(btrim(cuf_autorizacion), '') IS NOT NULL
+GROUP BY cuf_autorizacion HAVING count(*) > 1;
+
+SELECT nro_factura, count(*)
+FROM movimientos
+WHERE tipo = 'ingreso' AND tipo_comprobante = 'factura'
+  AND NULLIF(btrim(nro_factura), '') IS NOT NULL
+GROUP BY nro_factura HAVING count(*) > 1;
+
+SELECT count(*) AS compras_facturadas_sin_fecha_real
+FROM movimientos_insumos
+WHERE tipo = 'compra' AND con_factura = 1;
+```
+
+Los números repetidos pueden pertenecer a distintos ámbitos de emisión. La migración no inventa `fiscal_ambito`, fechas de factura ni NIT. El índice único de número solo actúa cuando se registra el ámbito; el índice de CUF también exige ese ámbito para no confundir números de autorización antiguos con CUF confirmados. `datos_fiscales_pendientes` identifica las compras históricas que requieren revisión.
+
+## Validación aislada
+
+Aplicar v10 primero a dos copias de tenants distintos. Comprobar que cada copia conserva las cantidades y sumas de `movimientos`, `movimientos_pagos`, `detalle_movimientos`, `cajas` y `movimientos_insumos`; que `schema_migrations` contiene exactamente una fila con `version = 10`; y que repetir la migración deja el mismo resultado. En una transacción que se revierta, verificar que `UPDATE movimientos SET monto = monto + 1` y `DELETE FROM movimientos_pagos` fallen. Registrar una anulación, un cierre y una reapertura desde la aplicación y consultar `eventos_auditoria` para comprobar sus estados previos, nuevos, motivos y actores.
+
+La bitácora registra eventos posteriores a v10. Los cierres y reaperturas anteriores siguen en las columnas heredadas de `cajas`, incluidas sus limitaciones históricas. Las ventas antiguas pueden carecer de tipo de documento. Esos datos no se infieren.
+
+El proyecto usa el mismo propietario PostgreSQL para migrar y escribir datos operativos. Un `REVOKE UPDATE/DELETE` sobre ese propietario no sería un límite efectivo y bloquearía transiciones legítimas si se aplicara a otro rol sin funciones dedicadas. La v10 usa triggers para rechazar cambios de importes, borrados y `TRUNCATE` de las tablas históricas. Un rol con permisos de dueño o superusuario todavía puede desactivar triggers; limitar ese acceso es una tarea de despliegue independiente.
+
+## Recuperación
+
+Si la transacción de migración falla, PostgreSQL revierte v10 completa; revisar la causa y conservar el respaldo. Si falla la aplicación tras migrar, mantener el tenant fuera de escritura y restaurar su respaldo v9 en una base aislada antes de redirigirlo. No ejecutar un `DOWN` destructivo sobre la base v10 con operaciones nuevas: primero exportar esas operaciones y reconciliarlas manualmente. Durante un rollback temporal de aplicación sobre v10, suspender la captura de facturas: v9 aún usa `MAX()+1`. Su anulación de movimientos sigue funcionando; el trigger conserva la descripción original y registra el evento.
+
+## Verificación local del 10 de diciembre de 2026
+
+`npm run test:all` terminó correctamente contra PostgreSQL local, sin AWS: 25 archivos de pruebas PostgreSQL, 36 pasos de simulación y 10 pruebas E2E. `tests/postgres-contabilidad-v10.test.js` creó dos bases operativas temporales, comprobó v10 e idempotencia por separado, bloqueó alteraciones y borrados históricos y verificó eventos de anulación, cierre y reapertura. Esta verificación no aplica la migración a tenants de producción.

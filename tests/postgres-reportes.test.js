@@ -72,7 +72,7 @@ async function prepararTurnos({ medianoche, tenantId, diferencia = 0, negocio = 
     ];
     const mixta = await ventas.registrarVentaCompleta({
         cajaId: caja, usuarioId: operador, items, metodoPago: 'mixto', montoRecibido: 15,
-        opcionesExtra: { descuentoTotal: 0.01, montoEfectivo: 12, montoQr: 17.99 + diferencia, tipoComprobante: 'factura' }
+        opcionesExtra: { descuentoTotal: 0.01, montoEfectivo: 12, montoQr: 17.99 + diferencia, tipoComprobante: 'factura', clienteTipoDocumento: 'CI', clienteNitCi: '1234567' }
     });
     assert.equal(mixta.cambio, 3);
     const egreso = await ventas.registrarEgreso(caja, 5, 'Reparación', 'efectivo', operador, {
@@ -81,16 +81,19 @@ async function prepararTurnos({ medianoche, tenantId, diferencia = 0, negocio = 
     const aporte = await ventas.registrarIngresoEfectivo(caja, 3, 'Sencillo', operador);
     const anulada = await ventas.registrarVentaCompleta(caja, [items[1]], 'efectivo', 10, 'Venta anulada', operador);
     await ventas.anularMovimientoConPermiso(admin, anulada.movimientoId, 'Devolución de prueba');
-    await cajas.cerrarCaja(caja, 60, operador, 17.99 + diferencia);
+    await cajas.cerrarCaja(caja, 60, operador, 17.99 + diferencia, 'Conciliación del turno de prueba');
 
     const otraCaja = await cajas.abrirCaja(operador, 0, estacion);
     const historica = await ventas.registrarVentaCompleta({
         cajaId: otraCaja, usuarioId: operador, items: [items[0]], metodoPago: 'qr',
-        opcionesExtra: { tipoComprobante: 'factura' }
+        opcionesExtra: { tipoComprobante: 'factura', clienteTipoDocumento: 'CI', clienteNitCi: '7654321' }
     });
     const fueraDeSemana = await ventas.registrarVentaCompleta(otraCaja, [items[1]], 'efectivo', 10, 'Venta antigua', operador);
 
     await enTransaccion(async () => {
+        // Solo este fixture aislado cambia fechas históricas para probar filtros de reportes.
+        await runQuery('ALTER TABLE cajas DISABLE TRIGGER USER');
+        await runQuery('ALTER TABLE movimientos DISABLE TRIGGER USER');
         await runQuery('UPDATE cajas SET fecha_apertura = $1, fecha_cierre = $2 WHERE id = $3', [fechaUtc(medianoche), fechaUtc(medianoche + 6000), caja]);
         await runQuery('UPDATE cajas SET fecha_apertura = $1 WHERE id = $2', [fechaUtc(medianoche - 8 * DIA_MS), otraCaja]);
         await runQuery('UPDATE movimientos SET fecha_hora = $1 WHERE id IN ($2, $3, $4, $5)', [fechaUtc(medianoche), mixta.movimientoId, egreso, aporte, anulada.movimientoId]);
@@ -98,6 +101,8 @@ async function prepararTurnos({ medianoche, tenantId, diferencia = 0, negocio = 
         await runQuery('UPDATE movimientos SET fecha_hora = $1, regimen_tributario = NULL WHERE id = $2', [fechaUtc(medianoche - 1000), historica.movimientoId]);
         await runQuery('UPDATE movimientos SET fecha_hora = $1 WHERE id = $2', [fechaUtc(medianoche - 8 * DIA_MS), fueraDeSemana.movimientoId]);
         await runQuery('UPDATE movimientos_insumos SET fecha_hora = $1', [fechaUtc(medianoche + 1000)]);
+        await runQuery('ALTER TABLE movimientos ENABLE TRIGGER USER');
+        await runQuery('ALTER TABLE cajas ENABLE TRIGGER USER');
     });
     return { caja: Number(caja), otraCaja: Number(otraCaja), dia: fechaUtc(medianoche).slice(0, 10) };
 }
