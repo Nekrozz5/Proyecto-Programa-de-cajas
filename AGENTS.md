@@ -17,6 +17,12 @@ Ante solicitudes de planificación, investigación o diseño en este proyecto:
 
 Para tareas de ejecución —código, correcciones, migraciones o pruebas— no solicitar verificación de modelo ni lectura de `phase-planner`; consultar `.agents/PROJECT_CONTEXT.md` cuando el alcance lo requiera.
 
+## Alcance común de los cambios por negocio
+
+- Las correcciones y funciones del POS pertenecen a la base común y deben estar disponibles para todos los negocios existentes y nuevos, salvo que una solicitud establezca explícitamente una excepción.
+- «Tenant» describe el aislamiento de datos: cada negocio tiene su propia base operativa. Una migración en `database/migraciones-tenant.js` define el mismo esquema para todos; se ejecuta una vez por base existente y se incorpora al aprovisionamiento de negocios nuevos.
+- Los nombres de negocios usados en pruebas o comandos de AWS dev (por ejemplo, `cafeteria` y `verificacion-rds`) son casos de verificación, no límites funcionales. Al cambiar el esquema, comprobar el alcance para todos los negocios y documentar cualquier paso operativo que todavía requiera ejecutarse por base. Para la v10, consultar `docs/CONTABILIDAD_B_V10.md`.
+
 <!-- BEGIN AWS Agent Toolkit rules -->
 # AWS Guidance for the new AWS experience
 
