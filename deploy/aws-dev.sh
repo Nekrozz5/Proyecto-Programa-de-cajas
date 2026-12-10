@@ -21,6 +21,8 @@ ECR_REPOSITORY=programa-cajas
 TARGET_ACCOUNT_ID=195920580707
 BACKUP_BUCKET="programa-cajas-dev-tenant-backups-${TARGET_ACCOUNT_ID}"
 BACKUP_STACK=ProgramaCajasBackupDev
+BACKUP_AUDIT_STACK=ProgramaCajasBackupAuditDev
+BACKUP_AUDIT_TRAIL=programa-cajas-dev-backup-audit
 export AWS_REGION="$REGION" AWS_DEFAULT_REGION="$REGION"
 
 die() {
@@ -409,6 +411,26 @@ backup_storage() {
   esac
 }
 
+backup_audit() {
+  local operacion=${1-}
+  local -a args=(--app 'node infra/bin/backup-audit.js' --no-version-reporting)
+  [[ $# == 1 ]] || die "Uso: backup-audit status|synth|diff"
+  require_commands node npx
+  case "$operacion" in
+    synth)
+      npx --no-install cdk synth "$BACKUP_AUDIT_STACK" "${args[@]}" ;;
+    status)
+      backup_preflight
+      aws cloudtrail describe-trails --trail-name-list "$BACKUP_AUDIT_TRAIL" --region "$REGION" \
+        --query 'trailList[].[Name,HomeRegion,IsMultiRegionTrail,S3BucketName]' --output table
+      aws cloudtrail get-event-selectors --trail-name "$BACKUP_AUDIT_TRAIL" --region "$REGION" ;;
+    diff)
+      backup_preflight
+      npx --no-install cdk diff "$BACKUP_AUDIT_STACK" "${args[@]}" --no-change-set ;;
+    *) die "Uso: backup-audit status|synth|diff" ;;
+  esac
+}
+
 backup_restore() {
   [[ $# == 3 && $3 == --apply &&
      $1 =~ ^cafeteria/caja-backup-cafeteria-[0-9]{8}T[0-9]{9}Z-[a-f0-9-]{36}\.dump$ &&
@@ -449,6 +471,7 @@ bootstrap [slug] [nombre] Crea un tenant mediante una tarea puntual de ECS.
 migrate [slug]             Crea/usa un rol de migración dedicado y aplica el esquema al tenant de pruebas cafeteria.
 backup [slug|--all]       Respalda uno o todos los tenants en S3 mediante ECS.
 backup-storage <acción>  Consulta, compara, adopta o despliega el stack S3 (status|diff|adopt|deploy).
+backup-audit <acción>    Sintetiza o revisa el trail de backups sin desplegar (synth|status|diff).
 backup-restore <clave> <VersionId> --apply   Ensaya la restauración aislada de cafeteria mediante ECS.
 provision-base             Prepara CDK y crea la red y RDS en la cuenta de destino.
 help                      Muestra esta ayuda.
@@ -459,13 +482,14 @@ command_name=${1-help}
 if [[ $# -gt 0 ]]; then shift; fi
 case "$command_name" in
   help) help "$@" ;;
-  up|down|status|logs|bootstrap|backup|migrate|backup-storage|backup-restore|provision-base)
+  up|down|status|logs|bootstrap|backup|migrate|backup-storage|backup-audit|backup-restore|provision-base)
     reject_exported_credentials
     verify_target_account
     case "$command_name" in
       provision-base) provision_base "$@" ;;
       migrate) migrate_tenant "$@" ;;
       backup-storage) backup_storage "$@" ;;
+      backup-audit) backup_audit "$@" ;;
       backup-restore) backup_restore "$@" ;;
       *) "$command_name" "$@" ;;
     esac

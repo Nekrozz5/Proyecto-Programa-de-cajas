@@ -20,7 +20,7 @@ de datos para esa clave. Las reglas también se aplican a objetos existentes.
 Ejecuta desde WSL con la sesión de AWS del proyecto y Docker disponibles.
 
 ```bash
-export AWS_PROFILE=pos-aws AWS_REGION=us-east-2
+export AWS_PROFILE=jairo-admin AWS_REGION=us-east-2
 docker info --format '{{.ServerVersion}}'
 aws sts get-caller-identity --region us-east-2
 bash deploy/aws-dev.sh backup-storage status
@@ -151,3 +151,113 @@ en el registro central antes de pedir autorización para borrarla manualmente.
 Conserva el respaldo en S3 como evidencia.
 
 [Evidencia de la validación en AWS](EVIDENCIA_RDS_ECS_DEV.md#validación-de-respaldos-por-tenant-en-s3-del-30-de-noviembre-de-2026)
+
+## Auditoría de objetos
+
+`infra/bin/backup-audit.js` define el stack separado
+`ProgramaCajasBackupAuditDev` en `us-east-2`. Antes de desplegar, compara su
+síntesis con los stacks de red, RDS, ECS y respaldos. El trail
+`programa-cajas-dev-backup-audit` es de **una sola región**, registra solo
+data events de objetos del bucket de backups y entrega archivos y digests de
+validación a `programa-cajas-dev-backup-audit-195920580707`, bajo
+`cloudtrail/AWSLogs/195920580707/`. El destino tiene bloqueo público, propiedad
+del bucket sin ACL, SSE-S3, bloqueo de SSE-C, TLS obligatorio y expiración de
+objetos a los **90 días**. El stack tiene protección contra terminación y
+conserva el bucket si se elimina el stack. No configura CloudWatch Logs ni
+alertas. La validación de integridad produce digests, pero debe ejecutarse la
+validación para comprobar que los archivos no cambiaron.
+
+Selector avanzado final de `AWS::CloudTrail::Trail`:
+
+```json
+[{"Name":"TenantBackupObjects","FieldSelectors":[
+  {"Field":"eventCategory","Equals":["Data"]},
+  {"Field":"resources.type","Equals":["AWS::S3::Object"]},
+  {"Field":"resources.ARN","StartsWith":["arn:aws:s3:::programa-cajas-dev-tenant-backups-195920580707/"]}
+]}]
+```
+
+No filtra `eventName`, `eventSource`, `eventType` ni `readOnly`. Por tanto,
+incluye `PutObject`, `GetObject`, `DeleteObject`, operaciones multiparte,
+borrados por lotes y otros data events **si el ARN del objeto coincide**.
+La [guía de CloudTrail para S3](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/logging-s3-data-events-governance.html)
+describe eliminaciones de ciclo de vida con `eventType=AwsServiceEvent` y
+`eventSource=s3lifecycle.amazonaws.com`, así como fallos de autenticación con
+`eventSource=s3-authn-errors.amazonaws.com`. Este selector no excluye ninguno:
+debe capturarlos cuando CloudTrail asocie el ARN del objeto a la solicitud.
+Una solicitud malformada sin objeto identificable puede quedar fuera del
+filtro por ARN; no se promete cobertura de todos los intentos de autenticación.
+Un `AccessDenied` de una operación identificable conserva el nombre de API y
+su `errorCode`. No uses el historial de eventos de la consola como prueba de
+data events: consulta los archivos entregados al destino.
+
+La política del destino concede a `cloudtrail.amazonaws.com` únicamente
+`s3:GetBucketAcl` sobre el bucket y `s3:PutObject` sobre
+`cloudtrail/AWSLogs/195920580707/*`, condicionados al ARN exacto del trail;
+la escritura exige `s3:x-amz-acl=bucket-owner-full-control`. Mantiene una
+denegación general de transporte no TLS. Los roles ECS y la política del
+bucket de backups no cambian. La identidad que haga la prueba necesita
+permisos propios sobre `audit-probe/*`; no se los concedas al servicio web.
+
+### Costo y revisión antes del despliegue
+
+La [tarifa publicada de CloudTrail](https://aws.amazon.com/cloudtrail/pricing/)
+para data events entregados a S3 es USD 0,10 por 100.000 eventos, incluida la
+primera copia. Supuesto mensual: 1.000 PUT, 10.000 GET, 100 DELETE, 500
+eventos de ciclo de vida, 500 fallos de autenticación y 100 operaciones de
+otros tipos = **12.200 eventos; USD 0,0122** de CloudTrail. Al mantener el
+selector abierto, estos grupos adicionales importan para el costo. Cada
+millón de eventos extra añade aproximadamente USD 1; un aumento de intentos
+fallidos puede dominar la estimación.
+
+Como supuesto adicional, 10 MB de logs nuevos por mes conservados 90 días
+(30 MB en régimen estable) y hasta 1.000 PUT de archivos de log al mes cuestan
+alrededor de USD 0,006 al mes si se usan USD 0,023/GB-mes y
+USD 0,005/1.000 PUT. Total ilustrativo: **aproximadamente USD 0,02/mes**,
+sin consultas, impuestos ni variaciones de volumen. Confirma precios y
+consumo en [S3](https://aws.amazon.com/s3/pricing/) y AWS Settings > Billing
+antes de desplegar. La auditoría conserva evidencia; las alertas por
+eliminaciones u otros patrones requerirían recursos y costos adicionales.
+
+### Comprobar la entrega tras un despliegue autorizado
+
+Usa `aws` desde WSL y una identidad con permisos sobre el prefijo de prueba.
+Estos comandos **escriben y eliminan objetos**; ejecútalos solo tras autorizar
+el despliegue y la prueba. El bucket de backups tiene versionado: `DeleteObject`
+sin `VersionId` crea un marcador, por eso la limpieza borra también ambas
+versiones por ID y genera eventos de borrado adicionales.
+
+```bash
+export AWS_PROFILE=jairo-admin AWS_REGION=us-east-2
+bucket=programa-cajas-dev-tenant-backups-195920580707
+probe="audit-probe/$(date -u +%Y%m%dT%H%M%SZ)-$$/probe.txt"
+printf 'auditoria de prueba\n' > scratch/audit-probe.txt
+put_version=$(aws s3api put-object --bucket "$bucket" --key "$probe" \
+  --body scratch/audit-probe.txt --server-side-encryption AES256 \
+  --query VersionId --output text)
+aws s3api get-object --bucket "$bucket" --key "$probe" scratch/audit-probe-read.txt
+marker_version=$(aws s3api delete-object --bucket "$bucket" --key "$probe" \
+  --query VersionId --output text)
+aws cloudtrail get-trail-status --name programa-cajas-dev-backup-audit \
+  --region us-east-2 --query '[IsLogging,LatestDeliveryError,LatestDeliveryTime]'
+aws s3api list-objects-v2 --bucket programa-cajas-dev-backup-audit-195920580707 \
+  --prefix cloudtrail/AWSLogs/195920580707/CloudTrail/us-east-2/ \
+  --query 'Contents[].Key' --output text
+read -r -p 'Clave de un archivo CloudTrail reciente de la lista: ' log_key
+aws s3api get-object --bucket programa-cajas-dev-backup-audit-195920580707 \
+  --key "$log_key" scratch/audit-cloudtrail.json.gz
+gzip -dc scratch/audit-cloudtrail.json.gz | jq -r --arg key "$probe" \
+  '.Records[] | select(.requestParameters.key == $key) |
+   [.eventTime, .eventName, .userIdentity.type, (.errorCode // "ok")] | @tsv'
+# Repite la lectura para los demás archivos entregados de la fecha si faltan eventos.
+aws s3api delete-object --bucket "$bucket" --key "$probe" --version-id "$marker_version"
+aws s3api delete-object --bucket "$bucket" --key "$probe" --version-id "$put_version"
+rm -- scratch/audit-probe.txt scratch/audit-probe-read.txt scratch/audit-cloudtrail.json.gz
+```
+
+La entrega no es instantánea. Si falta un evento, verifica el selector con
+`aws cloudtrail get-event-selectors --trail-name programa-cajas-dev-backup-audit
+--region us-east-2`, el estado y el prefijo del destino antes de repetir.
+[CloudTrail: selectores por bucket](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/logging-data-events-with-cloudtrail.html)
+· [Identificación de solicitudes S3](https://docs.aws.amazon.com/AmazonS3/latest/userguide/cloudtrail-request-identification.html)
+· [Validación de integridad](https://docs.aws.amazon.com/awscloudtrail/latest/userguide/cloudtrail-log-file-validation-intro.html).
