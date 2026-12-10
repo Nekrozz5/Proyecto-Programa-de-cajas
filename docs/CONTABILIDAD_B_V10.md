@@ -1,10 +1,12 @@
-# Migración contable tenant v10
+# Contabilidad B / v10 — correcciones generales para todos los negocios
 
-La v10 es una funcionalidad general del POS: debe aplicarse a **todos** los negocios activos y a cada negocio nuevo. «Tenant» solo describe que cada negocio guarda sus datos en una base operativa separada; no es una opción de activación ni una función exclusiva de un negocio. `database/provisionar-tenant.js` usa la última migración disponible al crear o actualizar un negocio. En los negocios existentes, el despliegue debe recorrer cada registro activo y comprobar que su base y `control_tenants.schema_version` queden en 10.
+Todos los cambios de esta fase son correcciones de la base común del POS: integridad histórica, auditoría y datos fiscales básicos. **Deben estar disponibles para cualquier negocio**, existente o nuevo. No hay una activación especial por negocio ni una variante exclusiva para `cafeteria` u otro nombre.
+
+El sistema guarda los datos de cada negocio en una base operativa separada; a esa separación técnica se le llama «tenant». Por eso la misma migración v10 se ejecuta una vez en cada base. `database/provisionar-tenant.js` usa la última migración disponible al crear o actualizar un negocio. En los negocios existentes, el despliegue debe recorrer cada registro activo y comprobar que su base y `control_tenants.schema_version` queden en 10. Los nombres `cafeteria` y `verificacion-rds` identifican únicamente las dos bases de prueba verificadas en AWS dev.
 
 La versión 10 se ejecuta por base operativa en una transacción. No modifica `control_plane`. La tabla `schema_migrations` garantiza una sola aplicación por tenant. No ejecutar en producción sin respaldo verificable de cada base y ventana de mantenimiento.
 
-## Antes de migrar cada tenant
+## Antes de migrar cada negocio existente
 
 1. Identificar la base operativa y comprobar que `SELECT max(version) FROM schema_migrations` devuelve `9`. Si devuelve otra versión, detenerse.
 2. Guardar un respaldo lógico de esa base y confirmar que puede restaurarse en una base temporal aislada.

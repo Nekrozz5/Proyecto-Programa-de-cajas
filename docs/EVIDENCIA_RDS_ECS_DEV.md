@@ -2,6 +2,11 @@
 
 ## Contabilidad B / v10 — 10 de diciembre de 2026
 
+La v10 contiene correcciones generales del sistema para cualquier negocio. Se
+verificó en las dos bases registradas de AWS dev porque cada negocio tiene su
+propia base operativa; los nombres citados abajo son casos de prueba, no un
+límite de disponibilidad de las funciones.
+
 - Imagen `v3.6.0` publicada en ECR con digest `sha256:8b7ba319a10c31b5c1f835662f2385f55d52df26a598f15c3afd73a470371b1c`.
 - Snapshot previo de RDS `programa-cajas-v10-pre-20261210` disponible. `backup --all` guardó dos respaldos en S3 con resultado `ok`: `cafeteria` y `verificacion-rds` (ejecución `20261210T211653659Z-a4957270-aaaa-4533-9794-b8fd34577a2a`).
 - La tarea dedicada `migrate cafeteria` aplicó la versión 10. El tenant de prueba `verificacion-rds` se migró con una tarea aislada que usó el propietario de sus tablas (`posadmin`), ya que su rol de aplicación no puede modificar el esquema.

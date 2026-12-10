@@ -70,6 +70,9 @@ con esa conexión. Las credenciales maestras se inyectan desde Secrets Manager
 solo a la tarea puntual; nunca se agregan al contenedor del servicio web. Antes
 de usarla en otro tenant, se debe crear una tarea y un secreto dedicados para
 ese tenant; esta tarea rechaza cualquier otro slug.
+Esta limitación corresponde solo al comando de migración del entorno AWS dev.
+Las correcciones contables v10 son parte de la base común del POS y deben
+aplicarse a todos los negocios; `cafeteria` no tiene una función exclusiva.
 
 Consulta el [registro de verificación de RDS y ECS](EVIDENCIA_RDS_ECS_DEV.md)
 para ver las pruebas por tenant y los datos de reversión.
