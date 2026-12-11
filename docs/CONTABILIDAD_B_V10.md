@@ -1,5 +1,54 @@
 # Contabilidad B / v10 — correcciones generales para todos los negocios
 
+## Corrección posterior v11: confirmación fiscal
+
+La v10 publicada permanece inmutable. La v11 añade una única transición
+auditada de factura pendiente a confirmada. Una venta con solicitud de factura
+solo se considera emitida cuando `fiscal_ambito`, `nro_factura` y
+`cuf_autorizacion` contienen valores reales distintos de vacío y `0`. El ámbito
+es un identificador opaco entregado por el emisor; la aplicación no lo inventa.
+Los números escritos durante el cobro son provisionales. El método
+`confirmarFacturaEmitida` completa juntos los tres datos dentro de una
+transacción; el trigger rechaza cambios posteriores y cualquier alteración de
+importes u otros campos. La bitácora guarda `confirmacion_fiscal` con los
+valores anteriores y nuevos. Los índices v11 impiden reutilizar CUF o número
+en el mismo ámbito incluso después de anular la venta original.
+
+No se hace backfill de identidades antiguas. Las facturas sin los tres datos
+permanecen pendientes. El reporte separa `ventasFacturadas` de
+`ventasFacturaPendiente`. La conexión con el proveedor externo sigue en la
+fase D y usará este mismo método. Aplicar v11 en cada base registrada requiere
+un respaldo previo y la misma verificación por negocio que v10.
+
+Antes de aplicar v11, revisar si ya existen identidades completas duplicadas:
+
+```sql
+SELECT btrim(cuf_autorizacion) AS cuf, count(*)
+FROM movimientos
+WHERE tipo = 'ingreso' AND tipo_comprobante = 'factura'
+  AND fiscal_ambito IS NOT NULL AND btrim(fiscal_ambito) NOT IN ('', '0')
+  AND nro_factura IS NOT NULL AND btrim(nro_factura) NOT IN ('', '0')
+  AND cuf_autorizacion IS NOT NULL AND btrim(cuf_autorizacion) NOT IN ('', '0')
+GROUP BY btrim(cuf_autorizacion) HAVING count(*) > 1;
+
+SELECT btrim(fiscal_ambito) AS ambito, btrim(nro_factura) AS numero, count(*)
+FROM movimientos
+WHERE tipo = 'ingreso' AND tipo_comprobante = 'factura'
+  AND fiscal_ambito IS NOT NULL AND btrim(fiscal_ambito) NOT IN ('', '0')
+  AND nro_factura IS NOT NULL AND btrim(nro_factura) NOT IN ('', '0')
+  AND cuf_autorizacion IS NOT NULL AND btrim(cuf_autorizacion) NOT IN ('', '0')
+GROUP BY btrim(fiscal_ambito), btrim(nro_factura) HAVING count(*) > 1;
+```
+
+Si aparece alguna fila, detener la migración y reconciliarla con el emisor.
+La v11 no rellena identidades antiguas ni altera importes. La bitácora conserva
+los datos anteriores y posteriores de cada confirmación. Ejecutar la prueba
+`npm run test:postgres` y comprobar restauración en una base temporal aislada
+antes de desplegarla. La prueba PostgreSQL local de v11 pasó en dos bases
+temporales el 11 de diciembre de 2026, junto con los 26 archivos de pruebas
+PostgreSQL; la compilación de producción de la versión 3.7.3 también pasó.
+Sigue pendiente comprobar restauración del respaldo y aplicar v11 en AWS dev.
+
 Todos los cambios de esta fase son correcciones de la base común del POS: integridad histórica, auditoría y datos fiscales básicos. **Deben estar disponibles para cualquier negocio**, existente o nuevo. No hay una activación especial por negocio ni una variante exclusiva para `cafeteria` u otro nombre.
 
 El sistema guarda los datos de cada negocio en una base operativa separada; a esa separación técnica se le llama «tenant». Por eso la misma migración v10 se ejecuta una vez en cada base. `database/provisionar-tenant.js` usa la última migración disponible al crear o actualizar un negocio. Para los negocios existentes en AWS dev, `bash deploy/aws-dev.sh migrate --all` respalda todas las bases y migra cada registro, conserva su estado y comprueba su base y `control_tenants.schema_version`. Los nombres `cafeteria` y `verificacion-rds` identifican únicamente las dos bases de prueba verificadas en AWS dev.

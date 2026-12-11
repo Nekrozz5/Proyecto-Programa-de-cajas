@@ -33,7 +33,16 @@ async function obtenerEstadisticasCaja(cajaId) {
                 COALESCE(SUM(m.subtotal_bruto), 0) as subtotal_bruto_ventas,
                 COALESCE(SUM(m.descuento_total), 0) as descuentos_totales,
                 COALESCE(SUM(m.monto), 0) as ventas_totales,
-                COALESCE(SUM(CASE WHEN m.tipo_comprobante = 'factura' THEN m.monto ELSE 0 END), 0) as ventas_facturadas,
+                COALESCE(SUM(CASE WHEN m.tipo_comprobante = 'factura'
+                    AND m.fiscal_ambito IS NOT NULL AND btrim(m.fiscal_ambito) NOT IN ('', '0')
+                    AND m.nro_factura IS NOT NULL AND btrim(m.nro_factura) NOT IN ('', '0')
+                    AND m.cuf_autorizacion IS NOT NULL AND btrim(m.cuf_autorizacion) NOT IN ('', '0')
+                    THEN m.monto ELSE 0 END), 0) as ventas_facturadas,
+                COALESCE(SUM(CASE WHEN m.tipo_comprobante = 'factura'
+                    AND NOT (m.fiscal_ambito IS NOT NULL AND btrim(m.fiscal_ambito) NOT IN ('', '0')
+                        AND m.nro_factura IS NOT NULL AND btrim(m.nro_factura) NOT IN ('', '0')
+                        AND m.cuf_autorizacion IS NOT NULL AND btrim(m.cuf_autorizacion) NOT IN ('', '0'))
+                    THEN m.monto ELSE 0 END), 0) as ventas_factura_pendiente,
                 COALESCE(SUM(CASE WHEN COALESCE(m.tipo_comprobante, 'recibo') != 'factura' THEN m.monto ELSE 0 END), 0) as ventas_recibo,
                 COALESCE(SUM(
                     CASE
@@ -177,6 +186,7 @@ async function obtenerEstadisticasCaja(cajaId) {
     const subtotalBrutoVentas = redondear2(kpiVentas.subtotal_bruto_ventas || ventasTotales);
     const descuentosTotales = redondear2(kpiVentas.descuentos_totales || 0);
     const ventasFacturadas = redondear2(kpiVentas.ventas_facturadas || 0);
+    const ventasFacturaPendiente = redondear2(kpiVentas.ventas_factura_pendiente || 0);
     const ventasRecibo = redondear2(kpiVentas.ventas_recibo || 0);
     const costoTotalVentas = redondear2(kpiCostos.costo_total_ventas);
     const totalEgresos = redondear2(kpiEgresos.total_egresos);
@@ -199,6 +209,7 @@ async function obtenerEstadisticasCaja(cajaId) {
         descuentosTotales,
         ventasTotales,
         ventasFacturadas,
+        ventasFacturaPendiente,
         ventasRecibo,
         cantidadTickets: Number(kpiVentas.cantidad_tickets),
         ticketPromedio: redondear2(ticketPromedio),
@@ -342,6 +353,8 @@ async function generarReporteCSV(cajaId = null, filtros = {}) {
                 m.metodo_pago,
                 COALESCE(m.tipo_comprobante, 'recibo') as tipo_comprobante,
                 COALESCE(m.nro_factura, '') as nro_factura,
+                m.fiscal_ambito,
+                m.cuf_autorizacion,
                 COALESCE(m.cliente_nit_ci, '') as cliente_nit_ci,
                 COALESCE(m.cliente_razon_social, '') as cliente_razon_social,
                 COALESCE(m.subtotal_bruto, m.monto) as subtotal_bruto,
@@ -471,6 +484,8 @@ async function obtenerDatosReporteExcel(cajaId, filtros) {
                 m.metodo_pago,
                 COALESCE(m.tipo_comprobante, 'recibo') as tipo_comprobante,
                 COALESCE(m.nro_factura, '') as nro_factura,
+                m.fiscal_ambito,
+                m.cuf_autorizacion,
                 COALESCE(m.cliente_nit_ci, '') as cliente_nit_ci,
                 COALESCE(m.cliente_razon_social, '') as cliente_razon_social,
                 COALESCE(m.subtotal_bruto, m.monto) as subtotal_bruto,

@@ -749,6 +749,76 @@ const migraciones = [
             UPDATE movimientos_insumos SET datos_fiscales_pendientes = TRUE
                 WHERE tipo = 'compra' AND con_factura = 1;
         `
+    },
+    {
+        version: 11,
+        sql: `
+            -- La v10 publicada permanece intacta. Una identidad confirmada conserva
+            -- su unicidad incluso si la venta se anula posteriormente.
+            DROP INDEX movimientos_cuf_emitido_uq;
+            DROP INDEX movimientos_numero_fiscal_ambito_uq;
+            CREATE UNIQUE INDEX movimientos_cuf_confirmado_uq ON movimientos (btrim(cuf_autorizacion))
+                WHERE tipo = 'ingreso' AND tipo_comprobante = 'factura'
+                  AND fiscal_ambito IS NOT NULL AND btrim(fiscal_ambito) NOT IN ('', '0')
+                  AND nro_factura IS NOT NULL AND btrim(nro_factura) NOT IN ('', '0')
+                  AND cuf_autorizacion IS NOT NULL AND btrim(cuf_autorizacion) NOT IN ('', '0');
+            CREATE UNIQUE INDEX movimientos_numero_confirmado_uq
+                ON movimientos (btrim(fiscal_ambito), btrim(nro_factura))
+                WHERE tipo = 'ingreso' AND tipo_comprobante = 'factura'
+                  AND fiscal_ambito IS NOT NULL AND btrim(fiscal_ambito) NOT IN ('', '0')
+                  AND nro_factura IS NOT NULL AND btrim(nro_factura) NOT IN ('', '0')
+                  AND cuf_autorizacion IS NOT NULL AND btrim(cuf_autorizacion) NOT IN ('', '0');
+
+            DROP TRIGGER movimientos_historia_v10 ON movimientos;
+            CREATE FUNCTION auditar_movimiento_v11() RETURNS trigger LANGUAGE plpgsql AS $audit$
+            BEGIN
+                IF TG_OP = 'DELETE' THEN
+                    RAISE EXCEPTION 'No se pueden borrar registros históricos de movimientos';
+                END IF;
+
+                IF OLD.tipo = 'ingreso' AND OLD.tipo_comprobante = 'factura'
+                    AND OLD.estado = 'completado' AND NEW.estado = OLD.estado
+                    AND NOT (
+                        OLD.fiscal_ambito IS NOT NULL AND btrim(OLD.fiscal_ambito) NOT IN ('', '0')
+                        AND OLD.nro_factura IS NOT NULL AND btrim(OLD.nro_factura) NOT IN ('', '0')
+                        AND OLD.cuf_autorizacion IS NOT NULL AND btrim(OLD.cuf_autorizacion) NOT IN ('', '0')
+                    )
+                    AND NEW.fiscal_ambito IS NOT NULL AND btrim(NEW.fiscal_ambito) NOT IN ('', '0')
+                    AND NEW.nro_factura IS NOT NULL AND btrim(NEW.nro_factura) NOT IN ('', '0')
+                    AND NEW.cuf_autorizacion IS NOT NULL AND btrim(NEW.cuf_autorizacion) NOT IN ('', '0')
+                    AND NEW.fiscal_ambito = btrim(NEW.fiscal_ambito)
+                    AND NEW.nro_factura = btrim(NEW.nro_factura)
+                    AND NEW.cuf_autorizacion = btrim(NEW.cuf_autorizacion)
+                    AND (OLD.fiscal_ambito, OLD.nro_factura, OLD.cuf_autorizacion)
+                        IS DISTINCT FROM (NEW.fiscal_ambito, NEW.nro_factura, NEW.cuf_autorizacion)
+                    AND (to_jsonb(NEW) - 'fiscal_ambito' - 'nro_factura' - 'cuf_autorizacion')
+                        = (to_jsonb(OLD) - 'fiscal_ambito' - 'nro_factura' - 'cuf_autorizacion') THEN
+                    INSERT INTO eventos_auditoria (entidad, entidad_id, evento, antes, despues, actor_id, motivo)
+                    VALUES ('movimientos', OLD.id, 'confirmacion_fiscal', to_jsonb(OLD), to_jsonb(NEW),
+                        NULLIF(current_setting('app.actor_id', true), '')::BIGINT,
+                        NULLIF(current_setting('app.audit_reason', true), ''));
+                    RETURN NEW;
+                END IF;
+
+                -- Preserva exactamente la anulación auditada que permitía v10.
+                IF OLD.estado = 'completado' AND NEW.estado = 'anulado' THEN
+                    NEW.descripcion := OLD.descripcion;
+                END IF;
+                IF (to_jsonb(NEW) - 'estado' - 'anulado_por' - 'fecha_anulacion' - 'motivo_anulacion')
+                    IS DISTINCT FROM (to_jsonb(OLD) - 'estado' - 'anulado_por' - 'fecha_anulacion' - 'motivo_anulacion')
+                    OR OLD.estado IS DISTINCT FROM 'completado' OR NEW.estado IS DISTINCT FROM 'anulado'
+                    OR NEW.anulado_por IS NULL OR NULLIF(btrim(NEW.motivo_anulacion), '') IS NULL
+                    OR NEW.fecha_anulacion IS NULL THEN
+                    RAISE EXCEPTION 'Solo se permite la anulación auditada o confirmación fiscal de movimientos';
+                END IF;
+                INSERT INTO eventos_auditoria (entidad, entidad_id, evento, antes, despues, actor_id, motivo)
+                VALUES ('movimientos', OLD.id, 'anulacion', to_jsonb(OLD), to_jsonb(NEW),
+                    NEW.anulado_por, NEW.motivo_anulacion);
+                RETURN NEW;
+            END $audit$;
+            CREATE TRIGGER movimientos_historia_v11 BEFORE UPDATE OR DELETE ON movimientos
+                FOR EACH ROW EXECUTE FUNCTION auditar_movimiento_v11();
+        `
     }
 ];
 

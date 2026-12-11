@@ -914,6 +914,36 @@ async function consultarNumeroFactura() {
     return null;
 }
 
+// Punto de entrada para el emisor fiscal futuro. El número ingresado durante
+// el cobro sigue siendo provisional hasta que el emisor entregue los tres datos.
+async function confirmarFacturaEmitida(movimientoId, { fiscalAmbito, nroFactura, cufAutorizacion }, actorId = null) {
+    const datos = [fiscalAmbito, nroFactura, cufAutorizacion].map((valor) => String(valor ?? '').trim());
+    if (datos.some((valor) => !valor || valor === '0')) {
+        throw new Error('La confirmación fiscal requiere ámbito, número y CUF válidos del emisor.');
+    }
+    const id = Number(movimientoId);
+    if (!Number.isSafeInteger(id) || id < 1) throw new Error('Movimiento inválido para confirmación fiscal.');
+
+    return enTransaccion(async () => {
+        if (actorId != null) {
+            const actor = Number(actorId);
+            if (!Number.isSafeInteger(actor) || actor < 1) throw new Error('Actor inválido para confirmación fiscal.');
+            await runQuery("SELECT set_config('app.actor_id', $1, true)", [String(actor)]);
+        }
+        await runQuery("SELECT set_config('app.audit_reason', 'Identidad confirmada por el emisor fiscal', true)");
+        const actualizado = await getQuery(`
+            UPDATE movimientos SET fiscal_ambito = $2, nro_factura = $3, cuf_autorizacion = $4
+            WHERE id = $1 AND tipo = 'ingreso' AND tipo_comprobante = 'factura' AND estado = 'completado'
+              AND NOT (fiscal_ambito IS NOT NULL AND btrim(fiscal_ambito) NOT IN ('', '0')
+                  AND nro_factura IS NOT NULL AND btrim(nro_factura) NOT IN ('', '0')
+                  AND cuf_autorizacion IS NOT NULL AND btrim(cuf_autorizacion) NOT IN ('', '0'))
+            RETURNING id, fiscal_ambito, nro_factura, cuf_autorizacion
+        `, [id, ...datos]);
+        if (!actualizado) throw new Error('La venta no está pendiente de confirmación fiscal.');
+        return actualizado;
+    });
+}
+
 async function obtenerSiguienteNumeroFactura() {
     return await consultarNumeroFactura();
 }
@@ -925,5 +955,6 @@ module.exports = {
     registrarIngresoEfectivo,
     anularMovimientoConPermiso,
     obtenerMovimientosCaja,
+    confirmarFacturaEmitida,
     obtenerSiguienteNumeroFactura
 };

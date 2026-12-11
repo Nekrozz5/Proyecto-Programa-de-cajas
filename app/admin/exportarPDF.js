@@ -67,7 +67,7 @@ export function exportarReportePDF({
 
     if (configuracionNegocio?.regimen_tributario === 'regimen_general' || Number(est.debitoFiscalIva || 0) > 0 || Number(est.impuestoTransaccionesIt || 0) > 0) {
         filasFinancieras.push(
-            ['Ventas con Factura vs. Recibo Interno', `Facturadas: Bs ${Number(est.ventasFacturadas || 0).toFixed(2)} | Recibo: Bs ${Number(est.ventasRecibo || 0).toFixed(2)}`],
+            ['Ventas con Factura vs. Recibo Interno', `Confirmadas: Bs ${Number(est.ventasFacturadas || 0).toFixed(2)} | Pendientes: Bs ${Number(est.ventasFacturaPendiente || 0).toFixed(2)} | Recibo: Bs ${Number(est.ventasRecibo || 0).toFixed(2)}`],
             [`Débito Fiscal IVA / Impuesto Transacciones IT (base: ${est.itBase || 'todas_las_ventas'})`, `IVA: Bs ${Number(est.debitoFiscalIva || 0).toFixed(2)} | IT: Bs ${Number(est.impuestoTransaccionesIt || 0).toFixed(2)}`],
             ['Crédito Fiscal IVA en Egresos Facturados del Turno', `Bs ${Number(est.creditoFiscalIvaEgresos || 0).toFixed(2)} (sobre Bs ${Number(est.egresosFacturados || 0).toFixed(2)})`]
         );
@@ -193,7 +193,10 @@ export function exportarReportePDF({
                     ? `MIXTO (Ef: ${Number(m.monto_efectivo || 0).toFixed(2)} | QR: ${Number(m.monto_qr || 0).toFixed(2)})`
                     : `${String(m.metodo_pago || '').toUpperCase()}${m.referencia_qr ? ` (#${m.referencia_qr})` : ''}`;
                 const compTxt = m.tipo_comprobante === 'factura'
-                    ? `FACT ${m.nro_factura ? `#${m.nro_factura}` : ''}${m.cliente_nit_ci ? ` (NIT:${m.cliente_nit_ci})` : ''}`
+                    ? `${m.tipo === 'ingreso' && !(m.fiscal_ambito?.trim() && m.fiscal_ambito.trim() !== '0' &&
+                        m.nro_factura?.trim() && m.nro_factura.trim() !== '0' &&
+                        m.cuf_autorizacion?.trim() && m.cuf_autorizacion.trim() !== '0')
+                        ? 'FACT PEND.' : m.tipo === 'ingreso' ? 'FACT CONF.' : 'FACT COMPRA'} ${m.nro_factura ? `#${m.nro_factura}` : ''}${m.cliente_nit_ci ? ` (ID:${m.cliente_nit_ci})` : ''}`
                     : (m.tipo_comprobante === 'sin_respaldo' ? 'S/R' : 'RECIBO');
 
                 return [

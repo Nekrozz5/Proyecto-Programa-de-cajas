@@ -822,7 +822,12 @@ export default function TabTurnosArqueos({
                                             <TableCell className="text-xs text-slate-700">
                                                 <div className="flex flex-col">
                                                     <span className="font-semibold text-slate-800">
-                                                        {m.tipo_comprobante === 'factura' ? 'Factura' : 'Recibo'} {m.nro_factura ? `#${m.nro_factura}` : '(S/N)'}
+                                                        {m.tipo_comprobante === 'factura'
+                                                            ? (m.tipo === 'ingreso' && !(m.fiscal_ambito?.trim() && m.fiscal_ambito.trim() !== '0' &&
+                                                                m.nro_factura?.trim() && m.nro_factura.trim() !== '0' &&
+                                                                m.cuf_autorizacion?.trim() && m.cuf_autorizacion.trim() !== '0')
+                                                                ? 'Factura pendiente' : m.tipo === 'ingreso' ? 'Factura confirmada' : 'Factura de compra')
+                                                            : 'Recibo'} {m.nro_factura ? `#${m.nro_factura}` : '(S/N)'}
                                                     </span>
                                                     {Number(m.iva_monto || 0) > 0 && (
                                                         <span className="text-[10px] text-slate-500">

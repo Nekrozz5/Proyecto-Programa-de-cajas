@@ -33,10 +33,10 @@ test('la base PostgreSQL vacía migra de forma atómica, concurrente e idempoten
 
         assert.deepEqual(await Promise.all([
             ejecutarMigracionesEnPool(pool), ejecutarMigracionesEnPool(pool)
-        ]), [10, 10]);
+        ]), [11, 11]);
         const historial = () => pool.query('SELECT version, applied_at FROM schema_migrations ORDER BY version');
         const { rows: aplicadas } = await historial();
-        assert.deepEqual(aplicadas.map(({ version }) => version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+        assert.deepEqual(aplicadas.map(({ version }) => version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
         assert.ok(aplicadas.every(({ applied_at }) => applied_at instanceof Date));
         assert.deepEqual((await tablasPublicas()).rows.map(({ tablename }) => tablename), [
             'cajas', 'cajas_fisicas', 'categorias', 'combo_componentes', 'configuracion_negocio',
@@ -65,7 +65,7 @@ test('la base PostgreSQL vacía migra de forma atómica, concurrente e idempoten
         assert.deepEqual(leido, {
             precio: 0.3, costo: 1.23456789, fecha_inicio_vigencia: new Date('2026-01-01T12:00:00Z')
         });
-        assert.equal(await ejecutarMigracionesEnPool(pool), 10);
+        assert.equal(await ejecutarMigracionesEnPool(pool), 11);
         assert.deepEqual((await historial()).rows, aplicadas);
 
         const columnasNuevas = [
@@ -79,7 +79,8 @@ test('la base PostgreSQL vacía migra de forma atómica, concurrente e idempoten
         )).rows.map((fila) => fila.column_name);
         assert.ok(columnasNuevas.every((nombre) => columnas.includes(nombre)));
         await pool.query(`
-            -- Simula una base que aún está en v7 para volver a comprobar v8/v9/v10.
+            -- Simula una base que aún está en v7 para volver a comprobar v8-v11.
+            DROP FUNCTION auditar_movimiento_v11() CASCADE;
             DROP FUNCTION auditar_historia_v10() CASCADE;
             DROP FUNCTION proteger_eventos_auditoria() CASCADE;
             DROP TABLE eventos_auditoria;
@@ -116,8 +117,8 @@ test('la base PostgreSQL vacía migra de forma atómica, concurrente e idempoten
             INSERT INTO productos (nombre, precio, tipo_inventario) VALUES ('Directo de prueba legado', 1, 'directo');
             DELETE FROM schema_migrations WHERE version >= 8;
         `);
-        assert.equal(await ejecutarMigracionesEnPool(pool), 10);
-        assert.deepEqual((await historial()).rows.map(({ version }) => version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+        assert.equal(await ejecutarMigracionesEnPool(pool), 11);
+        assert.deepEqual((await historial()).rows.map(({ version }) => version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
         assert.ok((await pool.query("SELECT to_regclass('presentaciones_stock') AS tabla")).rows[0].tabla);
         assert.equal((await pool.query("SELECT to_regclass('movimientos_productos_directos') AS tabla")).rows[0].tabla, null);
         assert.equal((await pool.query("SELECT to_regclass('producto_lotes') AS tabla")).rows[0].tabla, null);

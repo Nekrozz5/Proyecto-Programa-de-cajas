@@ -67,7 +67,7 @@ Para tareas de ejecución —código, correcciones, migraciones o pruebas— no 
   - Cada venta/egreso congela alícuotas y montos de impuestos en `movimientos` (`regimen_tributario`, `iva_porcentaje`, `it_porcentaje`, `iva_monto`, `it_monto`).
   - Régimen `simplificado_control_interno`: alícuotas en 0; prohíbe emisión de factura.
   - Régimen `regimen_general`: cálculo de IVA Débito/Crédito e IT configurable sobre todas las ventas o solo facturadas.
-- **Integridad contable v10:** El esquema común de cada negocio incorpora auditoría de anulación, cierre, reapertura y configuración, protección de registros históricos, recibos internos y datos fiscales básicos. La API externa de facturación sigue pendiente. Ver [CONTABILIDAD_B_V10.md](../docs/CONTABILIDAD_B_V10.md).
+- **Integridad contable v10/v11:** El esquema común de cada negocio incorpora auditoría de anulación, cierre, reapertura, configuración y confirmación fiscal, protección de registros históricos, recibos internos y datos fiscales básicos. La factura solo está confirmada con ámbito, número y CUF del emisor. La API externa de facturación sigue pendiente. Ver [CONTABILIDAD_B_V10.md](../docs/CONTABILIDAD_B_V10.md).
 - **Kardex de Insumos y Vencimiento Informativo:**
   - El Kardex físico único registra compras, ventas, mermas y anulaciones en `movimientos_insumos`, con `stock_resultante` y `costo_promedio_resultante`.
   - No se seleccionan lotes ni se aplica FEFO; `insumos.fecha_vencimiento` conserva la fecha informativa más próxima declarada al comprar con saldo, o la nueva fecha al comprar sin saldo.

@@ -42,6 +42,11 @@ export default function ModalDetalleMovimiento({ movimiento, isOpen, onClose }) 
     const datosEntrega = parsearDatosEntrega(movimiento.datos_entrega);
     const esAnulado = movimiento.estado === 'anulado';
     const esFactura = movimiento.tipo_comprobante === 'factura';
+    const facturaVentaPendiente = movimiento.tipo === 'ingreso' && esFactura && !(
+        movimiento.fiscal_ambito?.trim() && movimiento.fiscal_ambito.trim() !== '0' &&
+        movimiento.nro_factura?.trim() && movimiento.nro_factura.trim() !== '0' &&
+        movimiento.cuf_autorizacion?.trim() && movimiento.cuf_autorizacion.trim() !== '0'
+    );
 
     const ivaMonto = Number(movimiento.iva_monto || 0);
     const itMonto = Number(movimiento.it_monto || 0);
@@ -160,7 +165,9 @@ export default function ModalDetalleMovimiento({ movimiento, isOpen, onClose }) 
                             <div className="flex flex-col gap-0.5">
                                 <span className="text-slate-500 text-[11px]">Tipo de Documento:</span>
                                 <strong className="text-slate-900 capitalize">
-                                    {esFactura ? 'Factura Oficial' : (movimiento.tipo_comprobante || 'Recibo')}
+                                    {facturaVentaPendiente ? 'Factura pendiente de confirmación'
+                                        : esFactura && movimiento.tipo === 'ingreso' ? 'Factura confirmada'
+                                            : esFactura ? 'Factura de compra' : (movimiento.tipo_comprobante || 'Recibo')}
                                 </strong>
                             </div>
                             <div className="flex flex-col gap-0.5">
