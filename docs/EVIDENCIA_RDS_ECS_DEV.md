@@ -1,5 +1,43 @@
 # Verificación de RDS y ECS en desarrollo
 
+## Contabilidad B / v11 — 11 de diciembre de 2026
+
+La versión `3.7.3` y la migración v11 son cambios de la base común para todos
+los negocios. La rama `codex/contabilidad-b-v10` se publicó en GitHub con el
+commit `2e10a26`. La imagen `v3.7.3` se publicó en ECR con digest
+`sha256:d33466d8c78cad0b2a57d14d808288ab96096299b5921a0220f2c4309395dfd3`.
+La red y RDS no requirieron cambios de infraestructura.
+
+- La prueba local `npm run test:postgres` terminó con 26 archivos correctos,
+  incluida la confirmación fiscal en dos bases temporales. La compilación de
+  producción local y dentro de la imagen terminó correctamente.
+- Se restauró de forma aislada el respaldo anterior a v10 de `cafeteria`, clave
+  `cafeteria/caja-backup-cafeteria-20261210T211653659Z-a4957270-aaaa-4533-9794-b8fd34577a2a.dump`,
+  versión S3 `a3hsE67motjsG6mC0wciOKtxx8l9A.d.`. La tarea ECS
+  `a3b9fe82d0e2435b986de11a827da1fc` terminó con código 0: verificó SHA-256,
+  nueve migraciones y datos del negocio. Hubo tres lecturas simultáneas
+  correctas de `verificacion-rds`. La base temporal
+  `restore_cafeteria_103b9e100dfe463fbbd8cfdea3ab9033` fue eliminada.
+- Antes de v11, la tarea de respaldo `597e95ffef424031b8407b9c90b8dc1e`
+  terminó `2/2`, sin fallos. Ejecución
+  `20261211T223340752Z-f3e4088b-15ae-4bb9-895a-16677982f476`:
+  `cafeteria` tiene la versión S3 `NABqNeOhFSvblef_nKEnbJvbepJEgb0S` y
+  `verificacion-rds` la versión `A3YAq4YI4brEHEmuVD3xZ1Gm9wBvARL7`.
+  Una consulta independiente `HeadObject` confirmó ambas versiones, el
+  SHA-256 almacenado y cifrado SSE-S3.
+- La tarea de migración `c4278b8d25744a51a2bf27ea012f0f65` terminó con
+  código 0 y reportó `2/2`: ambos negocios quedaron activos en versión 11.
+- `GET /api/health`, `GET /api/configuracion` y `GET /api/caja` devolvieron
+  HTTP 200 en los dos hosts. ECS alcanzó un despliegue `COMPLETED` con una
+  tarea deseada y una en ejecución antes del apagado.
+- `down --yes` eliminó `ProgramaCajasEcsDev`; una consulta posterior confirmó
+  que RDS llegó a `stopped`.
+
+La restauración probó el respaldo anterior a v10. Los respaldos anteriores a
+v11 quedaron disponibles en S3; la tarea de restauración actual valida
+específicamente el esquema v9 y no se usó para restaurar esas copias v10.
+La API externa de facturación sigue fuera de la fase B.
+
 ## Migración general por registro — 10 de diciembre de 2026
 
 La versión `3.7.2` elimina el límite operativo de `migrate cafeteria`.
