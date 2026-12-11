@@ -8,7 +8,6 @@ REGION=us-east-2
 DB_ID=programa-cajas-dev-db
 APP_SECRET_NAME=programa-cajas/dev/app
 CLOUDFLARED_TOKEN_SECRET_NAME=programa-cajas/dev/cloudflared-token
-CAFETERIA_MIGRATION_SECRET_NAME=programa-cajas/dev/migrations/cafeteria
 TENANT_SECRET_PREFIX=programa-cajas/dev/tenants
 # Usar el dominio y sus subdominios al habilitar la ruta pública en Cloudflare.
 TENANT_HOST_SUFFIX=pos.test
@@ -141,17 +140,6 @@ add_cloudflared_context() {
   fi
 }
 
-add_migration_secret_context() {
-  local result
-  if result=$(aws secretsmanager describe-secret --secret-id "$CAFETERIA_MIGRATION_SECRET_NAME" \
-    --query ARN --output text 2>&1); then
-    [[ $result == arn:* ]] || die "Secrets Manager no devolvió un ARN válido para la migración."
-    cdk_args+=(-c "cafeteriaMigrationSecretArn=$result")
-  elif [[ $result != *'(ResourceNotFoundException)'* ]]; then
-    die "No se pudo consultar el secreto de migración en Secrets Manager."
-  fi
-}
-
 wait_for_rds() {
   local state attempt=0
   state=$(rds_status) || exit 1
@@ -199,7 +187,6 @@ up() {
   docker info >/dev/null 2>&1 || die "Docker no responde en WSL."
   cdk_context "$tag"
   add_cloudflared_context
-  add_migration_secret_context
   wait_for_rds
   ensure_image "$tag"
   npx cdk deploy "$ECS_STACK" "${cdk_args[@]}" \
@@ -379,10 +366,12 @@ bootstrap() {
 }
 
 migrate_tenant() {
-  local slug=${1-$DEFAULT_TENANT}
-  [[ $# -le 1 && $slug == "$DEFAULT_TENANT" ]] \
-    || die "La tarea privilegiada de migración solo está habilitada para $DEFAULT_TENANT."
-  run_ecs_task migration node scripts/bootstrap-tenant-migration.js "$slug"
+  local slug=${1---all} cutoff
+  [[ $# -le 1 && ( $slug == --all || $slug =~ ^[a-z0-9][a-z0-9-]{0,62}$ ) ]] \
+    || die "Uso: migrate [slug|--all]"
+  cutoff=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  backup --all || die "No se completaron todos los respaldos; migración cancelada."
+  run_ecs_task migration node scripts/migrate-registered-tenants.js "$slug" "$cutoff"
 }
 
 backup() {
@@ -481,7 +470,7 @@ down [--yes]              Elimina el stack ECS y detiene RDS.
 status                    Muestra la versión, RDS, ECS y el ALB.
 logs [minutos]            Muestra los logs recientes (15 minutos por defecto).
 bootstrap [slug] [nombre] Crea un tenant mediante una tarea puntual de ECS.
-migrate [slug]             Crea/usa un rol de migración dedicado y aplica el esquema al tenant de pruebas cafeteria.
+migrate [slug|--all]       Respalda todas las bases y aplica el esquema común a un negocio o a todos.
 backup [slug|--all]       Respalda uno o todos los tenants en S3 mediante ECS.
 backup-storage <acción>  Consulta, compara, adopta o despliega el stack S3 (status|diff|adopt|deploy).
 backup-audit <acción>    Sintetiza o revisa el trail de backups sin desplegar (synth|status|diff).

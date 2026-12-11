@@ -181,9 +181,10 @@ El equipo de desarrollo puede ejecutar el proyecto localmente desde WSL. La inst
 
 En AWS, `TENANT_HOST_SUFFIX` debe ser el dominio base y `ALLOWED_ORIGINS` debe
 contener los hosts permitidos para Server Actions, sin incluir `https://`.
-El comando de migración dedicado a `cafeteria` en AWS dev es una herramienta de
-prueba de ese entorno; la aplicación y el esquema v10 son comunes a todos los
-negocios. Para bases existentes, planifica respaldo y migración de cada una.
+En AWS dev, `bash deploy/aws-dev.sh migrate --all` respalda todas las bases
+registradas y aplica el esquema común a cada negocio, conservando su estado.
+La tarea verifica la versión y los permisos de la aplicación antes de marcar
+cada base como actualizada. `cafeteria` no recibe una función exclusiva.
 Ejemplo:
 
 ```env

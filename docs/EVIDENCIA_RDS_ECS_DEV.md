@@ -1,5 +1,33 @@
 # Verificación de RDS y ECS en desarrollo
 
+## Migración general por registro — 10 de diciembre de 2026
+
+La versión `3.7.2` elimina el límite operativo de `migrate cafeteria`.
+`migrate --all` respalda y recorre todas las bases registradas, confirma la
+versión aplicada y los permisos de la aplicación, y mantiene el estado de cada
+negocio. La imagen publicada en ECR tiene digest
+`sha256:7ab097b8ab33295e14d8348126f9a3a4a9d43bd9189dca7dcba45a5480230322`.
+
+- `npm run test:all` pasó localmente: pruebas PostgreSQL, 36 pasos de simulación
+  y 10 pruebas de navegador. La compilación de producción de `3.7.2` terminó
+  correctamente.
+- El primer `backup --all` reveló que el rol operativo de `verificacion-rds`
+  carecía de lectura sobre `proveedores`; la migración se canceló antes de
+  modificar esquemas. Se corrigió la tarea puntual de respaldo para usar la
+  conexión de mantenimiento de RDS, validando antes que la URL operativa
+  corresponda a la misma base. El servicio web no recibe esas credenciales.
+- El segundo respaldo terminó `2/2` en S3, sin fallos, ejecución
+  `20261211T025636424Z-c43c38a3-9fc2-4820-87f4-330f314a753d` (UTC).
+  Versiones S3 confirmadas: `cafeteria` `Gesf5Vf3L4l7bcmcediii04EbI8ZNQvN` y
+  `verificacion-rds` `OurOZLh5MlVhgOhHehVZj.R0qwDdAHk8`.
+- La tarea de migración terminó con código 0 y reportó `2/2`: ambos negocios
+  en versión 10 y estado `activo`. En ambos hosts, `GET /api/configuracion`
+  devolvió `ok: true` y `GET /api/caja` respondió con configuración, categorías
+  y usuarios, sin error.
+- CloudFormation no cambió las pilas de red ni de RDS. Después de las
+  verificaciones, `down --yes` eliminó la pila ECS y RDS alcanzó `stopped`.
+
+
 ## Contabilidad B / v10 — 10 de diciembre de 2026
 
 La v10 contiene correcciones generales del sistema para cualquier negocio. Se

@@ -157,7 +157,25 @@ async function generarRespaldo(tenant, ejecucion) {
     let generado = false;
     let objeto;
     try {
-        const { env, database, datosSensibles } = await prepararConexion(pool.options.connectionString, temporal);
+        let dumpUrl = pool.options.connectionString;
+        if (process.env.RDS_MASTER_HOST || process.env.RDS_MASTER_USERNAME || process.env.RDS_MASTER_PASSWORD) {
+            const host = process.env.RDS_MASTER_HOST;
+            const username = process.env.RDS_MASTER_USERNAME;
+            const password = process.env.RDS_MASTER_PASSWORD;
+            const appUrl = new URL(dumpUrl);
+            if (!host || !username || !password || appUrl.hostname !== host ||
+                decodeURIComponent(appUrl.pathname.slice(1)) !== base.nombre) {
+                throw new ErrorBackup('La conexión de mantenimiento no coincide con la base operativa.');
+            }
+            const url = new URL('postgresql://localhost');
+            url.hostname = host;
+            url.port = appUrl.port || '5432';
+            url.username = username;
+            url.password = password;
+            url.pathname = `/${base.nombre}`;
+            dumpUrl = url.toString();
+        }
+        const { env, database, datosSensibles } = await prepararConexion(dumpUrl, temporal);
         if (database !== base.nombre) throw new ErrorBackup('La base de pg_dump no coincide con el registro del tenant.');
         await ejecutarPgDump(archivo, env, datosSensibles);
         if (!(await stat(archivo)).size) throw new ErrorBackup('pg_dump generó un archivo vacío.');

@@ -15,6 +15,7 @@ scripts abortan sin usarlas mediante `deploy/lib/aws-guard.sh`.
 | Crear un tenant nuevo | `bash deploy/aws-dev.sh bootstrap panaderia "Panadería Central"` |
 | Respaldar un tenant en S3 | `bash deploy/aws-dev.sh backup cafeteria` |
 | Respaldar todas las bases operativas | `bash deploy/aws-dev.sh backup --all` |
+| Migrar el esquema común de todos los negocios | `bash deploy/aws-dev.sh migrate --all` |
 | Comprobar el bucket S3 | `bash deploy/aws-dev.sh backup-storage status` |
 | Revisar la auditoría de objetos S3 sin desplegar | `bash deploy/aws-dev.sh backup-audit synth` |
 
@@ -33,9 +34,8 @@ El servicio de desarrollo configura `PG_POOL_MAX=3` por base operativa. El
 pool de `control_plane` admite hasta cinco conexiones por proceso. El comando
 `up` despliega el stack ECS y su tarea puede leer secretos bajo
 `programa-cajas/dev/tenants/`.
-Si el secreto `programa-cajas/dev/migrations/cafeteria` ya existe de un
-despliegue anterior, `up` obtiene su ARN completo y lo reutiliza. Si no existe,
-el stack lo crea y lo conserva al apagarse para las siguientes migraciones.
+El secreto antiguo `programa-cajas/dev/migrations/cafeteria` puede quedar
+retenido de despliegues previos; la tarea general ya no lo utiliza.
 
 El stack de base de datos de desarrollo declara **7 días de retención** para
 `programa-cajas-dev-db` aun cuando se omita `RDS_BACKUP_RETENTION_DAYS`.
@@ -49,6 +49,10 @@ Requiere RDS disponible, el bucket de dev y una imagen con el cliente PostgreSQL
 y los scripts de respaldo y restauración. La tarea muestra el código de salida
 y los resultados por tenant. El stack de S3 se administra por separado con
 `backup-storage`. Consulta el [procedimiento de respaldo, retención y restauración](RESPALDOS_S3.md).
+En AWS dev, el respaldo usa una conexión de mantenimiento de RDS inyectada
+solo en esa tarea, después de confirmar que la URL de aplicación apunta a la
+misma base. Esto permite respaldar tablas cuyo permiso de lectura falta en un
+rol operativo; el servicio web no recibe esas credenciales.
 La auditoría de operaciones sobre esos objetos se prepara en el stack separado
 `ProgramaCajasBackupAuditDev`. `backup-audit synth` sintetiza solo ese stack;
 `backup-audit diff` compara contra AWS sin crear un change set. Consulta el
@@ -63,24 +67,21 @@ Secrets Manager. La URL debe apuntar a la misma base que el secreto del tenant
 y usar el rol que posee los objetos. El comando `npm run bootstrap:tenant -- <slug>`
 aplica las migraciones con ese rol y valida también la conexión de aplicación.
 
-Para el tenant de pruebas `cafeteria`, `migrate cafeteria` ejecuta una tarea ECS
-separada. Esta tarea crea o reutiliza el rol `programa_cajas_migrator_cafeteria`,
-guarda su URL en `programa-cajas/dev/migrations/cafeteria` y aplica el esquema
-con esa conexión. Las credenciales maestras se inyectan desde Secrets Manager
-solo a la tarea puntual; nunca se agregan al contenedor del servicio web. Antes
-de usarla en otro tenant, se debe crear una tarea y un secreto dedicados para
-ese tenant; esta tarea rechaza cualquier otro slug.
-Esta limitación corresponde solo al comando de migración del entorno AWS dev.
-Las correcciones contables v10 son parte de la base común del POS y deben
-aplicarse a todos los negocios; `cafeteria` no tiene una función exclusiva.
-`up` despliega código e infraestructura, pero no recorre automáticamente todas
-las bases para aplicar nuevas versiones de esquema. Antes de dar por terminada
-una migración general, enumera los negocios registrados, respalda cada base,
-ejecuta la migración con un rol que pueda modificar sus objetos y confirma por
-negocio `schema_migrations` y `control_tenants.schema_version`. El respaldo
-`backup --all` incluye bases activas, suspendidas o con versión previa; revisa
-el resultado de cada una. La [guía de v10](CONTABILIDAD_B_V10.md) describe las
-comprobaciones y la recuperación.
+`migrate --all` primero respalda en S3 todas las bases registradas (incluidas
+las suspendidas o con versión previa). Si falla un respaldo, no migra ninguna.
+Después, una tarea ECS recorre el mismo registro, exige un respaldo confirmado
+en esta ejecución y aplica las migraciones pendientes a cada base. Comprueba
+el historial de esquema y los permisos de la aplicación antes de actualizar
+`control_tenants.schema_version`. Conserva el estado activo, suspendido o
+archivado de cada negocio. Si falla una base, detiene el recorrido y permite
+reintentar sin repetir migraciones ya registradas. `migrate <slug>` también
+respalda todas las bases antes de modificar solo el negocio indicado.
+Las credenciales maestras de RDS se inyectan solo en esta tarea puntual; el
+servicio web no las recibe. `up` despliega el código, pero la migración se
+inicia explícitamente con `migrate --all`. Las correcciones contables v10
+pertenecen a la base común y se aplican a cualquier negocio, sin excepción
+para `cafeteria`. Consulta la [guía de v10](CONTABILIDAD_B_V10.md) para
+comprobaciones y recuperación.
 
 Consulta el [registro de verificación de RDS y ECS](EVIDENCIA_RDS_ECS_DEV.md)
 para ver las pruebas por tenant y los datos de reversión.
