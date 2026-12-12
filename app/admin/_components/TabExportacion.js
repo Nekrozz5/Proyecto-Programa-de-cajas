@@ -32,10 +32,13 @@ export default function TabExportacion({
     const [filtroExportHasta, setFiltroExportHasta] = useState('');
     const [filtroExportUsuarioId, setFiltroExportUsuarioId] = useState('');
     const [filtroExportCajaFisicaId, setFiltroExportCajaFisicaId] = useState('');
+    const [mesPaquete, setMesPaquete] = useState('');
+    const [archivoProveedor, setArchivoProveedor] = useState(null);
 
     // Estado de Carga y Toast de Notificación
     const [cargandoFormato, setCargandoFormato] = useState(null);
     const [toast, setToast] = useState(null);
+    const [pendientesRCV, setPendientesRCV] = useState([]);
     const timerToastRef = useRef(null);
 
     const mostrarToast = (mensaje, tipo = 'exito') => {
@@ -56,6 +59,7 @@ export default function TabExportacion({
     const handleDescargarRCV = async (formato, extension) => {
         try {
             setCargandoFormato(formato);
+            setPendientesRCV([]);
             const params = new URLSearchParams();
             params.set('formato', formato);
             if (filtroExportDesde) params.set('desde', filtroExportDesde);
@@ -66,6 +70,7 @@ export default function TabExportacion({
             const res = await fetch(`/api/reportes?${params.toString()}`);
             if (!res.ok) {
                 const errData = await res.json().catch(() => ({}));
+                setPendientesRCV(errData.pendientes || []);
                 throw new Error(errData.error || 'Error al generar el archivo');
             }
 
@@ -93,6 +98,31 @@ export default function TabExportacion({
         } finally {
             setCargandoFormato(null);
         }
+    };
+
+    const handlePaqueteMensual = async () => {
+        if (!mesPaquete) { mostrarToast('Seleccione el mes del paquete', 'error'); return; }
+        try {
+            setCargandoFormato('paquete_mensual');
+            const url = `/api/reportes?formato=paquete_mensual&mes=${encodeURIComponent(mesPaquete)}`;
+            const res = archivoProveedor
+                ? await fetch(url, { method: 'POST', headers: { 'Content-Type': 'text/csv; charset=utf-8' }, body: await archivoProveedor.text() })
+                : await fetch(url);
+            if (!res.ok) {
+                const data = await res.json().catch(() => ({}));
+                throw new Error(data.error || 'No se pudo generar el paquete');
+            }
+            const blob = await res.blob();
+            const descarga = window.URL.createObjectURL(blob);
+            const enlace = document.createElement('a');
+            enlace.href = descarga;
+            enlace.download = `paquete_mensual_${mesPaquete}.xlsx`;
+            document.body.appendChild(enlace);
+            enlace.click(); enlace.remove(); window.URL.revokeObjectURL(descarga);
+            mostrarToast('Paquete mensual descargado');
+        } catch (error) {
+            mostrarToast(error.message, 'error');
+        } finally { setCargandoFormato(null); }
     };
 
     const configActual = datos?.configuracionNegocio || {};
@@ -320,7 +350,7 @@ export default function TabExportacion({
                             </Badge>
                         </div>
                         <p className="text-slate-600 text-xs leading-relaxed">
-                            Exportación de movimientos en formato plano delimitado por comas:
+                            Exportación de movimientos en formato plano delimitado por punto y coma, con cabecera en la primera fila:
                         </p>
                         <ul className="text-slate-500 text-xs pl-4 my-2 leading-relaxed list-disc">
                             <li>Compatible con cualquier hoja de cálculo o sistema contable.</li>
@@ -336,10 +366,31 @@ export default function TabExportacion({
                         <FileDown className="w-4 h-4" />
                         <span>Descargar CSV Contable</span>
                     </a>
+                    <a
+                        href={`/api/reportes?formato=csv_meta${filtroExportDesde ? `&desde=${filtroExportDesde}` : ''}${filtroExportHasta ? `&hasta=${filtroExportHasta}` : ''}${filtroExportUsuarioId ? `&usuarioId=${filtroExportUsuarioId}` : ''}${filtroExportCajaFisicaId ? `&cajaFisicaId=${filtroExportCajaFisicaId}` : ''}`}
+                        className="text-center text-sm text-sky-700 underline"
+                    >Descargar metadatos del CSV (.json)</a>
                 </section>
             </div>
 
             {/* Sección de Reportes Fiscales / Tributarios (RCV SIAT) */}
+            <section className="bg-white p-5 rounded-lg border border-slate-200 shadow-sm flex flex-col gap-3">
+                <h3 className="font-bold text-lg text-slate-900">Paquete mensual para el contador</h3>
+                <p className="text-sm text-slate-600">Incluye ventas, pagos, egresos, compras válidas, arqueos, anulaciones y pendientes. Puede añadir el CSV del proveedor para cotejar CUF, número, importe, estado e identificación del comprador.</p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <label className="text-sm">Mes
+                        <Input type="month" value={mesPaquete} onChange={(e) => setMesPaquete(e.target.value)} />
+                    </label>
+                    <label className="text-sm">Reporte del proveedor (CSV opcional)
+                        <Input type="file" accept=".csv,text/csv" onChange={(e) => setArchivoProveedor(e.target.files?.[0] || null)} />
+                    </label>
+                </div>
+                <p className="text-xs text-slate-500">Columnas requeridas: CUF, Número Factura, Importe, Estado, Tipo Documento y NIT CI. Para excepciones, agregue Excepción Validada.</p>
+                <Button type="button" disabled={cargandoFormato !== null} onClick={handlePaqueteMensual}>
+                    {cargandoFormato === 'paquete_mensual' ? 'Generando paquete...' : 'Descargar paquete mensual (.xlsx)'}
+                </Button>
+            </section>
+
             <section className="bg-white p-5 rounded-lg border border-slate-200 shadow-sm border-t-4 border-t-indigo-600 flex flex-col gap-4">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-100">
                     <div>
@@ -357,6 +408,15 @@ export default function TabExportacion({
                         Normativa RND SIAT
                     </Badge>
                 </div>
+
+                {pendientesRCV.length > 0 && (
+                    <div role="alert" className="rounded border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950">
+                        <strong>Facturas pendientes de completar antes de exportar:</strong>
+                        <ul className="mt-2 list-disc pl-5">
+                            {pendientesRCV.map((p) => <li key={p.id}>{p.id}: {p.campos.join(', ')}</li>)}
+                        </ul>
+                    </div>
+                )}
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     {/* Botón 1: Descargar RCV Compras (.txt SIAT) */}
