@@ -33,9 +33,26 @@ La red y RDS no requirieron cambios de infraestructura.
 - `down --yes` eliminó `ProgramaCajasEcsDev`; una consulta posterior confirmó
   que RDS llegó a `stopped`.
 
-La restauración probó el respaldo anterior a v10. Los respaldos anteriores a
-v11 quedaron disponibles en S3; la tarea de restauración actual valida
-específicamente el esquema v9 y no se usó para restaurar esas copias v10.
+La restauración inicial probó el respaldo anterior a v10. El 12 de diciembre
+se ensayaron además las dos copias v10 creadas antes de v11. La tarea ECS
+`0c271d628061439790f2581b5230581a` restauró `cafeteria` (versión S3
+`NABqNeOhFSvblef_nKEnbJvbepJEgb0S`) y la tarea
+`702c4b5864d343df8ae61f3ece2d0ccd` restauró `verificacion-rds` (versión
+`A3YAq4YI4brEHEmuVD3xZ1Gm9wBvARL7`). Ambas terminaron con código 0:
+SHA-256 verificado, historial exacto de diez migraciones, objetos de auditoría
+y proveedores presentes, índice v10 presente e índice v11 ausente. Durante
+`pg_restore` hubo respectivamente dos y tres lecturas correctas del otro
+negocio. Se confirmó la eliminación de las dos bases temporales.
+
+La imagen de ensayo `v3.7.4` (digest
+`sha256:41e3e84c06f5aec3e69c7417dd5a45c108660d41df24e691d7410ae1ccfa7d7c`)
+se construyó sobre `v3.7.3` sustituyendo únicamente el script de restauración;
+los cambios locales de interfaz no entraron en la imagen. El script ahora
+acepta explícitamente `v9` o `v10` y el nombre de cualquiera de los dos
+negocios verificados. El permiso de la tarea ECS se amplió solo a esos dos
+secretos y a esas dos rutas de copias en S3.
+Al terminar, `down --yes` eliminó `ProgramaCajasEcsDev` y una consulta
+independiente a RDS confirmó `programa-cajas-dev-db` en estado `stopped`.
 La API externa de facturación sigue fuera de la fase B.
 
 ## Migración general por registro — 10 de diciembre de 2026

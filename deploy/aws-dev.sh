@@ -434,10 +434,10 @@ backup_audit() {
 }
 
 backup_restore() {
-  [[ $# == 3 && $3 == --apply &&
-     $1 =~ ^cafeteria/caja-backup-cafeteria-[0-9]{8}T[0-9]{9}Z-[a-f0-9-]{36}\.dump$ &&
+  [[ $# == 4 && $4 == --apply && ( $3 == v9 || $3 == v10 ) &&
+     $1 =~ ^(cafeteria/caja-backup-cafeteria|verificacion-rds/caja-backup-verificacion-rds)-[0-9]{8}T[0-9]{9}Z-[a-f0-9-]{36}\.dump$ &&
      $2 != null && $2 =~ ^[a-zA-Z0-9_./+=~-]{1,1024}$ ]] \
-    || die "Uso: backup-restore <clave cafeteria> <VersionId> --apply"
+    || die "Uso: backup-restore <clave> <VersionId> v9|v10 --apply"
   backup_preflight
   run_ecs_task restore node scripts/restore-postgres.js "$@"
 }
@@ -474,7 +474,7 @@ migrate [slug|--all]       Respalda todas las bases y aplica el esquema común a
 backup [slug|--all]       Respalda uno o todos los tenants en S3 mediante ECS.
 backup-storage <acción>  Consulta, compara, adopta o despliega el stack S3 (status|diff|adopt|deploy).
 backup-audit <acción>    Sintetiza o revisa el trail de backups sin desplegar (synth|status|diff).
-backup-restore <clave> <VersionId> --apply   Ensaya la restauración aislada de cafeteria mediante ECS.
+backup-restore <clave> <VersionId> v9|v10 --apply   Ensaya la restauración aislada mediante ECS.
 provision-base             Prepara CDK y crea la red y RDS en la cuenta de destino.
 help                      Muestra esta ayuda.
 EOF

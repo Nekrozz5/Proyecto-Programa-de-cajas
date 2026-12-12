@@ -124,18 +124,21 @@ done
 ## Ensayo aislado de restauración
 
 Selecciona `key` y `versionId` de una misma línea exitosa del respaldo de
-`cafeteria`. El ensayo exige que esa versión almacene un SHA-256 en S3. Pide
+`cafeteria` o `verificacion-rds`. Indica `v9` o `v10` según el esquema de esa
+copia; un esquema diferente falla la verificación. El ensayo exige que esa
+versión almacene un SHA-256 en S3. Pide
 autorización para crear y eliminar una base temporal en el RDS compartido;
 `--apply` indica que esa autorización ya existe.
 
 ```bash
-read -r -p 'Clave del dump de cafeteria: ' clave
+read -r -p 'Clave del dump: ' clave
 read -r -p 'VersionId de la misma línea: ' version_id
-bash deploy/aws-dev.sh backup-restore "$clave" "$version_id" --apply
+read -r -p 'Esquema del dump (v9 o v10): ' esquema
+bash deploy/aws-dev.sh backup-restore "$clave" "$version_id" "$esquema" --apply
 ```
 
 El ejecutor descarga esa versión exacta, compara su SHA-256 y genera el nombre
-`restore_cafeteria_<uuid>`. Contrasta ese nombre con todas las bases registradas
+`restore_<negocio>_<uuid>`. Contrasta ese nombre con todas las bases registradas
 y crea la base desde `template0` con conexiones inicialmente deshabilitadas.
 Revoca acceso a `PUBLIC` antes de habilitar conexiones. Ejecuta `pg_restore`
 en una sola transacción sin recrear la base de origen ni aplicar ACL o dueños
@@ -148,7 +151,7 @@ la presencia de usuarios de ese tenant antes, durante y después de
 reporta la misma transacción de restauración abierta. Guarda el ID de la
 tarea, las líneas JSON con horario UTC, el resumen y el código de salida.
 El ensayo borra únicamente la base temporal que creó, tras verificar el nombre
-y el OID, y registra una última lectura de `verificacion-rds`.
+y el OID, y registra una última lectura del otro negocio.
 
 Si la tarea se interrumpe y queda una base temporal, utiliza el nombre del
 evento `creacion_temporal_inicio`. Comprueba su propietario, OID y ausencia
