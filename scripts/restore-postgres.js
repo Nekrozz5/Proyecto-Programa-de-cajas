@@ -13,7 +13,7 @@ const { configurarResolverSecretsManagerDesdeEntorno } = require('../server/tena
 const { obtenerPoolTenant, obtenerTenantPorSlug } = require('../server/tenancy/tenant-registry');
 const { prepararConexion } = require('./backup-postgres');
 
-const segundoSlug = 'verificacion-rds';
+const slugsPermitidos = ['cafeteria', 'verificacion-rds'];
 class ErrorRestauracion extends Error {}
 
 function registrar(evento, detalles = {}) {
@@ -62,7 +62,7 @@ async function comprobarSegundo(pool, tenant, fase) {
     } catch {
         // Los errores del cliente pueden contener datos de conexión.
     }
-    registrar('lectura_segundo_tenant', { inicioUtc, tenant: segundoSlug, fase, estado: correcto ? 'ok' : 'error' });
+    registrar('lectura_segundo_tenant', { inicioUtc, tenant: tenant.slug, fase, estado: correcto ? 'ok' : 'error' });
     return correcto;
 }
 
@@ -224,18 +224,41 @@ async function validarEsquemaV9(cliente, { nombre, oid, key, versionId }) {
     registrar('esquema_v9_verificado', { ...evidencia, estado: 'ok' });
 }
 
-async function ejecutar(key, versionId, confirmacion) {
-    if (confirmacion !== '--apply' || process.argv.length !== 5 ||
-        !/^cafeteria\/caja-backup-cafeteria-\d{8}T\d{9}Z-[a-f0-9-]{36}\.dump$/.test(key) ||
+async function validarEsquemaV10(cliente, { nombre, oid, key, versionId }) {
+    const motivo = 'La base temporal no pasó la verificación de esquema v10.';
+    const { rows: [estado] } = await consultar(cliente, `
+        SELECT current_database() = $1 AS base_correcta,
+               (SELECT oid = $2::oid FROM pg_database WHERE datname = current_database()) AS oid_correcto,
+               (SELECT array_agg(version ORDER BY version) = ARRAY[1,2,3,4,5,6,7,8,9,10]
+                  FROM public.schema_migrations) AS historial_v10,
+               to_regclass('public.eventos_auditoria') IS NOT NULL AS tiene_auditoria,
+               to_regclass('public.proveedores') IS NOT NULL AS tiene_proveedores,
+               EXISTS (SELECT 1 FROM information_schema.columns
+                       WHERE table_schema = 'public' AND table_name = 'movimientos'
+                         AND column_name = 'fiscal_ambito') AS tiene_ambito,
+               to_regclass('public.movimientos_cuf_emitido_uq') IS NOT NULL AS tiene_indice_v10,
+               to_regclass('public.movimientos_cuf_confirmado_uq') IS NULL AS sin_indice_v11
+    `, [nombre, oid]);
+    registrar('esquema_v10_verificado', { destino: nombre, key, versionId, ...estado,
+        estado: Object.values(estado).every(Boolean) ? 'ok' : 'error' });
+    if (!Object.values(estado).every(Boolean)) throw new ErrorRestauracion(motivo);
+}
+
+async function ejecutar(key, versionId, esquema, confirmacion) {
+    const slug = key?.split('/')[0];
+    if (confirmacion !== '--apply' || process.argv.length !== 6 ||
+        !slugsPermitidos.includes(slug) ||
+        !new RegExp(`^${slug}/caja-backup-${slug}-\\d{8}T\\d{9}Z-[a-f0-9-]{36}\\.dump$`).test(key) ||
+        !['v9', 'v10'].includes(esquema) ||
         !/^[a-zA-Z0-9_./+=~-]{1,1024}$/.test(versionId) || versionId === 'null') {
-        throw new ErrorRestauracion('Uso: node scripts/restore-postgres.js <clave cafeteria> <VersionId> --apply');
+        throw new ErrorRestauracion('Uso: node scripts/restore-postgres.js <clave> <VersionId> v9|v10 --apply');
     }
     if (!process.env.BACKUP_S3_BUCKET || process.env.AWS_REGION !== 'us-east-2' || !process.env.RESTORE_DATABASE_URL) {
         throw new ErrorRestauracion('Se requiere BACKUP_S3_BUCKET, AWS_REGION=us-east-2 y RESTORE_DATABASE_URL.');
     }
     configurarResolverSecretsManagerDesdeEntorno();
-    const origen = await obtenerTenantPorSlug('cafeteria');
-    const segundo = await obtenerTenantPorSlug(segundoSlug);
+    const origen = await obtenerTenantPorSlug(slug);
+    const segundo = await obtenerTenantPorSlug(slugsPermitidos.find((item) => item !== slug));
     if (!origen || !segundo || origen.database_name === segundo.database_name) {
         throw new ErrorRestauracion('El registro debe identificar dos bases operativas activas y distintas.');
     }
@@ -243,10 +266,10 @@ async function ejecutar(key, versionId, confirmacion) {
     const admin = obtenerPool(process.env.RESTORE_DATABASE_URL);
     const poolSegundo = await obtenerPoolTenant(segundo);
     const leerSegundo = (fase) => comprobarSegundo(poolSegundo, segundo, fase);
-    const nombre = `restore_cafeteria_${randomUUID().replace(/-/g, '')}`;
+    const nombre = `restore_${slug.replace(/-/g, '_')}_${randomUUID().replace(/-/g, '')}`;
     const identificador = `"${nombre}"`;
     const temporal = await mkdtemp(join(tmpdir(), 'programa-cajas-restore-'));
-    const archivo = join(temporal, 'cafeteria.dump');
+    const archivo = join(temporal, `${slug}.dump`);
     let oid;
     let creacionConfirmada = false;
     try {
@@ -273,7 +296,7 @@ async function ejecutar(key, versionId, confirmacion) {
             const cliente = await destino.connect();
             try {
                 await validarRestaurada(cliente, nombre, origen);
-                await validarEsquemaV9(cliente, { nombre, oid, key, versionId });
+                await (esquema === 'v10' ? validarEsquemaV10 : validarEsquemaV9)(cliente, { nombre, oid, key, versionId });
             } finally {
                 cliente.release();
             }

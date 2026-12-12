@@ -49,9 +49,11 @@ temporales el 11 de diciembre de 2026, junto con los 26 archivos de pruebas
 PostgreSQL; la compilación de producción de la versión 3.7.3 también pasó.
 En AWS dev se restauró de forma aislada un respaldo anterior a v10 y se aplicó
 v11 a las dos bases registradas, con respaldo previo `2/2` y lecturas HTTP
-correctas en ambos hosts. La restauración de los respaldos v10 creados justo
-antes de v11 todavía no está acreditada: la tarea actual valida solo esquema
-v9. Ver [evidencia de AWS dev](EVIDENCIA_RDS_ECS_DEV.md).
+correctas en ambos hosts. El 12 de diciembre de 2026 se restauraron también
+las dos copias v10 creadas justo antes de v11 en bases temporales aisladas:
+ambas pasaron integridad SHA-256, historial exacto 1–10, objetos v10 y lecturas
+simultáneas del otro negocio; las bases temporales se eliminaron. Ver
+[evidencia de AWS dev](EVIDENCIA_RDS_ECS_DEV.md).
 
 Todos los cambios de esta fase son correcciones de la base común del POS: integridad histórica, auditoría y datos fiscales básicos. **Deben estar disponibles para cualquier negocio**, existente o nuevo. No hay una activación especial por negocio ni una variante exclusiva para `cafeteria` u otro nombre.
 

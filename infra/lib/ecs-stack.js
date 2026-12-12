@@ -187,9 +187,13 @@ class EcsStack extends cdk.Stack {
                 RESTORE_DATABASE_URL: ecs.Secret.fromSecretsManager(restoreAdmin, 'connectionString')
             });
             restoreTask.addToTaskRolePolicy(tenantSecretPolicy(`${restoreProbeSecretName}-??????`));
+            restoreTask.addToTaskRolePolicy(tenantSecretPolicy(`${tenantSecretPrefix.valueAsString}/cafeteria-??????`));
             restoreTask.addToTaskRolePolicy(new iam.PolicyStatement({
                 actions: ['s3:GetObjectVersion'],
-                resources: [backupBucket.arnForObjects('cafeteria/caja-backup-cafeteria-*.dump')]
+                resources: [
+                    backupBucket.arnForObjects('cafeteria/caja-backup-cafeteria-*.dump'),
+                    backupBucket.arnForObjects('verificacion-rds/caja-backup-verificacion-rds-*.dump')
+                ]
             }));
         }
 
