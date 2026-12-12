@@ -41,3 +41,18 @@ test('el cotejo distingue CI de NIT y exige validación de la excepción', () =>
     assert.match(diferencias[1].diferencias, /excepción sin validación del proveedor/);
     assert.equal(diferencias[0].tipo_documento, 'CI');
 });
+
+test('una factura con CI y una excepción aceptada concilian sin diferencias', () => {
+    const proveedor = leerReporteProveedorCSV('CUF,Numero Factura,Importe,Estado,Tipo Documento,NIT CI,Excepcion Validada\n' +
+        'CUF-CI,31,40.00,emitida,CI,7654321,\n' +
+        'CUF-EX,32,25.00,vigente,EXCEPCION,CODIGO-32,si\n');
+    const ventas = [
+        { id: 31, tipo_comprobante: 'factura', fiscal_ambito: 'emisor/sucursal', cuf_autorizacion: 'CUF-CI',
+            nro_factura: '31', monto: 40, estado: 'completado', cliente_tipo_documento: 'CI', cliente_nit_ci: '7654321' },
+        { id: 32, tipo_comprobante: 'factura', fiscal_ambito: 'emisor/sucursal', cuf_autorizacion: 'CUF-EX',
+            nro_factura: '32', monto: 25, estado: 'completado', cliente_tipo_documento: 'EXCEPCION',
+            cliente_nit_ci: 'CODIGO-32', cliente_excepcion_identificacion: 'Comprador sin documento' }
+    ];
+    assert.deepEqual(conciliarVentasProveedor(ventas, proveedor).map((fila) => fila.diferencias),
+        ['Coincide', 'Coincide']);
+});

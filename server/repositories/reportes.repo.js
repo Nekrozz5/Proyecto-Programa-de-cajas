@@ -1467,8 +1467,7 @@ async function generarReporteExcelDesdeDatos({
 async function obtenerComprasFacturadasRCV({ desde, hasta, cajaId } = {}) {
     const condIns = [
         `mi.tipo = 'compra'`,
-        `COALESCE(mi.con_factura, 0) = 1`,
-        `(mi.movimiento_id IS NULL OR m.estado = 'completado')`
+        `COALESCE(mi.con_factura, 0) = 1`
     ];
 
 
