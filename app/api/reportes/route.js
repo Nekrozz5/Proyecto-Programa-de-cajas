@@ -1,10 +1,12 @@
 import { NextResponse } from 'next/server';
 import {
     generarReporteCSV,
+    obtenerMetadatosReporteCSV,
     generarReporteExcel,
     obtenerTendenciasVentas,
     generarRCVComprasTXT,
-    generarRCVComprasExcel
+    generarRCVComprasExcel,
+    generarPaqueteMensualExcel
 } from '../../../server/queries';
 import { exigirUsuarioSesion } from '../../../server/lib/sesion';
 import { ejecutarRequestEnTenant } from '../../../server/tenancy/request-context';
@@ -69,6 +71,15 @@ export async function GET(request) {
             });
         }
 
+        if (formato === 'csv_meta') {
+            const metadata = await obtenerMetadatosReporteCSV(cajaId ? Number(cajaId) : null, filtros);
+            const sufijo = sanitizarSufijo(cajaId, desde, hasta);
+            return new NextResponse(JSON.stringify(metadata, null, 2), { status: 200, headers: {
+                'Content-Type': 'application/json; charset=utf-8',
+                'Content-Disposition': `attachment; filename="reporte_contable_${sufijo}.metadata.json"`
+            } });
+        }
+
         if (formato === 'rcv_compras_txt') {
             const txt = await generarRCVComprasTXT({
                 desde: filtros.desde,
@@ -105,10 +116,43 @@ export async function GET(request) {
             });
         }
 
+        if (formato === 'paquete_mensual') {
+            const mes = searchParams.get('mes');
+            const buffer = await generarPaqueteMensualExcel({ mes, usuarioGenerador: filtros.usuarioGenerador });
+            return new NextResponse(buffer, { status: 200, headers: {
+                'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                'Content-Disposition': `attachment; filename="paquete_mensual_${mes}.xlsx"`
+            } });
+        }
+
         const tendencias = await obtenerTendenciasVentas();
         return NextResponse.json(tendencias);
       } catch (error) {
-        return NextResponse.json({ error: error.message }, { status: error.status || 500 });
+        return NextResponse.json({ error: error.message, pendientes: error.pendientes || [] }, { status: error.status || 500 });
       }
+    });
+}
+
+export async function POST(request) {
+    return ejecutarRequestEnTenant(request, async () => {
+        try {
+            const usuarioSesion = await exigirUsuarioSesion(request, ROLES_ADMIN);
+            const mes = new URL(request.url).searchParams.get('mes');
+            if (Number(request.headers.get('content-length') || 0) > 2_000_000) {
+                return NextResponse.json({ error: 'El reporte del proveedor supera 2 MB' }, { status: 413 });
+            }
+            const reporteProveedorCsv = await request.text();
+            if (reporteProveedorCsv.length > 2_000_000) {
+                return NextResponse.json({ error: 'El reporte del proveedor supera 2 MB' }, { status: 413 });
+            }
+            const buffer = await generarPaqueteMensualExcel({ mes, reporteProveedorCsv,
+                usuarioGenerador: `${usuarioSesion.nombre} (${usuarioSesion.rol})` });
+            return new NextResponse(buffer, { status: 200, headers: {
+                'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                'Content-Disposition': `attachment; filename="paquete_mensual_${mes}.xlsx"`
+            } });
+        } catch (error) {
+            return NextResponse.json({ error: error.message }, { status: error.status || 500 });
+        }
     });
 }

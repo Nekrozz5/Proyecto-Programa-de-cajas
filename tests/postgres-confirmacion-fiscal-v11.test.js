@@ -83,7 +83,7 @@ test('la confirmación fiscal es única, auditada y posterior a la solicitud en 
                 const insumo = await inventario.crearInsumo('Material', 'unidades', 0, 0);
                 await inventario.registrarCompraInsumo(insumo, 2, 20, 'Compra', 'Proveedor real', {
                     conFactura: true, proveedorNombre: 'Proveedor real', proveedorNit: '987654',
-                    nroFacturaCompra: 'F-7', fechaFactura: '2026-12-01'
+                    nroFacturaCompra: 'F-7', fechaFactura: '2026-12-01', nroAutorizacionCuf: 'CUF-F-7'
                 });
                 const { rows: [compra] } = await pool.query(`SELECT proveedor_id, proveedor_nombre,
                     proveedor_nit, fecha_factura, datos_fiscales_pendientes FROM movimientos_insumos

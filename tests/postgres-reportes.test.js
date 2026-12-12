@@ -53,10 +53,12 @@ async function prepararTurnos({ medianoche, tenantId, diferencia = 0, negocio = 
         tipoComposicion: 'receta', insumosReceta: [{ insumoId: insumo, cantidad: 1 }]
     });
     await inventario.registrarCompraInsumo(insumo, 2, 8, 'Reposición', 'Proveedor A', {
-        nroFacturaCompra: '101', proveedorNit: '1234'
+        nroFacturaCompra: '101', proveedorNit: '1234', nroAutorizacionCuf: 'CUF-101',
+        fechaFactura: fechaUtc(medianoche).slice(0, 10)
     });
     await inventario.registrarCompraInsumo(insumoB, 2, 6, 'Reposición', 'Proveedor B', {
-        nroFacturaCompra: '102', proveedorNombre: 'Proveedor B', proveedorNit: '2345'
+        nroFacturaCompra: '102', proveedorNombre: 'Proveedor B', proveedorNit: '2345',
+        nroAutorizacionCuf: 'CUF-102', fechaFactura: fechaUtc(medianoche).slice(0, 10)
     }, vence);
     const grupo = await catalogo.crearGrupoModificadores({
         nombre: 'Complementos', tipoSeleccion: 'multiple', opciones: [
@@ -76,7 +78,8 @@ async function prepararTurnos({ medianoche, tenantId, diferencia = 0, negocio = 
     });
     assert.equal(mixta.cambio, 3);
     const egreso = await ventas.registrarEgreso(caja, 5, 'Reparación', 'efectivo', operador, {
-        tipoComprobante: 'factura', nroFactura: '103', proveedorNit: '3456', proveedorNombre: 'Proveedor C'
+        tipoComprobante: 'factura', nroFactura: '103', proveedorNit: '3456', proveedorNombre: 'Proveedor C',
+        cufAutorizacion: 'CUF-103', fechaFactura: fechaUtc(medianoche).slice(0, 10)
     });
     const aporte = await ventas.registrarIngresoEfectivo(caja, 3, 'Sencillo', operador);
     const anulada = await ventas.registrarVentaCompleta(caja, [items[1]], 'efectivo', 10, 'Venta anulada', operador);
@@ -204,13 +207,13 @@ test('reportes y analíticas concilian resultados explícitos de dos tenants Pos
         assert.equal(a.excel['Kardex Productos'], undefined);
         assert.ok(a.excel['Kardex Insumos'].some((fila) => fila.includes('reingreso_anulacion')));
         assert.ok(a.excel['Kardex Insumos'].some((fila) => fila.includes('consumo_venta')));
-        assert.match(a.csv, /Taller de prueba/);
-        const filasCsv = a.csv.split('\n').slice(4).map((fila) => fila.split(';'));
+        assert.match(a.csv, /^\uFEFFID_Movimiento;/);
+        const filasCsv = a.csv.split('\r\n').slice(1).map((fila) => fila.split(';'));
         assert.equal(filasCsv.length, 4);
         const ventaCsv = filasCsv.find((fila) => fila[7] === 'mixto');
         assert.deepEqual(ventaCsv.slice(12, 17), ['30.00', '0.01', '29.99', '12.00', '17.99']);
         assert.deepEqual(ventaCsv.slice(20, 24), ['9.00', '20.99', '3.90', '0.90']);
-        assert.match(b.csv, /Tienda de prueba/);
+        assert.match(b.csv, /^\uFEFFID_Movimiento;/);
         assert.doesNotMatch(b.csv, /Taller de prueba/);
         assert.equal(b.kpi.ventasTotales, 31.99);
         assert.deepEqual(b.arqueo, [60, 19.99]);

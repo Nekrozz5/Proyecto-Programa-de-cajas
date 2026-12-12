@@ -22,7 +22,7 @@ export function exportarReportePDF({
         ? `Régimen General (IVA ${configuracionNegocio?.iva_porcentaje ?? 13}% / IT ${configuracionNegocio?.it_porcentaje ?? 3}%)`
         : 'Control Interno / Régimen Simplificado';
     const cajaId = cajaAuditada?.id || '—';
-    const fechaGen = new Date().toLocaleString('es-BO');
+    const fechaGen = new Date().toLocaleString('es-BO', { timeZone: 'America/La_Paz' });
 
     // Encabezado institucional
     doc.setFontSize(14);
@@ -54,8 +54,10 @@ export function exportarReportePDF({
         ['(=) Ventas Netas Cobradas', `Bs ${Number(est.ventasTotales || 0).toFixed(2)} (${est.cantidadTickets || 0} tickets | Prom: Bs ${Number(est.ticketPromedio || 0).toFixed(2)})`],
         ['(-) Costo de Mercadería Vendida (CMV - CPP)', `Bs ${Number(est.costoTotalVentas || 0).toFixed(2)}`],
         ['(=) Utilidad / Ganancia Bruta', `Bs ${Number(est.gananciaBruta || 0).toFixed(2)}`],
-        ['(-) Total Egresos / Gastos Operativos', `Bs ${Number(est.totalEgresos || 0).toFixed(2)}`],
-        ['(=) Flujo Neto Operativo', `Bs ${Number(est.flujoNetoOperativo || 0).toFixed(2)}`]
+        ['(-) Gastos Operativos', `Bs ${Number(est.gastosOperativos || 0).toFixed(2)}`],
+        ['(=) Resultado Operativo Estimado', `Bs ${Number(est.resultadoOperativoEstimado ?? est.flujoNetoOperativo ?? 0).toFixed(2)}`],
+        ['(i) Egresos de Caja Totales (incluye inventario, proveedores y retiros)', `Bs ${Number(est.totalEgresos || 0).toFixed(2)}`],
+        ['(=) Flujo Neto de Caja (ventas + aportes - egresos)', `Bs ${Number(est.flujoNetoCaja || 0).toFixed(2)}`]
     ];
 
     if (Number(est.totalReposiciones || 0) > 0) {

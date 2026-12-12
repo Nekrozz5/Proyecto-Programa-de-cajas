@@ -12,6 +12,7 @@ const {
     redondear2
 } = require('./db');
 const { obtenerConfiguracionNegocio } = require('./configuracion.repo');
+const { calcularCreditoFiscalDocumento } = require('../domain/fiscal');
 
 const ZONA_REPORTES = 'America/La_Paz';
 const horaBoliviaSql = (columna) => `(${columna} AT TIME ZONE '${ZONA_REPORTES}')`;
@@ -75,6 +76,7 @@ async function obtenerEstadisticasCaja(cajaId) {
 
     const kpiEgresos = await getQuery(
         `SELECT COALESCE(SUM(monto), 0) as total_egresos,
+                COALESCE(SUM(CASE WHEN COALESCE(categoria_contable, 'gasto_operativo') = 'gasto_operativo' THEN monto ELSE 0 END), 0) as gastos_operativos,
                 COALESCE(SUM(CASE WHEN tipo_comprobante = 'factura' THEN monto ELSE 0 END), 0) as egresos_facturados,
                 COALESCE(SUM(
                     CASE
@@ -198,11 +200,16 @@ async function obtenerEstadisticasCaja(cajaId) {
         : 0;
 
     const gananciaBruta = redondear2(ventasTotales - costoTotalVentas);
-    const flujoNetoOperativo = redondear2(gananciaBruta - totalEgresos);
+    const gastosOperativos = redondear2(kpiEgresos.gastos_operativos);
+    const resultadoOperativoEstimado = redondear2(gananciaBruta - gastosOperativos);
+    const flujoNetoCaja = redondear2(ventasTotales + totalReposiciones - totalEgresos);
 
     const debitoFiscalIva = redondear2(kpiVentas.debito_fiscal_iva);
     const impuestoTransaccionesIt = redondear2(kpiVentas.impuesto_transacciones_it);
-    const creditoFiscalIvaEgresos = redondear2(kpiEgresos.credito_fiscal_iva_egresos);
+    const documentosCompra = await obtenerComprasFacturadasRCV({ cajaId });
+    const creditoFiscalIvaEgresos = redondear2(documentosCompra
+        .filter((c) => c.origen === 'egreso')
+        .reduce((s, c) => s + Number(c.credito_fiscal), 0));
 
     return {
         subtotalBrutoVentas,
@@ -216,9 +223,12 @@ async function obtenerEstadisticasCaja(cajaId) {
         costoTotalVentas,
         gananciaBruta,
         totalEgresos,
+        gastosOperativos,
         egresosFacturados,
         totalReposiciones,
-        flujoNetoOperativo,
+        resultadoOperativoEstimado,
+        flujoNetoCaja,
+        flujoNetoOperativo: resultadoOperativoEstimado,
         debitoFiscalIva,
         impuestoTransaccionesIt,
         creditoFiscalIvaEgresos,
@@ -357,6 +367,10 @@ async function generarReporteCSV(cajaId = null, filtros = {}) {
                 m.cuf_autorizacion,
                 COALESCE(m.cliente_nit_ci, '') as cliente_nit_ci,
                 COALESCE(m.cliente_razon_social, '') as cliente_razon_social,
+                m.cliente_tipo_documento,
+                m.cliente_excepcion_identificacion,
+                m.proveedor_nit_snapshot,
+                m.proveedor_nombre_snapshot,
                 COALESCE(m.subtotal_bruto, m.monto) as subtotal_bruto,
                 COALESCE(m.descuento_total, 0) as descuento_total,
                 m.monto,
@@ -447,19 +461,22 @@ async function generarReporteCSV(cajaId = null, filtros = {}) {
         ].join(';');
     });
 
-    const usuarioGenerador = filtros?.usuarioGenerador || 'Administrador / Sistema';
-    const periodoTexto = [
-        cajaId ? `Turno #${cajaId}` : 'Todos los turnos',
-        filtros?.desde || filtros?.hasta ? `Fechas: ${filtros?.desde || 'inicio'} a ${filtros?.hasta || 'hoy'}` : 'Histórico completo'
-    ].join(' | ');
-    const metaCsv = [
-        `# Reporte Contable POS - ${sanitizarTextoCSV(negocio?.nombre_negocio || 'Mi Negocio')} (NIT: ${sanitizarTextoCSV(negocio?.nit_negocio || 'S/N')})`,
-        `# Regimen: ${negocio?.regimen_tributario || 'simplificado_control_interno'} | Periodo: ${periodoTexto}`,
-        `# Usuario Generador: ${sanitizarTextoCSV(usuarioGenerador)} | Moneda: Bs (Bolivianos)`
-    ];
+    // Los metadatos pertenecen al nombre de archivo/respuesta HTTP. El CSV es
+    // rectangular desde la primera fila, con montos como números importables.
+    return '\uFEFF' + [cabeceras, ...lineas].join('\r\n');
+}
 
-    // BOM UTF-8 (\uFEFF) para que Microsoft Excel en español abra tildes y símbolos directamente
-    return '\uFEFF' + [...metaCsv, cabeceras, ...lineas].join('\n');
+async function obtenerMetadatosReporteCSV(cajaId = null, filtros = {}) {
+    const negocio = await obtenerConfiguracionNegocio();
+    return {
+        negocio: negocio?.nombre_negocio || 'Mi Negocio',
+        nit: negocio?.nit_negocio || null,
+        regimen: negocio?.regimen_tributario || 'simplificado_control_interno',
+        periodo: { desde: filtros?.desde || null, hasta: filtros?.hasta || null, cajaId: cajaId || null },
+        usuarioGenerador: filtros?.usuarioGenerador || 'Administrador / Sistema',
+        moneda: 'BOB', separador: ';', zonaHoraria: ZONA_REPORTES,
+        generadoEn: new Date().toISOString()
+    };
 }
 
 async function generarReporteExcel(cajaId = null, filtros = {}) {
@@ -488,6 +505,10 @@ async function obtenerDatosReporteExcel(cajaId, filtros) {
                 m.cuf_autorizacion,
                 COALESCE(m.cliente_nit_ci, '') as cliente_nit_ci,
                 COALESCE(m.cliente_razon_social, '') as cliente_razon_social,
+                m.cliente_tipo_documento,
+                m.cliente_excepcion_identificacion,
+                m.proveedor_nit_snapshot,
+                m.proveedor_nombre_snapshot,
                 COALESCE(m.subtotal_bruto, m.monto) as subtotal_bruto,
                 COALESCE(m.descuento_total, 0) as descuento_total,
                 m.monto,
@@ -768,6 +789,9 @@ async function obtenerDatosReporteExcel(cajaId, filtros) {
          ORDER BY i.nombre ASC`
     );
 
+    const comprasRCV = await obtenerComprasFacturadasRCV({ desde: filtros?.desde, hasta: filtros?.hasta, cajaId });
+    const pendientesRCV = validarComprasRCV(comprasRCV);
+
     const periodoTexto = cajaId
         ? `Turno de Caja #${cajaId}`
         : (filtros?.desde || filtros?.hasta ? `Desde ${filtros.desde || 'Inicio'} hasta ${filtros.hasta || 'Hoy'}` : 'Histórico Completo');
@@ -782,12 +806,14 @@ async function obtenerDatosReporteExcel(cajaId, filtros) {
         comprasYMermasInsumos,
         kardexCronologicoInsumos,
         insumosKardex,
+        comprasRCV,
+        pendientesRCV,
     };
 }
 
 async function generarReporteExcelDesdeDatos({
     negocio, usuarioGenerador, periodoTexto, movimientos, cajas, detallesVentas,
-    rentabilidadPorProducto, comprasYMermasInsumos, kardexCronologicoInsumos, insumosKardex
+    rentabilidadPorProducto, comprasYMermasInsumos, kardexCronologicoInsumos, insumosKardex, comprasRCV = [], pendientesRCV = []
 }) {
     const ivaPorc = Number(negocio?.iva_porcentaje ?? 13);
     const itPorc = Number(negocio?.it_porcentaje ?? 3);
@@ -854,6 +880,7 @@ async function generarReporteExcelDesdeDatos({
     let sumCostoVentas = 0;
     let sumUtilidadVentas = 0;
     let sumEgresos = 0;
+    let sumGastosOperativos = 0;
     let sumAportesCambio = 0;
     let sumIvaVentas = 0;
     let sumItVentas = 0;
@@ -896,9 +923,7 @@ async function generarReporteExcelDesdeDatos({
             sumItVentas = redondear2(sumItVentas + itNum);
         } else if (esCompletado && m.tipo === 'egreso') {
             sumEgresos = redondear2(sumEgresos + montoNum);
-            if (m.tipo_comprobante === 'factura') {
-                sumCfIvaEgresos = redondear2(sumCfIvaEgresos + ivaNum);
-            }
+            if (m.categoria_contable === 'gasto_operativo') sumGastosOperativos = redondear2(sumGastosOperativos + montoNum);
         } else if (esCompletado && m.tipo === 'ingreso' && m.categoria_contable === 'aporte_cambio') {
             sumAportesCambio = redondear2(sumAportesCambio + montoNum);
         }
@@ -1151,13 +1176,23 @@ async function generarReporteExcelDesdeDatos({
     let sumMontoCompras = 0;
     let sumMontoMermas = 0;
     let sumCfIvaCompras = 0;
+    const creditoPorInsumo = new Map();
+    const idsPendientes = new Set(pendientesRCV.map((p) => p.id));
+    for (const doc of comprasRCV.filter((c) => !idsPendientes.has(c.id))) {
+        if (doc.origen === 'insumo') {
+            const primerId = String(doc.id).split(',')[0];
+            creditoPorInsumo.set(primerId, Number(doc.credito_fiscal));
+            sumCfIvaCompras = redondear2(sumCfIvaCompras + Number(doc.credito_fiscal));
+        } else {
+            sumCfIvaEgresos = redondear2(sumCfIvaEgresos + Number(doc.credito_fiscal));
+        }
+    }
     for (const c of comprasYMermasInsumos) {
         const mTotal = Number(c.monto_total || 0);
         const conFac = Number(c.con_factura || 0) === 1;
-        const cfIva = conFac && c.tipo === 'compra' ? redondear2(mTotal * (ivaPorc / 100)) : 0;
+        const cfIva = conFac && c.tipo === 'compra' ? Number(creditoPorInsumo.get(c.id) || 0) : 0;
         if (c.tipo === 'compra') {
             sumMontoCompras = redondear2(sumMontoCompras + mTotal);
-            sumCfIvaCompras = redondear2(sumCfIvaCompras + cfIva);
         } else if (c.tipo === 'merma') {
             sumMontoMermas = redondear2(sumMontoMermas + mTotal);
         }
@@ -1385,12 +1420,16 @@ async function generarReporteExcelDesdeDatos({
     hojaRes.addRow({ concepto: '(+) Ventas Brutas de Productos/Servicios', valor: sumSubtotalVentas });
     hojaRes.addRow({ concepto: '(-) Descuentos Otorgados en Ventas', valor: sumDescuentoVentas });
     hojaRes.addRow({ concepto: '(=) Ventas Netas Cobradas', valor: sumMontoVentas });
-    hojaRes.addRow({ concepto: '    • Cobrado en Efectivo Físico (movimientos_pagos)', valor: sumEfectivoVentas });
-    hojaRes.addRow({ concepto: '    • Cobrado por QR / Banco (movimientos_pagos)', valor: sumQrVentas });
+    hojaRes.addRow({ concepto: '--- FLUJO POR MEDIO DE PAGO ---', valor: '' });
+    hojaRes.addRow({ concepto: 'Cobrado en Efectivo Físico', valor: sumEfectivoVentas });
+    hojaRes.addRow({ concepto: 'Cobrado por QR / Banco', valor: sumQrVentas });
+    hojaRes.addRow({ concepto: 'Egresos de Caja Totales', valor: sumEgresos });
+    hojaRes.addRow({ concepto: 'Flujo Neto de Caja (ventas + aportes - egresos)', valor: redondear2(sumMontoVentas + sumAportesCambio - sumEgresos) });
+    hojaRes.addRow({ concepto: '--- RESULTADO OPERATIVO ESTIMADO ---', valor: '' });
     hojaRes.addRow({ concepto: '(-) Costo de Mercadería Vendida (CMV - NIC 2 CPP)', valor: sumCostoVentas });
     hojaRes.addRow({ concepto: '(=) UTILIDAD / GANANCIA BRUTA EN VENTAS', valor: sumUtilidadVentas });
-    hojaRes.addRow({ concepto: '(-) Gastos y Egresos Operativos de Caja', valor: sumEgresos });
-    hojaRes.addRow({ concepto: '(=) FLUJO NETO OPERATIVO DEL PERIODO', valor: redondear2(sumUtilidadVentas - sumEgresos) });
+    hojaRes.addRow({ concepto: '(-) Gastos Operativos', valor: sumGastosOperativos });
+    hojaRes.addRow({ concepto: '(=) RESULTADO OPERATIVO ESTIMADO', valor: redondear2(sumUtilidadVentas - sumGastosOperativos) });
     hojaRes.addRow({ concepto: '(i) Aportes de Cambio / Sencillo (No son ingreso de venta)', valor: sumAportesCambio });
     hojaRes.addRow({ concepto: '(i) Compras de Inventario del Periodo (Inventario)', valor: sumMontoCompras });
     hojaRes.addRow({ concepto: '(i) Mermas de Inventario del Periodo (Inventario)', valor: sumMontoMermas });
@@ -1402,9 +1441,15 @@ async function generarReporteExcelDesdeDatos({
         hojaRes.addRow({ concepto: `Débito Fiscal IVA en Ventas Facturadas`, valor: sumIvaVentas });
         hojaRes.addRow({ concepto: `Impuesto a las Transacciones IT (base: ${negocio?.it_base || 'todas_las_ventas'} - a confirmar con el contador)`, valor: sumItVentas });
         hojaRes.addRow({ concepto: `Crédito Fiscal IVA en Compras Facturadas de Inventario`, valor: sumCfIvaCompras });
-        hojaRes.addRow({ concepto: `Crédito Fiscal IVA en Egresos Operativos Facturados`, valor: sumCfIvaEgresos });
+        hojaRes.addRow({ concepto: `Crédito Fiscal IVA en Egresos Facturados`, valor: sumCfIvaEgresos });
         hojaRes.addRow({ concepto: `(=) Posición Neta IVA Estimada (Débito - Crédito Fiscal)`, valor: redondear2(sumIvaVentas - creditoFiscalTotal) });
     }
+
+    const hojaPend = workbook.addWorksheet('Pendientes Fiscales');
+    hojaPend.addRow(['Origen', 'Campos por completar']);
+    estiloCabecera(hojaPend.getRow(1));
+    hojaPend.columns = [{ width: 28 }, { width: 70 }];
+    for (const pendiente of pendientesRCV) hojaPend.addRow([pendiente.id, pendiente.campos.join(', ')]);
 
     return await workbook.xlsx.writeBuffer();
 }
@@ -1437,20 +1482,20 @@ async function obtenerComprasFacturadasRCV({ desde, hasta, cajaId } = {}) {
 
     if (desde && /^\d{4}-\d{2}-\d{2}$/.test(String(desde).trim())) {
         const indice = params.push(String(desde).trim());
-        condIns.push(`${diaLocal('mi.fecha_hora')} >= $${indice}`);
-        condEgr.push(`${diaLocal('m.fecha_hora')} >= $${indice}`);
+        condIns.push(`COALESCE(mi.fecha_factura, ${horaBoliviaSql('mi.fecha_hora')}::date) >= $${indice}::date`);
+        condEgr.push(`COALESCE(m.fecha_factura, ${horaBoliviaSql('m.fecha_hora')}::date) >= $${indice}::date`);
     }
 
     if (hasta && /^\d{4}-\d{2}-\d{2}$/.test(String(hasta).trim())) {
         const indice = params.push(String(hasta).trim());
-        condIns.push(`${diaLocal('mi.fecha_hora')} <= $${indice}`);
-        condEgr.push(`${diaLocal('m.fecha_hora')} <= $${indice}`);
+        condIns.push(`COALESCE(mi.fecha_factura, ${horaBoliviaSql('mi.fecha_hora')}::date) <= $${indice}::date`);
+        condEgr.push(`COALESCE(m.fecha_factura, ${horaBoliviaSql('m.fecha_hora')}::date) <= $${indice}::date`);
     }
 
     if (cajaId !== undefined && cajaId !== null && String(cajaId).trim() !== '') {
-        const filtroCaja = `m.caja_id = $${params.push(Number(cajaId))}`;
-        condIns.push(filtroCaja);
-        condEgr.push(filtroCaja);
+        const indice = params.push(Number(cajaId));
+        condIns.push(`m.caja_id = $${indice}`);
+        condEgr.push(`m.caja_id = $${indice}`);
     }
 
     const sql = `
@@ -1460,12 +1505,12 @@ async function obtenerComprasFacturadasRCV({ desde, hasta, cajaId } = {}) {
                    m.caja_id AS caja_id,
                    mi.movimiento_id AS movimiento_id,
                    ${fechaHoraLocal('mi.fecha_hora')} AS fecha_hora,
-                   ${fechaFacturaLocal('mi.fecha_hora')} AS fecha_factura,
-                   COALESCE(NULLIF(TRIM(mi.proveedor_nit), ''), '0') AS nit_proveedor,
-                   COALESCE(NULLIF(TRIM(mi.proveedor_nombre), ''), 'SIN NOMBRE') AS razon_social_proveedor,
-                   COALESCE(NULLIF(TRIM(mi.nro_factura_compra), ''), '0') AS nro_factura,
+                   TO_CHAR(mi.fecha_factura, 'DD/MM/YYYY') AS fecha_factura,
+                   NULLIF(TRIM(mi.proveedor_nit), '') AS nit_proveedor,
+                   NULLIF(TRIM(mi.proveedor_nombre), '') AS razon_social_proveedor,
+                   NULLIF(TRIM(mi.nro_factura_compra), '') AS nro_factura,
                    '0' AS nro_dui_dim,
-                   COALESCE(NULLIF(TRIM(mi.nro_autorizacion_cuf), ''), '0') AS nro_autorizacion_cuf,
+                   NULLIF(TRIM(mi.nro_autorizacion_cuf), '') AS nro_autorizacion_cuf,
                    ${redondeoSql('COALESCE(NULLIF(mi.monto_total_compra, 0), mi.cantidad * mi.costo_unitario)')} AS importe_total_compra,
                    0.0 AS importe_ice,
                    0.0 AS importe_iehd,
@@ -1478,7 +1523,9 @@ async function obtenerComprasFacturadasRCV({ desde, hasta, cajaId } = {}) {
                    0.0 AS descuentos,
                    0.0 AS importe_gift_card,
                    ${redondeoSql('COALESCE(NULLIF(mi.monto_total_compra, 0), mi.cantidad * mi.costo_unitario)')} AS importe_base_credito_fiscal,
-                   ${redondeoSql(`${redondeoSql('COALESCE(NULLIF(mi.monto_total_compra, 0), mi.cantidad * mi.costo_unitario)')} * 0.13`)} AS credito_fiscal,
+                   m.iva_monto AS credito_snapshot,
+                   m.iva_porcentaje AS porcentaje_snapshot,
+                   m.regimen_tributario AS regimen_snapshot,
                    COALESCE(mi.tipo_compra, 1) AS tipo_compra,
                    COALESCE(NULLIF(TRIM(mi.codigo_control), ''), '0') AS codigo_control
             FROM movimientos_insumos mi
@@ -1492,12 +1539,12 @@ async function obtenerComprasFacturadasRCV({ desde, hasta, cajaId } = {}) {
                    m.caja_id AS caja_id,
                    m.id AS movimiento_id,
                    ${fechaHoraLocal('m.fecha_hora')} AS fecha_hora,
-                   ${fechaFacturaLocal('m.fecha_hora')} AS fecha_factura,
-                   COALESCE(NULLIF(TRIM(m.cliente_nit_ci), ''), '0') AS nit_proveedor,
-                   COALESCE(NULLIF(TRIM(m.cliente_razon_social), ''), 'SIN NOMBRE') AS razon_social_proveedor,
-                   COALESCE(NULLIF(TRIM(m.nro_factura), ''), '0') AS nro_factura,
+                   TO_CHAR(m.fecha_factura, 'DD/MM/YYYY') AS fecha_factura,
+                   NULLIF(TRIM(m.proveedor_nit_snapshot), '') AS nit_proveedor,
+                   NULLIF(TRIM(m.proveedor_nombre_snapshot), '') AS razon_social_proveedor,
+                   NULLIF(TRIM(m.nro_factura), '') AS nro_factura,
                    '0' AS nro_dui_dim,
-                   COALESCE(NULLIF(TRIM(m.cuf_autorizacion), ''), '0') AS nro_autorizacion_cuf,
+                   NULLIF(TRIM(m.cuf_autorizacion), '') AS nro_autorizacion_cuf,
                    ${redondeoSql('m.monto')} AS importe_total_compra,
                    0.0 AS importe_ice,
                    0.0 AS importe_iehd,
@@ -1510,7 +1557,9 @@ async function obtenerComprasFacturadasRCV({ desde, hasta, cajaId } = {}) {
                    0.0 AS descuentos,
                    0.0 AS importe_gift_card,
                    ${redondeoSql('m.monto')} AS importe_base_credito_fiscal,
-                   ${redondeoSql('COALESCE(NULLIF(m.iva_monto, 0), m.monto * 0.13)')} AS credito_fiscal,
+                   m.iva_monto AS credito_snapshot,
+                   m.iva_porcentaje AS porcentaje_snapshot,
+                   m.regimen_tributario AS regimen_snapshot,
                    COALESCE(m.tipo_compra, 1) AS tipo_compra,
                    COALESCE(NULLIF(TRIM(m.codigo_control), ''), '0') AS codigo_control
             FROM movimientos m
@@ -1520,15 +1569,48 @@ async function obtenerComprasFacturadasRCV({ desde, hasta, cajaId } = {}) {
     `;
 
     const filas = await allQuery(sql, params);
+    const config = await obtenerConfiguracionNegocio();
+    const porDocumento = new Map();
+    for (const fila of filas) {
+        // Varias líneas de insumo de una factura representan un documento.
+        // Un egreso del mismo proveedor/documento es su pago, no otra compra.
+        const nit = String(fila.nit_proveedor || '').trim();
+        const numero = String(fila.nro_factura || '').trim();
+        const cuf = String(fila.nro_autorizacion_cuf || '').trim();
+        const identidad = nit && numero && cuf && !['0'].includes(nit) && numero !== '0' && cuf !== '0'
+            ? `${nit}|${numero}|${cuf}` : fila.id;
+        const previo = porDocumento.get(identidad);
+        if (previo) {
+            if (fila.origen === 'egreso' && previo.origen === 'insumo') continue;
+            if (fila.origen === 'insumo' && previo.origen === 'egreso') {
+                porDocumento.set(identidad, fila);
+                continue;
+            }
+            if (fila.origen === 'insumo' && previo.origen === 'insumo') {
+                for (const campo of ['importe_total_compra', 'subtotal', 'importe_base_credito_fiscal']) {
+                    previo[campo] = redondear2(Number(previo[campo]) + Number(fila[campo]));
+                }
+                previo.id += `,${fila.id}`;
+                continue;
+            }
+            if (fila.origen === 'egreso' && previo.origen === 'egreso') {
+                // Dos egresos pueden ser pagos parciales de una sola factura.
+                // Sin el total del documento no es seguro sumarlos para RCV.
+                previo.documento_duplicado = true;
+                continue;
+            }
+        }
+        porDocumento.set(identidad, { ...fila });
+    }
 
-    return filas.map((fila, index) => ({
+    return [...porDocumento.values()].map((fila, index) => ({
         nro: index + 1,
         fecha_factura: fila.fecha_factura,
-        nit_proveedor: String(fila.nit_proveedor),
+        nit_proveedor: fila.nit_proveedor ? String(fila.nit_proveedor) : '',
         razon_social_proveedor: fila.razon_social_proveedor,
-        nro_factura: String(fila.nro_factura),
+        nro_factura: fila.nro_factura ? String(fila.nro_factura) : '',
         nro_dui_dim: String(fila.nro_dui_dim),
-        nro_autorizacion_cuf: String(fila.nro_autorizacion_cuf),
+        nro_autorizacion_cuf: fila.nro_autorizacion_cuf ? String(fila.nro_autorizacion_cuf) : '',
         importe_total_compra: redondear2(fila.importe_total_compra),
         importe_ice: redondear2(fila.importe_ice),
         importe_iehd: redondear2(fila.importe_iehd),
@@ -1541,7 +1623,14 @@ async function obtenerComprasFacturadasRCV({ desde, hasta, cajaId } = {}) {
         descuentos: redondear2(fila.descuentos),
         importe_gift_card: redondear2(fila.importe_gift_card),
         importe_base_credito_fiscal: redondear2(fila.importe_base_credito_fiscal),
-        credito_fiscal: redondear2(fila.credito_fiscal),
+        credito_fiscal: calcularCreditoFiscalDocumento({
+            base: fila.importe_base_credito_fiscal,
+            porcentaje: fila.regimen_snapshot ? fila.porcentaje_snapshot : (config?.iva_porcentaje ?? 13),
+            snapshot: fila.regimen_snapshot ? fila.credito_snapshot : null,
+            modo: 'estimado'
+        }),
+        credito_estimado: !fila.regimen_snapshot,
+        documento_duplicado: Boolean(fila.documento_duplicado),
         tipo_compra: Number(fila.tipo_compra),
         codigo_control: String(fila.codigo_control),
         // Metadatos auxiliares de trazabilidad
@@ -1551,6 +1640,40 @@ async function obtenerComprasFacturadasRCV({ desde, hasta, cajaId } = {}) {
         movimiento_id: fila.movimiento_id === null ? null : Number(fila.movimiento_id),
         fecha_hora: fila.fecha_hora
     }));
+}
+
+function validarComprasRCV(compras) {
+    const pendientes = [];
+    for (const c of compras) {
+        const campos = [];
+        const fecha = String(c.fecha_factura || '');
+        const match = /^(\d{2})\/(\d{2})\/(\d{4})$/.exec(fecha);
+        const fechaReal = match && (() => {
+            const d = new Date(Date.UTC(Number(match[3]), Number(match[2]) - 1, Number(match[1])));
+            return d.getUTCFullYear() === Number(match[3]) && d.getUTCMonth() === Number(match[2]) - 1 && d.getUTCDate() === Number(match[1]);
+        })();
+        if (!fechaReal) campos.push('fecha de factura real');
+        if (!/^\d+$/.test(String(c.nit_proveedor || '').trim()) || /^0+$/.test(String(c.nit_proveedor || '').trim())) campos.push('NIT del proveedor');
+        if (!String(c.razon_social_proveedor || '').trim() || /^(SIN NOMBRE|0)$/i.test(String(c.razon_social_proveedor).trim())) campos.push('nombre del proveedor');
+        if (!String(c.nro_factura || '').trim() || String(c.nro_factura).trim() === '0') campos.push('número de factura');
+        if (!String(c.nro_autorizacion_cuf || '').trim() || String(c.nro_autorizacion_cuf).trim() === '0') campos.push('autorización/CUF');
+        if (!Number.isFinite(c.importe_total_compra) || c.importe_total_compra <= 0 ||
+            !Number.isFinite(c.importe_base_credito_fiscal) || c.importe_base_credito_fiscal < 0 ||
+            c.importe_base_credito_fiscal > c.importe_total_compra) campos.push('montos de factura');
+        if (c.documento_duplicado) campos.push('factura repetida en egresos; verificar importe total y pagos');
+        if (campos.length) pendientes.push({ id: c.id, origen: c.origen, campos });
+    }
+    return pendientes;
+}
+
+function exigirComprasRCVValidas(compras) {
+    const pendientes = validarComprasRCV(compras);
+    if (pendientes.length) {
+        const error = new Error(`Hay ${pendientes.length} factura(s) de compra con datos pendientes. Complete los campos indicados antes de exportar.`);
+        error.status = 422;
+        error.pendientes = pendientes;
+        throw error;
+    }
 }
 
 /**
@@ -1563,6 +1686,7 @@ async function obtenerComprasFacturadasRCV({ desde, hasta, cajaId } = {}) {
  */
 async function generarRCVComprasTXT({ desde, hasta, cajaId, usuarioGenerador } = {}) {
     const compras = await obtenerComprasFacturadasRCV({ desde, hasta, cajaId });
+    exigirComprasRCVValidas(compras);
 
     const sanitizarPipe = (val) => String(val ?? '').replace(/[\r\n|]/g, ' ').trim();
     const sanitizarCodigoPipe = (val) => String(val ?? '').replace(/[\r\n|\s]/g, '').trim();
@@ -1570,23 +1694,12 @@ async function generarRCVComprasTXT({ desde, hasta, cajaId, usuarioGenerador } =
     const lineas = compras.map((c, index) => {
         const correlativo = index + 1;
 
-        let fecha = c.fecha_factura;
-        if (!fecha || !/^\d{2}\/\d{2}\/\d{4}$/.test(fecha)) {
-            if (c.fecha_hora) {
-                const d = new Date(c.fecha_hora);
-                if (!isNaN(d.getTime())) {
-                    const pad = (n) => String(n).padStart(2, '0');
-                    fecha = `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()}`;
-                }
-            }
-        }
-        if (!fecha) fecha = '01/01/2000';
-
-        const nitProveedor = sanitizarCodigoPipe(c.nit_proveedor) || '0';
-        const razonSocial = sanitizarPipe(c.razon_social_proveedor) || 'SIN NOMBRE';
-        const nroFactura = sanitizarCodigoPipe(c.nro_factura) || '0';
+        const fecha = c.fecha_factura;
+        const nitProveedor = sanitizarCodigoPipe(c.nit_proveedor);
+        const razonSocial = sanitizarPipe(c.razon_social_proveedor);
+        const nroFactura = sanitizarCodigoPipe(c.nro_factura);
         const nroDuiDim = sanitizarCodigoPipe(c.nro_dui_dim) || '0';
-        const nroAutorizacionCuf = sanitizarCodigoPipe(c.nro_autorizacion_cuf) || '0';
+        const nroAutorizacionCuf = sanitizarCodigoPipe(c.nro_autorizacion_cuf);
 
         const importeTotal = redondear2(c.importe_total_compra).toFixed(2);
         const ice = redondear2(c.importe_ice).toFixed(2);
@@ -1645,6 +1758,7 @@ async function generarRCVComprasTXT({ desde, hasta, cajaId, usuarioGenerador } =
 async function generarRCVComprasExcel({ desde, hasta, cajaId, usuarioGenerador } = {}) {
     const negocio = await obtenerConfiguracionNegocio();
     const compras = await obtenerComprasFacturadasRCV({ desde, hasta, cajaId });
+    exigirComprasRCVValidas(compras);
 
     const workbook = new ExcelJS.Workbook();
     workbook.creator = `Sistema POS - ${negocio?.nombre_negocio || 'Mi Negocio'}`;
@@ -1732,6 +1846,218 @@ async function generarRCVComprasExcel({ desde, hasta, cajaId, usuarioGenerador }
     return await workbook.xlsx.writeBuffer();
 }
 
+function leerReporteProveedorCSV(contenido) {
+    if (!contenido || !String(contenido).trim()) return [];
+    const texto = String(contenido).replace(/^\uFEFF/, '');
+    const primera = texto.split(/\r?\n/, 1)[0];
+    const separador = (primera.match(/;/g) || []).length > (primera.match(/,/g) || []).length ? ';' : ',';
+    const filas = [];
+    let fila = [], campo = '', comillas = false;
+    for (let i = 0; i < texto.length; i++) {
+        const c = texto[i];
+        if (c === '"') {
+            if (comillas && texto[i + 1] === '"') { campo += '"'; i++; }
+            else comillas = !comillas;
+        } else if (c === separador && !comillas) {
+            fila.push(campo); campo = '';
+        } else if ((c === '\n' || c === '\r') && !comillas) {
+            if (c === '\r' && texto[i + 1] === '\n') i++;
+            fila.push(campo); campo = '';
+            if (fila.some((x) => x.trim())) filas.push(fila);
+            fila = [];
+        } else campo += c;
+    }
+    if (comillas) throw new Error('El CSV del proveedor tiene comillas sin cerrar');
+    fila.push(campo);
+    if (fila.some((x) => x.trim())) filas.push(fila);
+    if (!filas.length) return [];
+    const normalizar = (v) => String(v || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    const cabeceras = filas.shift().map(normalizar);
+    const elegir = (nombres) => nombres.map((n) => cabeceras.indexOf(n)).find((n) => n >= 0);
+    const indices = {
+        cuf: elegir(['cuf', 'codigoúnicodefactura', 'codigounicodefactura']),
+        numero: elegir(['numerofactura', 'nrofactura', 'numero', 'nro']),
+        importe: elegir(['importetotal', 'importe', 'monto', 'total']),
+        estado: elegir(['estado', 'estadocumento']),
+        tipo: elegir(['tipodocumento', 'tipodocumentoidentidad', 'tipodoc']),
+        comprador: elegir(['nitci', 'nitcicomprador', 'numerodocumento', 'documentocomprador', 'nitcomprador']),
+        excepcion: elegir(['excepcionvalidada', 'excepcionaceptada', 'codigoexcepcionvalidado'])
+    };
+    for (const campoObligatorio of ['cuf', 'numero', 'importe', 'estado', 'tipo', 'comprador']) {
+        if (indices[campoObligatorio] === undefined) throw new Error(`El CSV del proveedor requiere la columna ${campoObligatorio}`);
+    }
+    return filas.map((valores, index) => {
+        const valor = (clave) => indices[clave] === undefined ? '' : String(valores[indices[clave]] || '').trim();
+        const importe = Number(valor('importe').replace(',', '.'));
+        if (!Number.isFinite(importe)) throw new Error(`Importe inválido en fila ${index + 2} del proveedor`);
+        return { cuf: valor('cuf'), numero: valor('numero'), importe: redondear2(importe),
+            estado: valor('estado').toLowerCase(), tipo: valor('tipo').toUpperCase(),
+            comprador: valor('comprador'), excepcion: /^(si|sí|true|1|validada|aceptada)$/i.test(valor('excepcion')) };
+    });
+}
+
+function conciliarVentasProveedor(ventas, reporteProveedor) {
+    const porCuf = new Map();
+    const porNumero = new Map();
+    for (const externo of reporteProveedor) {
+        if (externo.cuf) {
+            if (!porCuf.has(externo.cuf)) porCuf.set(externo.cuf, []);
+            porCuf.get(externo.cuf).push(externo);
+        }
+        if (externo.numero) {
+            if (!porNumero.has(externo.numero)) porNumero.set(externo.numero, []);
+            porNumero.get(externo.numero).push(externo);
+        }
+    }
+    const usados = new Set();
+    const diferencias = [];
+    for (const venta of ventas.filter((m) => m.tipo_comprobante === 'factura')) {
+        const cuf = String(venta.cuf_autorizacion || '').trim();
+        const numero = String(venta.nro_factura || '').trim();
+        const candidatos = cuf ? porCuf.get(cuf) : porNumero.get(numero);
+        const externo = candidatos?.find((x) => !usados.has(x));
+        const problemas = [];
+        const tipo = String(venta.cliente_tipo_documento || '').toUpperCase();
+        const comprador = String(venta.cliente_nit_ci || '').trim();
+        if (!cuf || !numero || !String(venta.fiscal_ambito || '').trim()) problemas.push('identidad fiscal interna pendiente');
+        if (!tipo || !comprador) problemas.push('identificación del comprador pendiente');
+        if (!externo && reporteProveedor.length) problemas.push('no figura en reporte del proveedor');
+        if (externo) {
+            usados.add(externo);
+            if (cuf !== externo.cuf || numero !== externo.numero) problemas.push('CUF o número diferente');
+            if (redondear2(venta.monto) !== externo.importe) problemas.push('importe diferente');
+            const estadoLocal = venta.estado === 'anulado' ? 'anulada' : 'emitida';
+            const estadoExterno = externo.estado === 'anulado' ? 'anulada'
+                : ['emitido', 'vigente', 'valida', 'válida'].includes(externo.estado) ? 'emitida' : externo.estado;
+            if (estadoExterno !== estadoLocal) problemas.push('estado diferente');
+            if (tipo !== externo.tipo || comprador !== externo.comprador) problemas.push('identificación del comprador diferente');
+            if (tipo === 'EXCEPCION' && (!venta.cliente_excepcion_identificacion || !externo.excepcion)) problemas.push('excepción sin validación del proveedor');
+        }
+        diferencias.push({ id: venta.id, cuf, numero, importe_interno: Number(venta.monto),
+            importe_proveedor: externo?.importe ?? null, estado_interno: venta.estado,
+            estado_proveedor: externo?.estado || '', tipo_documento: tipo,
+            comprador, diferencias: problemas.join('; ') || (reporteProveedor.length ? 'Coincide' : 'Cotejo pendiente') });
+    }
+    for (const externo of reporteProveedor.filter((x) => !usados.has(x))) {
+        diferencias.push({ id: '', cuf: externo.cuf, numero: externo.numero, importe_interno: null,
+            importe_proveedor: externo.importe, estado_interno: '', estado_proveedor: externo.estado,
+            tipo_documento: externo.tipo, comprador: externo.comprador, diferencias: 'Solo en reporte del proveedor' });
+    }
+    return diferencias;
+}
+
+async function generarPaqueteMensualExcel({ mes, reporteProveedorCsv = '', usuarioGenerador = 'Administrador / Sistema' } = {}) {
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(String(mes || ''))) {
+        const error = new Error('Seleccione un mes válido con formato AAAA-MM'); error.status = 400; throw error;
+    }
+    const [anio, numeroMes] = mes.split('-').map(Number);
+    const desde = `${mes}-01`;
+    const hasta = `${mes}-${String(new Date(Date.UTC(anio, numeroMes, 0)).getUTCDate()).padStart(2, '0')}`;
+    const datos = await obtenerDatosReporteExcel(null, { desde, hasta, usuarioGenerador });
+    const { movimientos, comprasRCV, detallesVentas } = datos;
+    const ventas = movimientos.filter((m) => m.tipo === 'ingreso' && m.categoria_contable === 'venta');
+    const egresos = movimientos.filter((m) => m.tipo === 'egreso');
+    const pendientes = validarComprasRCV(comprasRCV);
+    const cantidadComprasPendientes = pendientes.length;
+    for (const venta of ventas.filter((v) => v.tipo_comprobante === 'factura')) {
+        const campos = [];
+        if (!venta.fiscal_ambito || !venta.nro_factura || !venta.cuf_autorizacion) campos.push('confirmación fiscal del emisor');
+        if (!venta.cliente_tipo_documento || !venta.cliente_nit_ci) campos.push('identificación del comprador');
+        if (venta.cliente_tipo_documento === 'EXCEPCION' && !venta.cliente_excepcion_identificacion) campos.push('motivo de excepción');
+        if (campos.length) pendientes.push({ id: `VENTA-${venta.id}`, campos });
+    }
+    const pendientesIds = new Set(pendientes.map((p) => p.id));
+    const reporteProveedor = leerReporteProveedorCSV(reporteProveedorCsv);
+    const conciliacion = conciliarVentasProveedor(ventas, reporteProveedor);
+    const pagos = await allQuery(
+        `SELECT m.id AS venta_id, mp.metodo_pago, mp.monto, mp.referencia
+         FROM movimientos_pagos mp JOIN movimientos m ON m.id = mp.movimiento_id
+         WHERE m.tipo = 'ingreso' AND m.estado = 'completado'
+           AND COALESCE(m.categoria_contable, 'venta') = 'venta'
+           AND ${diaLocal('m.fecha_hora')} BETWEEN $1 AND $2 ORDER BY m.id, mp.id`, [desde, hasta]
+    );
+    const cajasMes = await allQuery(
+        `SELECT c.id, ${fechaHoraLocal('c.fecha_apertura')} AS fecha_apertura,
+                ${fechaHoraLocal('c.fecha_cierre')} AS fecha_cierre,
+                c.efectivo_esperado, c.efectivo_real, c.diferencia_efectivo,
+                c.qr_esperado, c.qr_real, c.diferencia_qr,
+                c.veces_reabierta, c.historial_reaperturas
+         FROM cajas c WHERE ${diaLocal('c.fecha_apertura')} BETWEEN $1 AND $2
+            OR ${diaLocal('c.fecha_cierre')} BETWEEN $1 AND $2
+            OR EXISTS (SELECT 1 FROM eventos_auditoria ea WHERE ea.entidad = 'cajas'
+                AND ea.entidad_id = c.id AND ea.evento = 'reapertura'
+                AND ${diaLocal('ea.ocurrido_en')} BETWEEN $1 AND $2)
+         ORDER BY c.id`, [desde, hasta]
+    );
+    const reaperturasMes = await allQuery(
+        `SELECT ea.entidad_id AS caja_id, ${fechaHoraLocal('ea.ocurrido_en')} AS fecha,
+                COALESCE(u.nombre, '') AS actor, COALESCE(ea.motivo, '') AS motivo
+         FROM eventos_auditoria ea LEFT JOIN usuarios u ON u.id = ea.actor_id
+         WHERE ea.entidad = 'cajas' AND ea.evento = 'reapertura'
+           AND ${diaLocal('ea.ocurrido_en')} BETWEEN $1 AND $2 ORDER BY ea.ocurrido_en`, [desde, hasta]
+    );
+    const anulacionesMes = await allQuery(
+        `SELECT m.id, ${fechaHoraLocal('m.fecha_hora')} AS fecha_hora,
+                ${fechaHoraLocal('m.fecha_anulacion')} AS fecha_anulacion,
+                m.monto, m.motivo_anulacion
+         FROM movimientos m WHERE m.estado = 'anulado'
+           AND ${diaLocal('m.fecha_anulacion')} BETWEEN $1 AND $2 ORDER BY m.fecha_anulacion`, [desde, hasta]
+    );
+    const workbook = new ExcelJS.Workbook();
+    workbook.creator = `Sistema POS - ${datos.negocio?.nombre_negocio || 'Mi Negocio'}`;
+    workbook.lastModifiedBy = usuarioGenerador;
+    const hoja = (nombre, cabeceras, filas) => {
+        const ws = workbook.addWorksheet(nombre);
+        ws.columns = cabeceras.map(() => ({ width: 23 }));
+        ws.addRow(cabeceras);
+        ws.getRow(1).font = { bold: true, color: { argb: 'FFFFFFFF' } };
+        ws.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF1E293B' } };
+        for (const fila of filas) ws.addRow(fila);
+        return ws;
+    };
+    const completadas = ventas.filter((v) => v.estado === 'completado');
+    const totalVentas = redondear2(completadas.reduce((s, v) => s + Number(v.monto), 0));
+    const cmv = redondear2(detallesVentas.filter((d) => d.estado === 'completado').reduce((s, d) => s + Number(d.costo_total), 0));
+    const gastos = redondear2(egresos.filter((e) => e.estado === 'completado' && e.categoria_contable === 'gasto_operativo').reduce((s, e) => s + Number(e.monto), 0));
+    const egresosCaja = redondear2(egresos.filter((e) => e.estado === 'completado').reduce((s, e) => s + Number(e.monto), 0));
+    const totalPagos = redondear2(pagos.reduce((s, p) => s + Number(p.monto), 0));
+    hoja('Resumen Mensual', ['Concepto', 'Valor'], [
+        ['Negocio', datos.negocio?.nombre_negocio || ''], ['Mes', mes], ['Ventas completadas', totalVentas],
+        ['Pagos registrados', totalPagos], ['Diferencia ventas - pagos', redondear2(totalVentas - totalPagos)],
+        ['CMV', cmv], ['Gastos operativos', gastos], ['Resultado operativo estimado', redondear2(totalVentas - cmv - gastos)],
+        ['Egresos de caja totales', egresosCaja], ['Facturas de compra pendientes', cantidadComprasPendientes],
+        ['Ventas fiscales pendientes', pendientes.length - cantidadComprasPendientes],
+        ['Diferencias con proveedor', conciliacion.filter((c) => !['Coincide', 'Cotejo pendiente'].includes(c.diferencias)).length],
+        ['Cotejo proveedor', reporteProveedor.length ? 'Archivo incorporado' : 'Pendiente de cargar']
+    ]);
+    hoja('Ventas', ['ID', 'Fecha', 'Estado', 'Importe', 'CUF', 'Número', 'Ámbito', 'Tipo ID', 'Comprador', 'Excepción'],
+        ventas.map((v) => [Number(v.id), v.fecha_hora, v.estado, Number(v.monto), v.cuf_autorizacion || '', v.nro_factura || '', v.fiscal_ambito || '', v.cliente_tipo_documento || '', v.cliente_nit_ci || '', v.cliente_excepcion_identificacion || '']));
+    hoja('Pagos', ['Venta ID', 'Medio', 'Importe', 'Referencia'], pagos.map((p) => [Number(p.venta_id), p.metodo_pago, Number(p.monto), p.referencia || '']));
+    const pagosPorMedio = new Map();
+    for (const p of pagos) pagosPorMedio.set(p.metodo_pago, redondear2((pagosPorMedio.get(p.metodo_pago) || 0) + Number(p.monto)));
+    hoja('Pagos por Medio', ['Medio', 'Importe'], [...pagosPorMedio].map(([medio, total]) => [medio, total]));
+    hoja('Egresos', ['ID', 'Fecha', 'Categoría', 'Importe', 'Comprobante', 'Proveedor'],
+        egresos.map((e) => [Number(e.id), e.fecha_hora, e.categoria_contable, Number(e.monto), e.tipo_comprobante, e.proveedor_nombre_snapshot || '']));
+    const egresosPorCategoria = new Map();
+    for (const e of egresos.filter((x) => x.estado === 'completado')) {
+        const categoria = e.categoria_contable || 'sin_clasificar';
+        egresosPorCategoria.set(categoria, redondear2((egresosPorCategoria.get(categoria) || 0) + Number(e.monto)));
+    }
+    hoja('Egresos por Categoría', ['Categoría', 'Importe'], [...egresosPorCategoria].map(([categoria, total]) => [categoria, total]));
+    hoja('RCV Compras Validado', ['Nº', 'Fecha factura', 'NIT proveedor', 'Razón social proveedor', 'Nº factura', 'Nº DUI/DIM', 'Autorización/CUF', 'Importe total', 'ICE', 'IEHD', 'IPJ', 'Tasas', 'Otro sin crédito', 'Exentos', 'Tasa cero', 'Subtotal', 'Descuentos', 'Gift card', 'Base crédito', 'Crédito fiscal', 'Tipo compra', 'Código control'],
+        comprasRCV.filter((c) => !pendientesIds.has(c.id)).map((c, index) => [index + 1, c.fecha_factura, c.nit_proveedor, c.razon_social_proveedor, c.nro_factura, c.nro_dui_dim, c.nro_autorizacion_cuf, c.importe_total_compra, c.importe_ice, c.importe_iehd, c.importe_ipj, c.tasas, c.otro_no_sujeto_credito_fiscal, c.importes_exentos, c.importe_gravado_tasa_cero, c.subtotal, c.descuentos, c.importe_gift_card, c.importe_base_credito_fiscal, c.credito_fiscal, c.tipo_compra, c.codigo_control]));
+    hoja('Arqueos', ['Turno', 'Apertura', 'Cierre', 'Ef. esperado', 'Ef. real', 'Dif. efectivo', 'QR esperado', 'QR real', 'Dif. QR', 'Reaperturas', 'Historial'],
+        cajasMes.map((c) => [Number(c.id), c.fecha_apertura, c.fecha_cierre || '', c.efectivo_esperado === null ? null : Number(c.efectivo_esperado), c.efectivo_real === null ? null : Number(c.efectivo_real), c.diferencia_efectivo === null ? null : Number(c.diferencia_efectivo), c.qr_esperado === null ? null : Number(c.qr_esperado), c.qr_real === null ? null : Number(c.qr_real), c.diferencia_qr === null ? null : Number(c.diferencia_qr), Number(c.veces_reabierta || 0), c.historial_reaperturas || '']));
+    hoja('Reaperturas', ['Turno', 'Fecha', 'Actor', 'Motivo'],
+        reaperturasMes.map((r) => [Number(r.caja_id), r.fecha, r.actor, r.motivo]));
+    hoja('Anulaciones', ['ID', 'Fecha venta', 'Fecha anulación', 'Importe', 'Motivo'],
+        anulacionesMes.map((m) => [Number(m.id), m.fecha_hora, m.fecha_anulacion || '', Number(m.monto), m.motivo_anulacion || '']));
+    hoja('Pendientes', ['Origen', 'Campos pendientes'], pendientes.map((p) => [p.id, p.campos.join(', ')]));
+    hoja('Conciliación Proveedor', ['Venta ID', 'CUF', 'Número', 'Interno Bs', 'Proveedor Bs', 'Estado interno', 'Estado proveedor', 'Tipo ID', 'Comprador', 'Diferencias'],
+        conciliacion.map((c) => [c.id, c.cuf, c.numero, c.importe_interno, c.importe_proveedor, c.estado_interno, c.estado_proveedor, c.tipo_documento, c.comprador, c.diferencias]));
+    return workbook.xlsx.writeBuffer();
+}
+
 module.exports = {
     obtenerEstadisticasCaja,
     obtenerDesgloseMetodosPago,
@@ -1739,10 +2065,15 @@ module.exports = {
     sanitizarTextoCSV,
     construirClausulaFiltroMovimientos,
     generarReporteCSV,
+    obtenerMetadatosReporteCSV,
     generarReporteExcel,
     obtenerDatosReporteExcel,
     generarReporteExcelDesdeDatos,
     obtenerComprasFacturadasRCV,
+    validarComprasRCV,
     generarRCVComprasTXT,
-    generarRCVComprasExcel
+    generarRCVComprasExcel,
+    generarPaqueteMensualExcel,
+    leerReporteProveedorCSV,
+    conciliarVentasProveedor
 };

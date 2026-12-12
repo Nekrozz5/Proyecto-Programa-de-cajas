@@ -17,6 +17,19 @@ const BASES_IT = {
     SOLO_FACTURADAS: 'solo_facturadas'
 };
 
+// Un único cálculo para reportes de compras. Un snapshot de cero es un dato
+// explícito y nunca debe disparar una estimación con la alícuota actual.
+function calcularCreditoFiscalDocumento({ base, porcentaje, snapshot = null, modo = 'estimado' }) {
+    if (snapshot !== null && snapshot !== undefined) return redondear2(Number(snapshot));
+    if (modo === 'sin_credito') return 0;
+    const importe = Number(base);
+    const alicuota = Number(porcentaje);
+    if (!Number.isFinite(importe) || importe < 0 || !Number.isFinite(alicuota) || alicuota < 0) {
+        throw new Error('Base o alícuota fiscal inválida');
+    }
+    return redondear2(importe * alicuota / 100);
+}
+
 /**
  * Normaliza el identificador de régimen tributario.
  * @param {string} regimen
@@ -225,6 +238,7 @@ function calcularSnapshotFiscalEgreso({
 module.exports = {
     REGIMENES_TRIBUTARIOS,
     BASES_IT,
+    calcularCreditoFiscalDocumento,
     normalizarRegimen,
     validarRegimenYPermisosVenta,
     validarRegimenYPermisosEgreso,

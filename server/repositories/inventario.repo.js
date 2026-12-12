@@ -156,7 +156,7 @@ async function registrarCompraInsumo(insumoId, cantidadComprada, costoTotalCompr
                 [provNit, provNombre]
             )).lastID
             : null;
-        const datosFiscalesPendientes = Boolean(conFac && (!fechaFactura || !provNombre || !provNit || !nroFac));
+        const datosFiscalesPendientes = Boolean(conFac && (!fechaFactura || !provNombre || !provNit || !nroFac || !nroAutCuf || nroAutCuf === '0'));
 
         let motivoFinal = provNombre
             ? `Compra a distribuidora: ${provNombre}`
