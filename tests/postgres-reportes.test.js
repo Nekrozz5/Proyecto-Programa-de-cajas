@@ -137,6 +137,7 @@ async function leerReportes({ caja, otraCaja, dia }) {
         historicoMatriz: await analiticas.obtenerMatrizRendimiento(30),
         csv: await reportes.generarReporteCSV(null, filtros),
         excel: await leerHojas(await reportes.generarReporteExcel(null, filtros)),
+        paquete: await leerHojas(await reportes.generarPaqueteMensualExcel({ mes: dia.slice(0, 7) })),
         rcv: await reportes.obtenerComprasFacturadasRCV(filtros),
         rcvTxt: await reportes.generarRCVComprasTXT(filtros),
         rcvExcel: await leerHojas(await reportes.generarRCVComprasExcel(filtros))
@@ -199,6 +200,10 @@ test('reportes y analíticas concilian resultados explícitos de dos tenants Pos
             ['103', 5, 0.65], ['101', 8, 1.04], ['102', 6, 0.78]
         ]);
         assert.equal(a.kpiHistorico.debitoFiscalIva, 1.3);
+        assert.ok(a.paquete['Resumen Mensual'].some((fila) => fila[0] === 'Resultado operativo estimado'));
+        assert.ok(a.paquete['Pagos'].some((fila) => fila[1] === 'efectivo' && fila[2] === 12));
+        assert.equal(a.paquete['RCV Compras Validado'][0].length, 22);
+        assert.ok(a.paquete['Pendientes'].some((fila) => String(fila[0]).startsWith('VENTA-')));
         const detalle = a.excel['Detalle Ventas (CMV)'];
         assert.ok(detalle.some((fila) => fila.includes('Terminación especial (+Bs 1.0), Etiqueta (+Bs 0.5), Empaque')));
         const prorrateo = Object.fromEntries(detalle.filter((fila) => fila[18] === 'completado')

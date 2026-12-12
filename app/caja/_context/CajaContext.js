@@ -40,6 +40,12 @@ export function CajaProvider({ children }) {
     const [mensaje, setMensaje] = useState(null);
     const [error, setError] = useState(null);
 
+    useEffect(() => {
+        if (!mensaje) return;
+        const temporizador = setTimeout(() => setMensaje(null), 7000);
+        return () => clearTimeout(temporizador);
+    }, [mensaje]);
+
     const limpiarAlertas = useCallback(() => {
         setMensaje(null);
         setError(null);

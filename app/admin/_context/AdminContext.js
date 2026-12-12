@@ -32,6 +32,12 @@ export function AdminProvider({ children }) {
     const [mensaje, setMensaje] = useState(null);
     const [error, setError] = useState(null);
 
+    useEffect(() => {
+        if (!mensaje) return;
+        const temporizador = setTimeout(() => setMensaje(null), 7000);
+        return () => clearTimeout(temporizador);
+    }, [mensaje]);
+
     function limpiarAlertas() {
         setMensaje(null);
         setError(null);

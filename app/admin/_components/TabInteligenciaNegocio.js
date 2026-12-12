@@ -875,6 +875,7 @@ export default function TabInteligenciaNegocio({
                                                     <Scatter
                                                         name="Productos"
                                                         data={datosDispersion}
+                                                        isAnimationActive={false}
                                                         shape={(props) => {
                                                             const { cx, cy, fill } = props;
                                                             return (
@@ -885,7 +886,7 @@ export default function TabInteligenciaNegocio({
                                                                     fill={fill}
                                                                     stroke="#ffffff"
                                                                     strokeWidth={2}
-                                                                    className="transition-transform duration-150 hover:scale-125 cursor-pointer filter drop-shadow-xs"
+                                                                    className="cursor-pointer"
                                                                 />
                                                             );
                                                         }}
