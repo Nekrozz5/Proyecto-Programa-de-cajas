@@ -99,15 +99,8 @@ class EcsStack extends cdk.Stack {
         const image = ecs.ContainerImage.fromEcrRepository(repository, imageTag);
         const controlDatabase = ecs.Secret.fromSecretsManager(appSecret, 'CONTROL_DATABASE_URL');
 
-        // Tarea puntual para preparar un rol de migración del tenant de pruebas y aplicar el esquema.
+        // Tarea puntual para aplicar el esquema común a los negocios registrados.
         // Las credenciales maestras solo se inyectan en esta tarea, nunca en el servicio web.
-        const migrationSecret = new secretsmanager.Secret(this, 'CafeteriaMigrationSecret', {
-            secretName: 'programa-cajas/dev/migrations/cafeteria',
-            secretObjectValue: {
-                connectionString: cdk.SecretValue.unsafePlainText('postgresql://pending:pending@127.0.0.1/pending')
-            },
-            removalPolicy: cdk.RemovalPolicy.RETAIN
-        });
         const migrationTask = new ecs.FargateTaskDefinition(this, 'TenantMigrationTask', {
             cpu: 512,
             memoryLimitMiB: 1024,
@@ -120,19 +113,16 @@ class EcsStack extends cdk.Stack {
         // ECS obtiene los secretos al iniciar el contenedor con el execution role.
         appSecret.grantRead(migrationTask.obtainExecutionRole());
         rdsMasterSecret.grantRead(migrationTask.obtainExecutionRole());
-        migrationSecret.grantRead(migrationTask.taskRole);
-        migrationSecret.grantWrite(migrationTask.taskRole);
         migrationTask.addContainer('App', {
             image,
-            command: ['node', 'scripts/bootstrap-tenant-migration.js', 'cafeteria'],
+            command: ['node', 'scripts/migrate-registered-tenants.js'],
             environment: {
                 NODE_ENV: 'production',
                 AWS_REGION: REGION,
                 TENANT_SECRETS_PROVIDER: 'aws',
                 PG_SSL: 'true',
                 PG_POOL_MAX: '1',
-                RDS_MASTER_PORT: '5432',
-                TENANT_MIGRATION_SECRET_ARN: migrationSecret.secretArn
+                RDS_MASTER_PORT: '5432'
             },
             secrets: {
                 CONTROL_DATABASE_URL: controlDatabase,
@@ -181,7 +171,12 @@ class EcsStack extends cdk.Stack {
                 new cdk.CfnOutput(this, output, { value: task.taskDefinitionArn });
                 return task;
             };
-            const backupTask = addBackupTask('BackupTask', 'BackupTaskDefinitionArn', 'scripts/backup-postgres.js');
+            const backupTask = addBackupTask('BackupTask', 'BackupTaskDefinitionArn', 'scripts/backup-postgres.js', {
+                RDS_MASTER_HOST: ecs.Secret.fromSecretsManager(rdsMasterSecret, 'host'),
+                RDS_MASTER_USERNAME: ecs.Secret.fromSecretsManager(rdsMasterSecret, 'username'),
+                RDS_MASTER_PASSWORD: ecs.Secret.fromSecretsManager(rdsMasterSecret, 'password')
+            });
+            rdsMasterSecret.grantRead(backupTask.obtainExecutionRole());
             backupTask.addToTaskRolePolicy(tenantSecretPolicy(`${tenantSecretPrefix.valueAsString}/*`));
             backupTask.addToTaskRolePolicy(new iam.PolicyStatement({
                 actions: ['s3:PutObject'],

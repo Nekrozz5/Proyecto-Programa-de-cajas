@@ -147,6 +147,16 @@ async function registrarCompraInsumo(insumoId, cantidadComprada, costoTotalCompr
             ? String(datosFiscales.codigoControl).trim()
             : '0';
         const usuarioId = datosFiscales?.usuarioId ? Number(datosFiscales.usuarioId) : null;
+        const fechaFactura = conFac && datosFiscales?.fechaFactura
+            ? validarFormatoFechaYYYYMMDD(datosFiscales.fechaFactura)
+            : null;
+        const proveedorId = conFac && provNombre
+            ? (await runQuery(
+                `INSERT INTO proveedores (nit, nombre) VALUES ($1, $2) RETURNING id`,
+                [provNit, provNombre]
+            )).lastID
+            : null;
+        const datosFiscalesPendientes = Boolean(conFac && (!fechaFactura || !provNombre || !provNit || !nroFac));
 
         let motivoFinal = provNombre
             ? `Compra a distribuidora: ${provNombre}`
@@ -160,9 +170,10 @@ async function registrarCompraInsumo(insumoId, cantidadComprada, costoTotalCompr
                 insumo_id, tipo, cantidad, stock_resultante, costo_unitario, costo_promedio_resultante, motivo,
                 proveedor_nombre, proveedor_nit, nro_factura_compra, con_factura, nro_autorizacion_cuf, codigo_control, monto_total_compra, usuario_id,
                 stock_antes, cpp_antes, presentacion_id, cantidad_presentaciones,
-                factor_base_snapshot, nombre_presentacion_snapshot
+                factor_base_snapshot, nombre_presentacion_snapshot,
+                proveedor_id, fecha_factura, datos_fiscales_pendientes
              )
-             VALUES ($1, 'compra', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)`,
+             VALUES ($1, 'compra', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)`,
             [
                 insumoId,
                 cantValidada,
@@ -183,7 +194,10 @@ async function registrarCompraInsumo(insumoId, cantidadComprada, costoTotalCompr
                 entrada.presentacionId,
                 entrada.cantidadPresentaciones,
                 entrada.factorBase,
-                entrada.nombrePresentacion
+                entrada.nombrePresentacion,
+                proveedorId,
+                fechaFactura,
+                datosFiscalesPendientes
             ]
         );
 

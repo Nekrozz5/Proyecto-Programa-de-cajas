@@ -67,6 +67,11 @@ export default function ModalCobro({
     const [nroFacturaVenta, setNroFacturaVenta] = useState('');
     const [nitClienteVenta, setNitClienteVenta] = useState('');
     const [razonSocialVenta, setRazonSocialVenta] = useState('');
+    const [tipoDocumentoCliente, setTipoDocumentoCliente] = useState('CI');
+    const [complementoCliente, setComplementoCliente] = useState('');
+    const [correoCliente, setCorreoCliente] = useState('');
+    const [motivoExcepcion, setMotivoExcepcion] = useState('');
+    const [motivoDescuento, setMotivoDescuento] = useState('');
     const [guardando, setGuardando] = useState(false);
     const [errorLocal, setErrorLocal] = useState(null);
     const [sesionExpirada, setSesionExpirada] = useState(false);
@@ -280,6 +285,11 @@ export default function ModalCobro({
                 nroFactura: conFacturaVenta && nroFacturaVenta.trim() !== '' ? nroFacturaVenta.trim() : null,
                 clienteNitCi: conFacturaVenta && nitClienteVenta.trim() !== '' ? nitClienteVenta.trim() : null,
                 clienteRazonSocial: conFacturaVenta && razonSocialVenta.trim() !== '' ? razonSocialVenta.trim() : null,
+                clienteTipoDocumento: conFacturaVenta ? tipoDocumentoCliente : null,
+                clienteComplemento: conFacturaVenta ? complementoCliente.trim() : null,
+                clienteCorreo: conFacturaVenta ? correoCliente.trim() : null,
+                clienteExcepcionIdentificacion: conFacturaVenta ? motivoExcepcion.trim() : null,
+                motivoDescuento: descuentoAplicadoNum > 0 ? motivoDescuento.trim() : null,
                 descripcion: `${descripcionVenta} (Operador: ${usuarioActual?.nombre || 'Cajero'})`,
                 canalVenta: canalVentaCalculado,
                 datosEntrega: datosEntregaPayload,
@@ -808,6 +818,10 @@ export default function ModalCobro({
                         </div>
                     )}
 
+                    {descuentoAplicadoNum > 0 && (
+                        <input type="text" required value={motivoDescuento} onChange={(e) => setMotivoDescuento(e.target.value)}
+                            placeholder="Motivo del descuento" className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs" />
+                    )}
                     {/* Respaldo Fiscal / Factura (Régimen General) */}
                     {configuracionNegocio?.regimen_tributario === 'regimen_general' &&
                         Number(configuracionNegocio?.emite_factura) === 1 &&
@@ -821,9 +835,6 @@ export default function ModalCobro({
                                     onChange={(e) => {
                                         const checked = e.target.checked;
                                         setConFacturaVenta(checked);
-                                        if (checked && !nroFacturaVenta) {
-                                            setNroFacturaVenta(String(siguienteNumeroFactura || 1));
-                                        }
                                     }}
                                     className="rounded border-slate-300 text-sky-600 focus:ring-sky-500 h-4 w-4"
                                 />
@@ -834,25 +845,27 @@ export default function ModalCobro({
                             </label>
                             {conFacturaVenta && (
                                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                                    <select value={tipoDocumentoCliente} onChange={(e) => setTipoDocumentoCliente(e.target.value)}
+                                        className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs">
+                                        <option value="CI">Cédula de identidad (CI)</option>
+                                        <option value="NIT">NIT</option>
+                                        <option value="EXCEPCION">Excepción con código individualizador</option>
+                                    </select>
                                     <input
                                         type="text"
                                         required
-                                        placeholder="NIT / CI del cliente"
+                                        placeholder={tipoDocumentoCliente === 'EXCEPCION' ? 'Código individualizador' : 'NIT / CI del cliente'}
                                         value={nitClienteVenta}
                                         onChange={(e) => setNitClienteVenta(e.target.value)}
                                         className="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-xs bg-white focus:outline-hidden focus:ring-2 focus:ring-sky-400"
                                     />
                                     <div className="flex flex-col gap-0.5">
                                         <div className="flex items-center justify-between px-0.5">
-                                            <span className="text-[10px] text-slate-500">N° Factura:</span>
-                                            <span className="text-[9px] bg-emerald-100 text-emerald-800 font-semibold px-1 rounded">
-                                                Correlativo automático
-                                            </span>
+                                            <span className="text-[10px] text-slate-500">N° fiscal asignado por proveedor:</span>
                                         </div>
                                         <input
                                             type="text"
-                                            required
-                                            placeholder={`Automático: #${siguienteNumeroFactura || 1}`}
+                                            placeholder="Solo si el proveedor ya lo asignó"
                                             value={nroFacturaVenta}
                                             onChange={(e) => setNroFacturaVenta(e.target.value)}
                                             className="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-xs bg-white focus:outline-hidden focus:ring-2 focus:ring-sky-400 font-semibold text-slate-800"
@@ -865,6 +878,9 @@ export default function ModalCobro({
                                         onChange={(e) => setRazonSocialVenta(e.target.value)}
                                         className="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-xs bg-white sm:col-span-2 focus:outline-hidden focus:ring-2 focus:ring-sky-400"
                                     />
+                                    {tipoDocumentoCliente === 'CI' && <input type="text" placeholder="Complemento CI (si aplica)" value={complementoCliente} onChange={(e) => setComplementoCliente(e.target.value)} className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs" />}
+                                    <input type="email" placeholder="Correo del comprador (opcional)" value={correoCliente} onChange={(e) => setCorreoCliente(e.target.value)} className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs" />
+                                    {tipoDocumentoCliente === 'EXCEPCION' && <input type="text" required placeholder="Motivo de la excepción (hasta Bs 1.000; sujeto al proveedor)" value={motivoExcepcion} onChange={(e) => setMotivoExcepcion(e.target.value)} className="sm:col-span-2 rounded-lg border border-slate-300 px-3 py-1.5 text-xs" />}
                                 </div>
                             )}
                         </div>

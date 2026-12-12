@@ -41,6 +41,8 @@ export default function ModalMovimientosEfectivo({
     const [nroFacturaEgreso, setNroFacturaEgreso] = useState('');
     const [nitProveedorEgreso, setNitProveedorEgreso] = useState('');
     const [nombreProveedorEgreso, setNombreProveedorEgreso] = useState('');
+    const [fechaFacturaEgreso, setFechaFacturaEgreso] = useState('');
+    const [subcategoriaGasto, setSubcategoriaGasto] = useState('');
     const [cufAutorizacionEgreso, setCufAutorizacionEgreso] = useState('');
     const [codigoControlEgreso, setCodigoControlEgreso] = useState('0');
 
@@ -125,7 +127,9 @@ export default function ModalMovimientosEfectivo({
                 cufAutorizacion: tipoComprobanteEgreso === 'factura' && cufAutorizacionEgreso.trim() !== '' ? cufAutorizacionEgreso.trim() : '',
                 codigoControl: tipoComprobanteEgreso === 'factura' && codigoControlEgreso.trim() !== '' ? codigoControlEgreso.trim() : '0',
                 proveedorNit: tipoComprobanteEgreso === 'factura' && nitProveedorEgreso.trim() !== '' ? nitProveedorEgreso.trim() : null,
-                proveedorNombre: nombreProveedorEgreso.trim() !== '' ? nombreProveedorEgreso.trim() : null
+                proveedorNombre: nombreProveedorEgreso.trim() !== '' ? nombreProveedorEgreso.trim() : null,
+                fechaFactura: tipoComprobanteEgreso === 'factura' ? fechaFacturaEgreso || null : null,
+                subcategoriaGasto: subcategoriaGasto.trim() || null
             });
 
             if (!res.ok) throw new Error(res.error || 'Error al registrar el egreso.');
@@ -316,6 +320,7 @@ export default function ModalMovimientosEfectivo({
                                 />
                                 {tipoComprobanteEgreso === 'factura' && (
                                     <div className="space-y-2 pt-1">
+                                        <input type="date" value={fechaFacturaEgreso} onChange={(e) => setFechaFacturaEgreso(e.target.value)} aria-label="Fecha real de la factura" className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs" />
                                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                                             <input
                                                 type="text"
@@ -352,6 +357,7 @@ export default function ModalMovimientosEfectivo({
                                         </div>
                                     </div>
                                 )}
+                                {categoriaEgreso === 'gasto_operativo' && <input type="text" value={subcategoriaGasto} onChange={(e) => setSubcategoriaGasto(e.target.value)} placeholder="Subcategoría del gasto" className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs" />}
                             </div>
                         )}
 

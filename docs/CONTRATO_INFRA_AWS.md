@@ -8,6 +8,10 @@ La topología objetivo se describe en
 las interfaces CDK de desarrollo en `us-east-2` y la entrada pública aprobada.
 El [estado de migración](ESTADO_MIGRACION_CLOUD.md) registra el despliegue
 reportado y las verificaciones pendientes.
+Los comandos que usan `cafeteria` identifican el negocio de prueba de AWS dev;
+el código y el esquema operativo son comunes a todos los negocios. El estado
+verificado del 10 de diciembre de 2026 está en
+[EVIDENCIA_RDS_ECS_DEV.md](EVIDENCIA_RDS_ECS_DEV.md).
 
 ## Reglas de Git
 
@@ -37,7 +41,8 @@ reportado y las verificaciones pendientes.
    `cloudflared` en la tarea ECS → Next.js. El conector es opcional en CDK.
    La publicación del túnel queda pendiente del dominio.
 
-Quedan por integrar respaldos lógicos por tenant en S3 y alarmas operativas.
+Los respaldos lógicos por negocio en S3 están implementados y verificados en
+AWS dev; quedan pendientes las alarmas operativas y el corte público.
 Los cambios en interfaces compartidas se coordinan antes de modificar los
 stacks que las consumen.
 

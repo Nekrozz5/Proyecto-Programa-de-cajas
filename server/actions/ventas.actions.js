@@ -41,7 +41,12 @@ export async function registrarVentaAction(datos) {
             nroFactura: datos.nroFactura || null,
             cufAutorizacion: datos.cufAutorizacion || null,
             clienteNitCi: datos.clienteNitCi || null,
-            clienteRazonSocial: datos.clienteRazonSocial || null
+            clienteRazonSocial: datos.clienteRazonSocial || null,
+            clienteTipoDocumento: datos.clienteTipoDocumento || null,
+            clienteComplemento: datos.clienteComplemento || null,
+            clienteCorreo: datos.clienteCorreo || null,
+            clienteExcepcionIdentificacion: datos.clienteExcepcionIdentificacion || null,
+            motivoDescuento: datos.motivoDescuento || null
         };
 
         const resultado = await registrarVentaCompleta(
@@ -88,6 +93,8 @@ export async function registrarEgresoAction(datos) {
             codigoControl: datos.codigoControl || '0',
             proveedorNit: datos.proveedorNit || null,
             proveedorNombre: datos.proveedorNombre || null,
+            fechaFactura: datos.fechaFactura || null,
+            subcategoriaGasto: datos.subcategoriaGasto || null,
             referenciaQr: datos.referenciaQr || null
         };
 

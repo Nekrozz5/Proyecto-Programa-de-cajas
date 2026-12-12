@@ -82,9 +82,9 @@ async function comprobarOperacion(tenantId) {
         cajaId: caja, usuarioId: operador, items, metodoPago, ...datos
     });
     const efectivo = await venta([{ productoId: receta.id, cantidad: 1, modificadores: [opcion.id] }], 'efectivo', {
-        montoRecibido: 20, opcionesExtra: { tipoComprobante: 'factura' }
+        montoRecibido: 20, opcionesExtra: { tipoComprobante: 'factura', clienteTipoDocumento: 'CI', clienteNitCi: '1234567' }
     });
-    assert.equal(efectivo.nroFactura, '1');
+    assert.equal(efectivo.nroFactura, null);
     assert.equal(efectivo.cambio, 8);
     const qr = await venta([{ productoId: directo, cantidad: 1 }], 'qr', { opcionesExtra: { referenciaQr: 'QR-001' } });
     const mixta = await venta([{ productoId: combo.id, cantidad: 1 }], 'mixto', {
@@ -171,7 +171,7 @@ async function comprobarOperacion(tenantId) {
     assert.match(abierta.fecha_apertura, formatoFecha);
     assert.equal((await cajas.obtenerCajasAbiertas()).length, 1);
     assert.equal((await cajas.obtenerResumenCaja(caja)).total_ventas, 20);
-    const cierre = await cajas.cerrarCaja(caja, 63, operador, 8);
+    const cierre = await cajas.cerrarCaja(caja, 63, operador, 8, 'Faltante de Bs 1 en efectivo');
     assert.deepEqual([cierre.efectivoEsperado, cierre.diferenciaEfectivo, cierre.qrEsperado, cierre.diferenciaQr], [64, -1, 8, 0]);
     const [cerrada] = await cajas.obtenerHistorialCajas(estacion);
     assert.equal(cerrada.estado, 'cerrada');
@@ -180,7 +180,7 @@ async function comprobarOperacion(tenantId) {
     const anulada = (await ventas.obtenerMovimientosCaja(caja)).find((mov) => mov.id === mixta.movimientoId);
     assert.equal(anulada.estado, 'anulado');
     assert.match(anulada.fecha_anulacion, formatoFecha);
-    assert.equal(await ventas.obtenerSiguienteNumeroFactura(), 2);
+    assert.equal(await ventas.obtenerSiguienteNumeroFactura(), null);
 
     await assert.rejects(inventario.registrarMermaInsumo(base, 23, 'Control de merma', admin), /stock insuficiente/i);
     await assert.rejects(inventario.registrarMermaInsumo(insumoDirecto, 5, 'Control de merma', admin), /stock insuficiente/i);
@@ -235,12 +235,12 @@ async function comprobarConcurrencia(tenantId) {
 
     const [ventaFinal, cierre] = await Promise.allSettled([
         ventas.registrarVentaCompleta(cajaA, item, 'efectivo', 8, 'Última venta', operadorA),
-        cajas.cerrarCaja(cajaA, 0, operadorA, 0)
+        cajas.cerrarCaja(cajaA, 0, operadorA, 0, 'Conciliación de prueba')
     ]);
     assert.equal(cierre.status, 'fulfilled', cierre.reason?.message);
     assert.equal(cierre.value.efectivoEsperado, ventaFinal.status === 'fulfilled' ? 8 : 0);
     if (ventaFinal.status === 'rejected') assert.match(ventaFinal.reason.message, /no está abierta/);
-    await cajas.cerrarCaja(cajaB, 0, operadorB, 0);
+    await cajas.cerrarCaja(cajaB, 0, operadorB, 0, 'Conciliación de prueba');
 }
 
 test('PostgreSQL completa el turno y protege la operación concurrente', { timeout: 60_000 }, () =>

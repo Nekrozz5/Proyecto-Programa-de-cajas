@@ -1,6 +1,23 @@
 # Estado de migración cloud multi-tenant
 
-Última actualización: 2026-11-30
+Última actualización: 2026-12-10
+
+## Estado verificado el 10 de diciembre de 2026
+
+La Contabilidad B / v10 es una corrección general del POS para cualquier
+negocio. En AWS dev se aplicó y verificó en las dos bases registradas,
+`cafeteria` y `verificacion-rds`; esos nombres son casos de prueba. La imagen
+`v3.6.0` se publicó en ECR, `/api/health` respondió HTTP 200, se conservaron
+respaldos por negocio y un snapshot previo, y al terminar se eliminó el stack
+ECS y RDS quedó `stopped`. El detalle está en
+[EVIDENCIA_RDS_ECS_DEV.md](EVIDENCIA_RDS_ECS_DEV.md).
+El código en GitHub tiene versión `3.7.0`; ese cambio de versión no implica
+que una nueva imagen `v3.7.0` se haya desplegado. La API externa de facturación
+y el corte público de producción siguen pendientes.
+
+La revisión de infraestructura que sigue describe el estado del repositorio y
+las tareas pendientes observadas el 30 de noviembre de 2026. No representa el
+estado actual de los recursos de AWS dev.
 
 ## Decisión arquitectónica
 
@@ -35,7 +52,7 @@ los recursos de desarrollo y cualquier despliegue de producción.
 | Red | VPC con subredes públicas y subredes aisladas para RDS, sin NAT. Los grupos de seguridad permiten ALB → ECS en `3000` y ECS → RDS en `5432`. | Confirmar el stack desplegado y las reglas efectivas. |
 | ECS Fargate | Clúster, definición de tarea Linux x86-64 y servicio con una tarea deseada. Las tareas usan subredes públicas e IP pública, con ingreso de aplicación solo desde el ALB. | Desarrollo reportado. Confirmar tareas en ejecución, versión de la imagen, salud y flujos E2E. |
 | ECR | CDK referencia el repositorio externo `programa-cajas`. El script de publicación usa etiquetas versionadas y ECS rechaza `latest`. | Confirmar el repositorio, el tag solicitado y la descarga de la imagen desde ECS. |
-| RDS | PostgreSQL 16.13 Single-AZ, privado, cifrado, con TLS obligatorio y base inicial `control_plane`. El respaldo automático tiene un día de retención por defecto. | Desarrollo reportado. Confirmar el estado de la instancia, el aprovisionamiento y las migraciones de `cafeteria`, TLS con la CA de RDS y restauración por negocio. |
+| RDS | PostgreSQL 16.13 Single-AZ, privado, cifrado, con TLS obligatorio y base inicial `control_plane`. La plantilla actual declara siete días de retención de backups automáticos. | Desarrollo reportado. Confirmar el estado de la instancia, el aprovisionamiento y las migraciones de `cafeteria`, TLS con la CA de RDS y restauración por negocio. |
 | ALB | ALB público con listener HTTP en `80` restringido a `allowedCidr`, y chequeo `/api/health` hacia ECS. El puerto `443` está previsto en el grupo de seguridad. | HTTP reportado en desarrollo. Confirmar DNS del ALB, acceso desde el CIDR permitido y targets saludables. El listener HTTPS queda pendiente. |
 | Secrets Manager | RDS define un secreto maestro generado. ECS referencia un secreto de aplicación externo mediante `appSecretArn` y permite leer secretos de tenant bajo `TenantSecretPrefix`. | Confirmar existencia y permisos de los secretos requeridos. Validar su inyección al inicio y la resolución de la conexión de `cafeteria`. |
 | CloudWatch | Grupo de logs `/ecs/programa-cajas-dev` con retención de 14 días y driver `awslogs`. | Confirmar que llegan logs de las tareas. Queda pendiente configurar y validar las alarmas operativas. |
@@ -107,7 +124,7 @@ no realiza llamadas externas si no se activa explícitamente `aws`.
 - `database/migraciones-tenant.js`: migraciones SQL versionadas de las tablas operativas del POS.
 - `database/provisionar-tenant.js`: inicialización de cada base operativa y sincronización de la versión con el registro central.
 - El aprovisionamiento marca el tenant como `migrando`, `activo` o `error`; `ultimo_error_provisionamiento` permite diagnosticar y reintentar fallos.
-- La migración incluye configuración, usuarios, cajas, productos, insumos, recetas, ventas, pagos, kardex, lotes, SMTP, notificaciones y dispositivos.
+- Las migraciones operativas incluyen configuración, usuarios, cajas, productos, insumos, recetas, ventas, pagos, Kardex, presentaciones, vencimiento informativo, SMTP, notificaciones y dispositivos. La v10 agrega integridad histórica, auditoría y datos fiscales básicos al esquema común de todos los negocios.
 
 ### Reportes y analíticas
 

@@ -310,6 +310,8 @@ async function reabrirCajaConPermiso(adminId, cajaId, motivo = 'Revisión admini
             ? `${caja.historial_reaperturas} | ${notaPrevia}`
             : notaPrevia;
 
+        await runQuery(`SELECT set_config('app.actor_id', $1, true)`, [String(ejecutor.id)]);
+        await runQuery(`SELECT set_config('app.audit_reason', $1, true)`, [String(motivo).trim()]);
         await runQuery(
             `UPDATE cajas
              SET estado = 'abierta',
@@ -414,6 +416,11 @@ async function cerrarCaja(
         const diferenciaEfectivo = redondear2(efectivoRealValidado - efectivoEsperado);
         const diferenciaQr = qrRealValidado !== null ? redondear2(qrRealValidado - qrEsperado) : null;
 
+        const motivoDiferencia = String(observacionesCierre || '').trim() || null;
+        if ((diferenciaEfectivo !== 0 || (diferenciaQr !== null && diferenciaQr !== 0)) && !motivoDiferencia) {
+            throw new Error('Debes indicar el motivo del faltante o sobrante en las observaciones del cierre.');
+        }
+        await runQuery(`SELECT set_config('app.actor_id', $1, true)`, [String(ejecutor.id)]);
         await runQuery(
             `UPDATE cajas
              SET estado = 'cerrada',
@@ -424,7 +431,8 @@ async function cerrarCaja(
                  diferencia_efectivo = $5,
                  diferencia_qr = $6,
                  observaciones_cierre = $7,
-                 fecha_cierre = CURRENT_TIMESTAMP
+                 fecha_cierre = CURRENT_TIMESTAMP,
+                 motivo_diferencia = $9
              WHERE id = $8`,
             [
                 efectivoEsperado,
@@ -434,7 +442,8 @@ async function cerrarCaja(
                 diferenciaEfectivo,
                 diferenciaQr,
                 String(observacionesCierre || '').trim(),
-                cajaId
+                cajaId,
+                motivoDiferencia
             ]
         );
 

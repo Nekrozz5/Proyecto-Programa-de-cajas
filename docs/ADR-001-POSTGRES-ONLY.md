@@ -17,6 +17,9 @@ Cada cambio de esquema se añade como una nueva versión. Las migraciones
 se serializan por base y confirman el DDL y el historial en la misma
 transacción. La versión inicial recoge la estructura PostgreSQL previa y
 la segunda incorpora las restricciones e índices que faltaban.
+El esquema definido por esas versiones es común a todos los negocios. Un
+nombre de negocio en pruebas solo identifica la base donde se verificó una
+versión; la [v10 contable](CONTABILIDAD_B_V10.md) sigue esta regla.
 
 Los importes, costos y alícuotas se almacenan como `NUMERIC` sin escala fija.
 Los repositorios del POS los devuelven como números JavaScript para conservar los

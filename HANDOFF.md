@@ -1,5 +1,12 @@
 # Relevo del proyecto — 2026-12-07
 
+**Registro histórico:** este relevo refleja el estado del 7 de diciembre y no
+describe la rama ni el despliegue actuales. Para el estado vigente, consulta el
+[README](README.md), la [v10 contable](docs/CONTABILIDAD_B_V10.md) y la
+[evidencia de AWS dev](docs/EVIDENCIA_RDS_ECS_DEV.md). La v10 es una corrección
+común para cualquier negocio; «tenant» solo indica que cada uno tiene una base
+de datos aislada.
+
 ## 1. Resumen del proyecto
 
 - POS web y control de cajas para negocios de trabajadores independientes: ventas, turnos, arqueo ciego, inventario, reportes y administración. `docs/diseno-inventario-v2.md` afirma que aún no hay clientes ni datos reales; confirmación externa actual: **NO VERIFICADO**.

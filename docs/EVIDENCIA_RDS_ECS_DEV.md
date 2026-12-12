@@ -1,5 +1,86 @@
 # Verificación de RDS y ECS en desarrollo
 
+## Contabilidad B / v11 — 11 de diciembre de 2026
+
+La versión `3.7.3` y la migración v11 son cambios de la base común para todos
+los negocios. La rama `codex/contabilidad-b-v10` se publicó en GitHub con el
+commit `2e10a26`. La imagen `v3.7.3` se publicó en ECR con digest
+`sha256:d33466d8c78cad0b2a57d14d808288ab96096299b5921a0220f2c4309395dfd3`.
+La red y RDS no requirieron cambios de infraestructura.
+
+- La prueba local `npm run test:postgres` terminó con 26 archivos correctos,
+  incluida la confirmación fiscal en dos bases temporales. La compilación de
+  producción local y dentro de la imagen terminó correctamente.
+- Se restauró de forma aislada el respaldo anterior a v10 de `cafeteria`, clave
+  `cafeteria/caja-backup-cafeteria-20261210T211653659Z-a4957270-aaaa-4533-9794-b8fd34577a2a.dump`,
+  versión S3 `a3hsE67motjsG6mC0wciOKtxx8l9A.d.`. La tarea ECS
+  `a3b9fe82d0e2435b986de11a827da1fc` terminó con código 0: verificó SHA-256,
+  nueve migraciones y datos del negocio. Hubo tres lecturas simultáneas
+  correctas de `verificacion-rds`. La base temporal
+  `restore_cafeteria_103b9e100dfe463fbbd8cfdea3ab9033` fue eliminada.
+- Antes de v11, la tarea de respaldo `597e95ffef424031b8407b9c90b8dc1e`
+  terminó `2/2`, sin fallos. Ejecución
+  `20261211T223340752Z-f3e4088b-15ae-4bb9-895a-16677982f476`:
+  `cafeteria` tiene la versión S3 `NABqNeOhFSvblef_nKEnbJvbepJEgb0S` y
+  `verificacion-rds` la versión `A3YAq4YI4brEHEmuVD3xZ1Gm9wBvARL7`.
+  Una consulta independiente `HeadObject` confirmó ambas versiones, el
+  SHA-256 almacenado y cifrado SSE-S3.
+- La tarea de migración `c4278b8d25744a51a2bf27ea012f0f65` terminó con
+  código 0 y reportó `2/2`: ambos negocios quedaron activos en versión 11.
+- `GET /api/health`, `GET /api/configuracion` y `GET /api/caja` devolvieron
+  HTTP 200 en los dos hosts. ECS alcanzó un despliegue `COMPLETED` con una
+  tarea deseada y una en ejecución antes del apagado.
+- `down --yes` eliminó `ProgramaCajasEcsDev`; una consulta posterior confirmó
+  que RDS llegó a `stopped`.
+
+La restauración probó el respaldo anterior a v10. Los respaldos anteriores a
+v11 quedaron disponibles en S3; la tarea de restauración actual valida
+específicamente el esquema v9 y no se usó para restaurar esas copias v10.
+La API externa de facturación sigue fuera de la fase B.
+
+## Migración general por registro — 10 de diciembre de 2026
+
+La versión `3.7.2` elimina el límite operativo de `migrate cafeteria`.
+`migrate --all` respalda y recorre todas las bases registradas, confirma la
+versión aplicada y los permisos de la aplicación, y mantiene el estado de cada
+negocio. La imagen publicada en ECR tiene digest
+`sha256:7ab097b8ab33295e14d8348126f9a3a4a9d43bd9189dca7dcba45a5480230322`.
+
+- `npm run test:all` pasó localmente: pruebas PostgreSQL, 36 pasos de simulación
+  y 10 pruebas de navegador. La compilación de producción de `3.7.2` terminó
+  correctamente.
+- El primer `backup --all` reveló que el rol operativo de `verificacion-rds`
+  carecía de lectura sobre `proveedores`; la migración se canceló antes de
+  modificar esquemas. Se corrigió la tarea puntual de respaldo para usar la
+  conexión de mantenimiento de RDS, validando antes que la URL operativa
+  corresponda a la misma base. El servicio web no recibe esas credenciales.
+- El segundo respaldo terminó `2/2` en S3, sin fallos, ejecución
+  `20261211T025636424Z-c43c38a3-9fc2-4820-87f4-330f314a753d` (UTC).
+  Versiones S3 confirmadas: `cafeteria` `Gesf5Vf3L4l7bcmcediii04EbI8ZNQvN` y
+  `verificacion-rds` `OurOZLh5MlVhgOhHehVZj.R0qwDdAHk8`.
+- La tarea de migración terminó con código 0 y reportó `2/2`: ambos negocios
+  en versión 10 y estado `activo`. En ambos hosts, `GET /api/configuracion`
+  devolvió `ok: true` y `GET /api/caja` respondió con configuración, categorías
+  y usuarios, sin error.
+- CloudFormation no cambió las pilas de red ni de RDS. Después de las
+  verificaciones, `down --yes` eliminó la pila ECS y RDS alcanzó `stopped`.
+
+
+## Contabilidad B / v10 — 10 de diciembre de 2026
+
+La v10 contiene correcciones generales del sistema para cualquier negocio. Se
+verificó en las dos bases registradas de AWS dev porque cada negocio tiene su
+propia base operativa; los nombres citados abajo son casos de prueba, no un
+límite de disponibilidad de las funciones.
+
+- Imagen `v3.6.0` publicada en ECR con digest `sha256:8b7ba319a10c31b5c1f835662f2385f55d52df26a598f15c3afd73a470371b1c`.
+- Snapshot previo de RDS `programa-cajas-v10-pre-20261210` disponible. `backup --all` guardó dos respaldos en S3 con resultado `ok`: `cafeteria` y `verificacion-rds` (ejecución `20261210T211653659Z-a4957270-aaaa-4533-9794-b8fd34577a2a`).
+- La tarea dedicada `migrate cafeteria` aplicó la versión 10. El tenant de prueba `verificacion-rds` se migró con una tarea aislada que usó el propietario de sus tablas (`posadmin`), ya que su rol de aplicación no puede modificar el esquema.
+- Lectura posterior en ambas bases: `schema_migrations` llega a 10; existen `proveedores`, `eventos_auditoria`, `movimientos.nro_recibo_interno` y el trigger `movimientos_historia_v10`. En `control_tenants`, ambos registros quedaron `activo` y `schema_version = 10`.
+- `/api/health` respondió HTTP 200 antes y después de las migraciones. La API externa de facturación sigue fuera de este alcance.
+- El despliegue reutiliza el secreto retenido `programa-cajas/dev/migrations/cafeteria`; la plantilla anterior falló al intentar crearlo por segunda vez. El script de despliegue ahora pasa su ARN existente a CDK.
+- Al terminar, `down --yes` eliminó `ProgramaCajasEcsDev` y RDS alcanzó el estado `stopped`. Se conservaron el snapshot y los respaldos de S3.
+
 Pruebas del 28 de noviembre de 2026 (Bolivia), en `us-east-2`, contra
 `programa-cajas-dev-db`. Se usó la imagen de ECR `v3.2.1` y se invocó la
 aplicación por IP privada desde la VPC con `Host: cafeteria.pos.test`.

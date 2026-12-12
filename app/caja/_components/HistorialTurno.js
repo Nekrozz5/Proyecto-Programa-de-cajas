@@ -148,7 +148,10 @@ export default function HistorialTurno({
                                                 {m.tipo_comprobante === 'factura' ? (
                                                     <Badge variant="outline" className="border-blue-200 bg-blue-50 text-blue-700 font-semibold gap-1 text-[11px] py-0.5">
                                                         <FileText className="w-3 h-3 text-blue-600" />
-                                                        <span>Fact. #{m.nro_factura || '-'}</span>
+                                                        <span>{m.tipo === 'ingreso' && !(m.fiscal_ambito?.trim() && m.fiscal_ambito.trim() !== '0' &&
+                                                            m.nro_factura?.trim() && m.nro_factura.trim() !== '0' &&
+                                                            m.cuf_autorizacion?.trim() && m.cuf_autorizacion.trim() !== '0')
+                                                            ? 'Factura pendiente' : m.tipo === 'ingreso' ? 'Factura confirmada' : 'Factura de compra'} #{m.nro_factura || '-'}</span>
                                                         <span className="text-blue-500 text-[10px] font-normal">({m.cliente_nit || m.proveedor_nit || 'S/N'})</span>
                                                     </Badge>
                                                 ) : (

@@ -45,6 +45,7 @@ COPY --from=builder /app/database ./database
 COPY --from=builder /app/server ./server
 COPY --from=builder /app/scripts/bootstrap-tenant.js ./scripts/bootstrap-tenant.js
 COPY --from=builder /app/scripts/bootstrap-tenant-migration.js ./scripts/bootstrap-tenant-migration.js
+COPY --from=builder /app/scripts/migrate-registered-tenants.js ./scripts/migrate-registered-tenants.js
 COPY --from=builder /app/scripts/backup-postgres.js ./scripts/backup-postgres.js
 COPY --from=builder /app/scripts/restore-postgres.js ./scripts/restore-postgres.js
 

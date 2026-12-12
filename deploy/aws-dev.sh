@@ -366,10 +366,12 @@ bootstrap() {
 }
 
 migrate_tenant() {
-  local slug=${1-$DEFAULT_TENANT}
-  [[ $# -le 1 && $slug == "$DEFAULT_TENANT" ]] \
-    || die "La tarea privilegiada de migración solo está habilitada para $DEFAULT_TENANT."
-  run_ecs_task migration node scripts/bootstrap-tenant-migration.js "$slug"
+  local slug=${1---all} cutoff
+  [[ $# -le 1 && ( $slug == --all || $slug =~ ^[a-z0-9][a-z0-9-]{0,62}$ ) ]] \
+    || die "Uso: migrate [slug|--all]"
+  cutoff=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  backup --all || die "No se completaron todos los respaldos; migración cancelada."
+  run_ecs_task migration node scripts/migrate-registered-tenants.js "$slug" "$cutoff"
 }
 
 backup() {
@@ -468,7 +470,7 @@ down [--yes]              Elimina el stack ECS y detiene RDS.
 status                    Muestra la versión, RDS, ECS y el ALB.
 logs [minutos]            Muestra los logs recientes (15 minutos por defecto).
 bootstrap [slug] [nombre] Crea un tenant mediante una tarea puntual de ECS.
-migrate [slug]             Crea/usa un rol de migración dedicado y aplica el esquema al tenant de pruebas cafeteria.
+migrate [slug|--all]       Respalda todas las bases y aplica el esquema común a un negocio o a todos.
 backup [slug|--all]       Respalda uno o todos los tenants en S3 mediante ECS.
 backup-storage <acción>  Consulta, compara, adopta o despliega el stack S3 (status|diff|adopt|deploy).
 backup-audit <acción>    Sintetiza o revisa el trail de backups sin desplegar (synth|status|diff).

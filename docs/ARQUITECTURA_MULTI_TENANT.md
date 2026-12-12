@@ -10,8 +10,11 @@ instancia privada de RDS PostgreSQL.
 El servidor resuelve el negocio por el subdominio, consulta el registro y
 verifica la coincidencia del `tenant_id` de la sesión cuando corresponde.
 
-`cafeteria` es el tenant piloto. Todos los planes usan la misma aplicación y el
+`cafeteria` es el negocio piloto. Todos los planes usan la misma aplicación y el
 mismo esquema operativo. Cada negocio guarda su configuración en su propia base.
+Las correcciones generales, incluida la [v10 contable](CONTABILIDAD_B_V10.md),
+forman parte del producto común. El nombre de un negocio piloto o de prueba
+solo identifica dónde se verificó una migración.
 
 ```text
 Cliente → Cloudflare DNS → Cloudflare Tunnel → cloudflared en ECS → Next.js
@@ -73,7 +76,9 @@ La base de control tendrá, como mínimo:
 
 Cada base contiene el esquema operativo del POS. La configuración del negocio
 es singleton dentro de su base y las versiones aplicadas se registran en
-`schema_migrations`.
+`schema_migrations`. Al publicar una versión operativa, se aplica la misma
+migración a cada base existente y el aprovisionamiento la aplica a cada negocio
+nuevo. La ejecución se controla por base para preservar el aislamiento de datos.
 
 ### Sesión y autorización
 
