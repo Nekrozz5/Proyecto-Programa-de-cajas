@@ -28,6 +28,7 @@
 const { randomBytes, randomInt } = require('node:crypto');
 const { cerrarPoolsPostgres, obtenerPool } = require('../database/postgres');
 const { ejecutarMigracionesEnPool } = require('../database/migraciones-tenant');
+const { cifrarPasswordSmtp } = require('../server/lib/cifrado-smtp');
 const { obtenerTenantPorSlug, obtenerPoolTenant } = require('../server/tenancy/tenant-registry');
 const { runQuery: run, getQuery: get, allQuery: all,
     ejecutarConContextoTenant } = require('../server/repositories/db');
@@ -105,7 +106,7 @@ async function cargarDatos({ tenantId, password, pin }) {
     await run(
         `INSERT INTO configuracion_smtp (id, host, puerto, secure, usuario, password, remitente_nombre, activo, actualizado_en)
          VALUES (1, 'smtp.example.test', 465, 1, 'notificaciones@example.test', $1, 'Café Gourmet Aroma - Control POS', 0, CURRENT_TIMESTAMP)`,
-        [randomBytes(24).toString('hex')]
+        [cifrarPasswordSmtp(randomBytes(24).toString('hex'))]
     );
 
     await run(

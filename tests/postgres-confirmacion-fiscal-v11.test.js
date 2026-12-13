@@ -13,7 +13,7 @@ test('la confirmación fiscal es única, auditada y posterior a la solicitud en 
 }, async () => {
     await conBasesPostgres(['a', 'b'], async (pools) => {
         for (const [slug, pool] of Object.entries(pools)) {
-            assert.equal(await ejecutarMigracionesEnPool(pool), 11);
+            assert.equal(await ejecutarMigracionesEnPool(pool), 12);
             const tenantId = randomUUID();
             await pool.query(`INSERT INTO configuracion_negocio (id, regimen_tributario, emite_factura)
                 VALUES (1, 'regimen_general', 1)`);
@@ -39,8 +39,12 @@ test('la confirmación fiscal es única, auditada y posterior a la solicitud en 
                 const pendiente = (await pool.query(`SELECT fiscal_ambito, nro_factura, cuf_autorizacion
                     FROM movimientos WHERE id = $1`, [primera.movimientoId])).rows[0];
                 assert.equal(pendiente.fiscal_ambito, null);
-                assert.equal(pendiente.nro_factura, 'número provisional');
+                assert.equal(pendiente.nro_factura, null);
                 assert.equal(pendiente.cuf_autorizacion, '');
+                const { rows: [solicitud] } = await pool.query(
+                    'SELECT estado FROM solicitudes_fiscales WHERE movimiento_id = $1', [primera.movimientoId]
+                );
+                assert.equal(solicitud.estado, 'pendiente');
                 const antes = await reportes.obtenerEstadisticasCaja(caja.id);
                 assert.equal(antes.ventasFacturadas, 0);
                 assert.equal(antes.ventasFacturaPendiente, 10);

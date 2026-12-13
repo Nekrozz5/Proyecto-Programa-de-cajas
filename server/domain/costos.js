@@ -66,8 +66,8 @@ function calcularCostoPromedioPonderado({
  * @param {number} params.subtotalBruto - Suma de subtotales brutos del ticket
  * @param {number} params.descuentoTotal - Descuento global otorgado en la venta
  * @param {number} params.montoNeto - Monto total neto cobrado al cliente
- * @param {Array<Object>} params.lineas - Arreglo de líneas con { subtotal, cantidad, costo_unitario, ... }
- * @returns {Array<Object>} Líneas enriquecidas con { subtotal, descuento_prorrateado, ingreso_neto, costo_total, ganancia_neta }
+ * @param {Array<Object>} params.lineas - Arreglo de líneas con { subtotal, ... }
+ * @returns {Array<Object>} Líneas enriquecidas con { subtotal, descuento_prorrateado, ingreso_neto }
  */
 function prorratearDescuentoTicket({
     subtotalBruto = 0,
@@ -75,36 +75,33 @@ function prorratearDescuentoTicket({
     montoNeto = 0,
     lineas = []
 }) {
-    const subBrutoNum = Number(subtotalBruto || 0);
+    const subBrutoMov = Number(subtotalBruto || 0);
     const descMov = Number(descuentoTotal || 0);
     const montoNetoMov = redondear2(montoNeto);
     let acumuladoNeto = 0;
 
-    return lineas.map((linea, index) => {
-        const subLinea = redondear2(linea.subtotal || 0);
+    return lineas.map((lin, i) => {
+        const subLinea = Number(lin.subtotal || 0);
         let ingresoNetoLinea;
+        let descuentoProrrateado;
 
-        if (descMov <= 0 || subBrutoNum <= 0) {
+        if (descMov <= 0 || subBrutoMov <= 0) {
             ingresoNetoLinea = redondear2(subLinea);
-        } else if (index === lineas.length - 1) {
+            descuentoProrrateado = 0;
+        } else if (i === lineas.length - 1) {
             ingresoNetoLinea = redondear2(montoNetoMov - acumuladoNeto);
+            descuentoProrrateado = redondear2(subLinea - ingresoNetoLinea);
         } else {
-            const descLinea = redondear2(descMov * (subLinea / subBrutoNum));
-            ingresoNetoLinea = redondear2(subLinea - descLinea);
+            descuentoProrrateado = redondear2(descMov * (subLinea / subBrutoMov));
+            ingresoNetoLinea = redondear2(subLinea - descuentoProrrateado);
             acumuladoNeto = redondear2(acumuladoNeto + ingresoNetoLinea);
         }
 
-        const descuentoProrrateado = redondear2(subLinea - ingresoNetoLinea);
-        const costoTotalLinea = redondear2(Number(linea.cantidad || 0) * Number(linea.costo_unitario || 0));
-        const gananciaLinea = redondear2(ingresoNetoLinea - costoTotalLinea);
-
         return {
-            ...linea,
+            ...lin,
             subtotal: subLinea,
             descuento_prorrateado: descuentoProrrateado,
-            ingreso_neto: ingresoNetoLinea,
-            costo_total: costoTotalLinea,
-            ganancia_neta: gananciaLinea
+            ingreso_neto: ingresoNetoLinea
         };
     });
 }

@@ -17,7 +17,6 @@ const {
 } = require('./db');
 const { randomUUID } = require('node:crypto');
 const { obtenerUsuarioPorId, esRolAdministrativo } = require('./auth.repo');
-const { prorratearDescuentoTicket } = require('../domain/costos');
 const { validarFormatoFechaYYYYMMDD } = require('../domain/fechas');
 const { agruparItemsVenta, validarVigenciaCombo, planificarLineaConsumo } = require('../domain/consumo');
 const {

@@ -127,6 +127,7 @@ class EcsStack extends cdk.Stack {
             secrets: {
                 CONTROL_DATABASE_URL: controlDatabase,
                 DEVELOPER_PASSWORD: ecs.Secret.fromSecretsManager(appSecret, 'DEVELOPER_PASSWORD'),
+                SMTP_ENCRYPTION_KEY: ecs.Secret.fromSecretsManager(appSecret, 'SMTP_ENCRYPTION_KEY'),
                 RDS_MASTER_HOST: ecs.Secret.fromSecretsManager(rdsMasterSecret, 'host'),
                 RDS_MASTER_USERNAME: ecs.Secret.fromSecretsManager(rdsMasterSecret, 'username'),
                 RDS_MASTER_PASSWORD: ecs.Secret.fromSecretsManager(rdsMasterSecret, 'password')

@@ -8,20 +8,9 @@ This block is written and re-added by `next dev` — verify at `node_modules/nex
 
 <!-- END:nextjs-agent-rules -->
 
-## Directiva Obligatoria de Entrada: Verificación de Modelo y Skill de Fases
-Ante solicitudes de planificación, investigación o diseño en este proyecto:
-1. Consultar de forma obligatoria `.agents/PROJECT_CONTEXT.md` y `.agents/skills/phase-planner/SKILL.md`.
-2. Verificar el modelo y esfuerzo activos usando solo la información expuesta por el runtime de Codex; si un dato no está visible, declararlo como no expuesto sin inventarlo.
-3. Si el modelo es idóneo, confirmarlo explícitamente al inicio (`> 🛡️ **[Validación de Modelo]**: ...`) antes de responder.
-4. Si el modelo no es óptimo (excesivo o insuficiente), detenerse, recomendar un modelo disponible de Codex y pedir confirmación antes de elaborar la respuesta.
+## Contexto del proyecto
 
-Para tareas de ejecución —código, correcciones, migraciones o pruebas— no solicitar verificación de modelo ni lectura de `phase-planner`; consultar `.agents/PROJECT_CONTEXT.md` cuando el alcance lo requiera.
-
-## Alcance común de los cambios por negocio
-
-- Las correcciones y funciones del POS pertenecen a la base común y deben estar disponibles para todos los negocios existentes y nuevos, salvo que una solicitud establezca explícitamente una excepción.
-- «Tenant» describe el aislamiento de datos: cada negocio tiene su propia base operativa. Una migración en `database/migraciones-tenant.js` define el mismo esquema para todos; se ejecuta una vez por base existente y se incorpora al aprovisionamiento de negocios nuevos.
-- Los nombres de negocios usados en pruebas o comandos de AWS dev (por ejemplo, `cafeteria` y `verificacion-rds`) son casos de verificación, no límites funcionales. Al cambiar el esquema, comprobar el alcance para todos los negocios y documentar cualquier paso operativo que todavía requiera ejecutarse por base. Para la v10, consultar `docs/CONTABILIDAD_B_V10.md`.
+Antes de cualquier tarea, lee `.agents/PROJECT_CONTEXT.md`: define el alcance, las reglas técnicas, las operaciones de riesgo y las normas de seguridad de este repo. Si algo de este archivo lo contradice, prevalece ese documento. Los bloques generados por herramientas (Next.js y AWS Agent Toolkit) se conservan tal cual.
 
 <!-- BEGIN AWS Agent Toolkit rules -->
 # AWS Guidance for the new AWS experience
@@ -100,16 +89,3 @@ Constraints for each level:
 - MUST flag best practices and explain trade-offs
 - MUST still execute the user's choice if they disagree with a suggestion
 <!-- END AWS Agent Toolkit rules -->
-
-## Entorno de ejecución WSL (Único Workspace Autorizado)
-
-- **Workspace exclusivo:** trabaja únicamente dentro de `/home/jairo/proyectos/programa-cajas` en **WSL (Linux)**.
-- **Prohibido trabajar en Windows:** no leas, edites ni ejecutes comandos sobre `C:\...` ni sobre `/mnt/c/Users/monta/OneDrive/Desktop/programa-cajas`. Si detectas que la sesión corre en Windows o fuera de `/home/jairo/proyectos/programa-cajas`, detente y avisa al usuario sin modificar archivos.
-- Ejecuta Node, npm, Docker (`docker info`) y scripts (`deploy/*.sh`) desde WSL. Para AWS, usa el comando `aws` instalado en WSL; usa `aws.exe` únicamente como alternativa si `aws` no está instalado dentro de WSL (región seleccionada: `us-east-2`).
-- Antes de operar contra AWS o contenedores desde WSL, verifica `docker info` y la identidad AWS con el CLI disponible en WSL (`aws sts get-caller-identity`; si `aws` no está instalado, `aws.exe sts get-caller-identity`).
-- No uses scripts PowerShell (`deploy/*.ps1`) salvo petición explícita para Windows.
-
-## Comandos bajo demanda estricta [ON-DEMAND-ONLY]
-
-- **Nunca** ejecutes automáticamente `npm run test`, `npm run test:*`, `npm run simular`, `npm run build`, `npm run dev` ni `next dev` / `next build` / `next start`.
-- Si una tarea requiere compilar, levantar servidor o correr pruebas, **indica únicamente el comando exacto** al usuario para que lo ejecute en su terminal; solo ejecútalos tú si el usuario lo pide de forma explícita en el turno actual.

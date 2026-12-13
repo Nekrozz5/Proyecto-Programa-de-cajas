@@ -65,8 +65,8 @@ async function manejarMutacion(request) {
             }
         }
 
-        // Roles no administrativos (cajero/user) no pueden modificar la configuración general
-        if (sesion.rol !== 'propietario' && sesion.rol !== 'developer' && sesion.rol !== 'admin') {
+        // La configuración general se escribe con los mismos roles que guardarConfiguracionAction.
+        if (sesion.rol !== 'propietario' && sesion.rol !== 'developer') {
             return NextResponse.json(
                 { ok: false, error: 'Permiso denegado: se requieren permisos administrativos para modificar la configuración.' },
                 { status: 403, headers: HEADERS_SIN_CACHE }

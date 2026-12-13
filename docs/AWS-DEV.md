@@ -3,6 +3,7 @@
 Ejecuta los comandos desde la raíz del repositorio en WSL.
 Los scripts de despliegue usan `AWS_PROFILE=jairo-admin` y comprueban que el ARN
 activo sea `arn:aws:iam::195920580707:user/jairo-admin` antes de operar.
+La región del proyecto es `us-east-2`.
 Si hay credenciales AWS exportadas que podrían prevalecer sobre el perfil, los
 scripts abortan sin usarlas mediante `deploy/lib/aws-guard.sh`.
 
@@ -34,6 +35,9 @@ El servicio de desarrollo configura `PG_POOL_MAX=3` por base operativa. El
 pool de `control_plane` admite hasta cinco conexiones por proceso. El comando
 `up` despliega el stack ECS y su tarea puede leer secretos bajo
 `programa-cajas/dev/tenants/`.
+Antes de desplegar este cambio, el secreto de aplicación `programa-cajas/dev/app` en Secrets Manager debe incluir `SMTP_ENCRYPTION_KEY`:
+una clave de 32 bytes en 64 caracteres hexadecimales o base64, obligatoria para
+guardar y enviar correo SMTP configurado en la base operativa.
 El secreto antiguo `programa-cajas/dev/migrations/cafeteria` puede quedar
 retenido de despliegues previos; la tarea general ya no lo utiliza.
 

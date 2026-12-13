@@ -9,10 +9,10 @@ test('v10 y v11 migran dos negocios una vez y protegen los registros históricos
 }, async () => {
     await conBasesPostgres(['a', 'b'], async ({ a, b }) => {
         for (const pool of [a, b]) {
-            assert.equal(await ejecutarMigracionesEnPool(pool), 11);
-            assert.equal(await ejecutarMigracionesEnPool(pool), 11);
+            assert.equal(await ejecutarMigracionesEnPool(pool), 12);
+            assert.equal(await ejecutarMigracionesEnPool(pool), 12);
             const { rows: versiones } = await pool.query('SELECT version FROM schema_migrations ORDER BY version');
-            assert.deepEqual(versiones.map(({ version }) => version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+            assert.deepEqual(versiones.map(({ version }) => version), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
 
             const { rows: [usuario] } = await pool.query(`
                 INSERT INTO usuarios (tenant_id, nombre, nombre_usuario, pin_o_password, rol)

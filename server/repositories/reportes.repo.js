@@ -13,6 +13,7 @@ const {
 } = require('./db');
 const { obtenerConfiguracionNegocio } = require('./configuracion.repo');
 const { calcularCreditoFiscalDocumento } = require('../domain/fiscal');
+const { prorratearDescuentoTicket } = require('../domain/costos');
 
 const ZONA_REPORTES = 'America/La_Paz';
 const horaBoliviaSql = (columna) => `(${columna} AT TIME ZONE '${ZONA_REPORTES}')`;
@@ -637,28 +638,18 @@ async function obtenerDatosReporteExcel(cajaId, filtros) {
     const mapaRentabilidadProd = new Map();
 
     for (const [, lineasTicket] of gruposPorTicket.entries()) {
-        const subBrutoMov = Number(lineasTicket[0].subtotal_bruto_mov || 0);
-        const descMov = Number(lineasTicket[0].descuento_total_mov || 0);
-        const montoNetoMov = redondear2(lineasTicket[0].monto_neto_mov);
-        let acumuladoNeto = 0;
+        const prorrateo = prorratearDescuentoTicket({
+            subtotalBruto: lineasTicket[0].subtotal_bruto_mov,
+            descuentoTotal: lineasTicket[0].descuento_total_mov,
+            montoNeto: lineasTicket[0].monto_neto_mov,
+            lineas: lineasTicket
+        });
 
         for (let i = 0; i < lineasTicket.length; i++) {
             const lin = lineasTicket[i];
-            const subLinea = Number(lin.subtotal || 0);
-            let ingresoNetoLinea;
-            let descuentoProrrateado;
-
-            if (descMov <= 0 || subBrutoMov <= 0) {
-                ingresoNetoLinea = redondear2(subLinea);
-                descuentoProrrateado = 0;
-            } else if (i === lineasTicket.length - 1) {
-                ingresoNetoLinea = redondear2(montoNetoMov - acumuladoNeto);
-                descuentoProrrateado = redondear2(subLinea - ingresoNetoLinea);
-            } else {
-                descuentoProrrateado = redondear2(descMov * (subLinea / subBrutoMov));
-                ingresoNetoLinea = redondear2(subLinea - descuentoProrrateado);
-                acumuladoNeto = redondear2(acumuladoNeto + ingresoNetoLinea);
-            }
+            const subLinea = prorrateo[i].subtotal;
+            const ingresoNetoLinea = prorrateo[i].ingreso_neto;
+            const descuentoProrrateado = prorrateo[i].descuento_prorrateado;
 
             const costoTotalLinea = redondear2(Number(lin.cantidad || 0) * Number(lin.costo_unitario || 0));
             const utilidadBrutaNeta = redondear2(ingresoNetoLinea - costoTotalLinea);

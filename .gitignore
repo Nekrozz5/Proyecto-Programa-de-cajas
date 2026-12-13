@@ -23,10 +23,13 @@ backups/
 data/
 *.bak
 *.backup
+*.dump
+*.sql
 
 # Variables de entorno y secretos locales
 .env
 .env.*
+**/.env*
 !.env.example
 !.env.production.example
 
@@ -67,6 +70,8 @@ tests/.auth/
 # Certificados y llaves SSH
 *.key
 *.pem
+.aws/
+**/.aws/
 
 # Archivos del sistema operativo y editores
 .DS_Store

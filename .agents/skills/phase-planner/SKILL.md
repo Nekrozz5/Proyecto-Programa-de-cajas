@@ -3,7 +3,7 @@ name: phase-planner
 description: >-
   Planifica avances, tareas de investigación técnica, diagnósticos, refactorizaciones
   y nuevas funcionalidades descomponiéndolas en fases atómicas secuenciales con prompts
-  quirúrgicos, validación previa del modelo de IA y control estricto de tokens.
+  quirúrgicos, recomendación de modelo por fase y control estricto de tokens.
 ---
 
 # Planificador por Fases para Codex
@@ -11,7 +11,7 @@ description: >-
 Esta skill se activa ante **cualquier solicitud de planificación, investigación técnica, diagnóstico, desarrollo de nuevas funcionalidades o refactorizaciones**.
 
 Su doble objetivo fundamental es:
-1. **Actuar como Guardián de Cuota y Modelo:** Verificar antes que nada qué modelo y nivel de esfuerzo expone el runtime de Codex. Si un dato no es visible, declararlo como `no expuesto` sin inferirlo.
+1. **Cuidar la cuota:** Recomendar modelo y esfuerzo por fase usando solo lo que el runtime de Codex exponga; si un dato no es visible, declararlo `no expuesto` sin inferirlo.
 2. **Dividir el trabajo en fases atómicas e independientes:** Generar para cada fase un **Prompt Quirúrgico** para evitar el desperdicio de tokens y prevenir alucinaciones.
 
 ---
@@ -39,11 +39,7 @@ Al descomponer cualquier requerimiento, Codex debe aplicar estas reglas:
    * Use únicamente modelos disponibles en la sesión de Codex. Como guía, asigne una variante rápida (`luna`) o generalista (`sol`) con `low`/`medium` a tareas mecánicas; una variante generalista de código (`sol`) con `medium`/`high` a lógica de negocio; una variante avanzada (`astra`) con `high`/`xhigh` a arquitectura crítica; y una variante visual (`terra`) a inspección de interfaces.
    * Reserve `max`/`ultra` para riesgos que justifiquen su costo.
    * Ejecute directamente en el chat por defecto. Delegue solo por petición explícita del usuario o autorización de una instrucción superior; no asuma agentes fijos llamados `research` o `browser`.
-7. **Detección Activa de Desajuste y Confirmación de Cambio (Model Mismatch Alert):**
-   * **Monitoreo del Modelo Activo:** La IA debe contrastar activamente el modelo/esfuerzo activo en el chat con la complejidad de la fase.
-   * **Caso Sobredimensionado:** Si el modelo o esfuerzo activo es innecesariamente costoso para una tarea simple, sugiera una variante disponible más rápida.
-   * **Caso Insuficiente:** Si la fase involucra concurrencia compleja, auditoría criptográfica o algoritmos intrincados y el modelo es ligero, sugiera una variante disponible de mayor razonamiento.
-   * **Petición Obligatoria de Confirmación:** Cuando exista un desajuste, no ejecute la fase hasta recibir confirmación. No prometa cambiar el modelo mediante herramientas.
+7. **Aviso de desajuste de modelo (no bloqueante):** Si el modelo o esfuerzo activo parece excesivo o insuficiente para una fase, indícalo en una línea dentro del plan y continúa. No detengas el trabajo ni pidas confirmación por esa causa: la elección del modelo es del usuario.
 
 ---
 
@@ -64,7 +60,7 @@ Cuando esta skill se invoque, la respuesta DEBE seguir rigurosamente esta estruc
 * **Objetivo:** Qué se construye o modifica puntualmente en este paso.
 * **Modelo y Rendimiento Recomendado:** `[modelo disponible] ([low / medium / high / xhigh])`.
 * **Modo de Ejecución:** `[Directo en chat | Delegado, solo si está autorizado]`.
-* **Alerta de Desajuste de Modelo:** [Opcional: ⚠️ Solo si el modelo activo en el chat no coincide con el recomendado. Explicar por qué es excesivo o insuficiente y pedir confirmación antes de iniciar].
+* **Nota de modelo (opcional):** [Una línea, solo si el modelo activo parece inadecuado para la fase.]
 * **Archivos Afectados:**
   - Lectura: `ruta/al/archivo.js`
   - Edición / Creación: `ruta/al/archivo_nuevo.js`
