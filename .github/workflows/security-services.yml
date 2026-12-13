@@ -25,7 +25,7 @@ jobs:
           persist-credentials: false
       - name: SonarQube scan
         if: env.SONAR_TOKEN != ''
-        uses: SonarSource/sonarqube-scan-action@v8.3.0
+        uses: SonarSource/sonarqube-scan-action@v8.5.1
         with:
           args: >-
             -Dsonar.projectKey=${{ vars.SONAR_PROJECT_KEY }}
