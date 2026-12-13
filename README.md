@@ -136,50 +136,84 @@ AWS es la plataforma prevista para producción: ECS Fargate ejecuta la aplicaci�
 
 ## Inicio rápido para desarrollo local
 
-El equipo de desarrollo puede ejecutar el proyecto localmente desde WSL. La instalación local de Node.js y PostgreSQL y el archivo `.env.local` se usan exclusivamente para desarrollo y pruebas.
-Cada colaborador debe usar sus propias bases, credenciales y sesión. Consulta [la guía de colaboración](docs/COLABORACION.md), incluida la configuración personal de Factura.bo.
+Este recorrido es para un colaborador en WSL con su propio PostgreSQL. Requiere Node.js, npm, PostgreSQL en ejecución y `pg_dump` para respaldos. Ningún paso necesita la base, contraseña, sesión de navegador ni clave de Factura.bo del propietario. Para el significado de cada archivo y las alternativas, consulta la [guía de colaboración](docs/COLABORACION.md).
 
-1. **Preparar Node.js y PostgreSQL.** Crea la base de control `control_plane` y una base operativa vacía `negocio_001` en el servidor local. Instala las dependencias con el lockfile.
-   ```bash
-   npm ci
-   ```
+| Tu situación | Qué sección seguir | Qué evitar |
+| --- | --- | --- |
+| Acabas de clonar y todavía no tienes datos | [Primera vez: demo local desde cero](#primera-vez-demo-local-desde-cero) | Usar bases o contraseñas de otra persona. |
+| `cafeteria` o `demo` ya tiene datos | [Después de recibir una migración nueva](#después-de-recibir-una-migración-nueva) si cambió el esquema | Repetir `seed` para «actualizar». |
+| Quieres además una cafetería local nueva | [Crear `cafeteria` manualmente](docs/COLABORACION.md#crear-cafeteria-manualmente) | Sembrar una base ya usada. |
 
-2. **Configurar el entorno local.** Copia `.env.example` a `.env.local`, genera `SESSION_SECRET` con `openssl rand -hex 32` y completa las URLs con tus bases locales. Por ejemplo:
-   ```env
-   NODE_ENV=development
-   PORT=3000
-   TENANCY_MODE=AWS_MULTI_TENANT
-   TENANT_HOST_SUFFIX=localhost
-   CONTROL_DATABASE_URL=postgresql://usuario:contraseña@localhost:5432/control_plane
-   TENANT_DATABASE_URLS_JSON={"cafeteria":"postgresql://usuario:contraseña@localhost:5432/negocio_001"}
-   PG_SSL=false
-   SESSION_SECRET=<valor_aleatorio_propio_de_64_caracteres_hex>
-   ```
+### Primera vez: demo local desde cero
 
-3. **Inicializar el registro y un negocio de ejemplo.** Aplica el esquema de control.
+**1. Clona e instala.** Ejecuta en tu terminal WSL:
+
+```bash
+git clone https://github.com/Nekrozz5/Proyecto-Programa-de-cajas.git
+cd Proyecto-Programa-de-cajas
+npm ci
+```
+
+Si ya clonaste el repo, entra en su carpeta y ejecuta solo `npm ci`.
+
+**2. Prepara PostgreSQL.** Crea un usuario local con permiso para crear bases y una base vacía llamada `control_plane`. En una instalación habitual de PostgreSQL en WSL, un ejemplo es:
+
+```bash
+sudo -u postgres createuser --createdb --pwprompt pos_dev
+sudo -u postgres createdb --owner=pos_dev control_plane
+```
+
+El primer comando te pide una contraseña para `pos_dev`: elige una propia y guárdala. Si ya tienes un usuario PostgreSQL con permiso `CREATEDB` y `control_plane`, omite estos comandos. `demo:seed` creará después la otra base, `negocio_demo`.
+
+**3. Configura tus secretos locales.** Si `.env.local` todavía no existe, ejecuta `cp -n .env.example .env.local`. Después ábrelo con `nano .env.local`; al guardar en Nano usa `Ctrl+O`, `Enter` y `Ctrl+X`. **No reemplaces un `.env.local` que ya tenga tus datos.** El siguiente bloque muestra las líneas que debes completar; **reemplaza cada texto entre `<...>` por un valor tuyo**, sin copiar los corchetes:
+
+```dotenv
+NODE_ENV=development
+PORT=3000
+TENANCY_MODE=AWS_MULTI_TENANT
+TENANT_HOST_SUFFIX=localhost
+CONTROL_DATABASE_URL=postgresql://pos_dev:<CLAVE_POSTGRES>@localhost:5432/control_plane
+TENANT_DATABASE_URLS_JSON={}
+PG_SSL=false
+SESSION_SECRET=<SALIDA_DE_OPENSSL_RAND_HEX_32>
+DEMO_SEED_PASSWORD=<CLAVE_DEMO_CON_LETRAS_Y_NUMEROS>
+DEMO_SEED_PIN=<PIN_DEMO_DE_4_O_MAS_DIGITOS>
+```
+
+Genera el secreto de sesión con `openssl rand -hex 32` y pega su salida solo en `.env.local`. La contraseña demo debe tener al menos 8 caracteres, una letra y un número; el PIN debe tener al menos 4 dígitos. Si elegiste otro usuario PostgreSQL, reemplaza también `pos_dev`. No subas `.env.local` a Git ni compartas sus valores.
+
+**4. Crea el esquema y los datos demo.** Desde la raíz del repo, en este orden:
+
+```bash
+node --env-file=.env.local database/migraciones-control.js
+npm run demo:seed
+npm run dev
+```
+
+El primer comando debe mostrar «Migraciones del control plane completadas». El segundo crea `negocio_demo`, registra `demo`, aplica las migraciones operativas y termina con «Base demo cargada». También añade la URL de `demo` a `TENANT_DATABASE_URLS_JSON` en `.env.local`. Si falla, detente y revisa [Problemas frecuentes](docs/COLABORACION.md#problemas-frecuentes) antes de repetirlo.
+
+**5. Entra en el navegador.** Abre [http://demo.localhost:3000](http://demo.localhost:3000). El fixture crea `carlos` y `sofia` con `DEMO_SEED_PASSWORD`, y `lucia` y `marcos` con `DEMO_SEED_PIN`. Usa esas cuentas para el demo; `demo:seed` no muestra la contraseña técnica `developer`. Si el servidor ya estaba abierto cuando ejecutaste el seed, reinícialo para que lea la URL nueva.
+
+### ¿Ya tienes `cafeteria` con datos?
+
+No ejecutes `npm run seed` otra vez. Ese comando solo carga una base `cafeteria` recién aprovisionada, vacía y sin configurar. Si ves «La semilla requiere un tenant piloto vacío y sin configurar», la comprobación protegió tu base y no borró sus datos. Para otra demostración usa la ruta `demo` de arriba, siempre que `demo` todavía esté vacío. Si necesitas crear `cafeteria` desde cero, sigue el [procedimiento manual](docs/COLABORACION.md#crear-cafeteria-manualmente).
+
+### Después de recibir una migración nueva
+
+Una migración modifica el esquema de PostgreSQL; `git pull` actualiza el código, pero **no** actualiza por sí solo tus bases locales. Por ejemplo, si llega la migración 13 y tu `demo` está en la 12, debes aplicarla a `demo`; si también tienes `cafeteria`, repetirlo allí. Un colaborador que instala desde cero recibe todas las versiones al ejecutar `demo:seed` y no necesita este procedimiento adicional.
+
+1. Detén `npm run dev`. Guarda tus cambios locales antes de `git pull origin main`. Si cambió `package-lock.json`, ejecuta `npm ci`.
+2. Lee las notas de la nueva migración. Respalda cada negocio con datos que quieras conservar, por ejemplo `npm run backup -- demo` y `npm run backup -- cafeteria`. Confirma que aparezcan archivos nuevos en `backups/`; este comando necesita `pg_dump`.
+3. Aplica la migración de control **una vez** y las operativas **una vez por negocio local**:
+
    ```bash
    node --env-file=.env.local database/migraciones-control.js
-   ```
-   Ejecuta esta consulta en `control_plane` para registrar `cafeteria` como negocio local de prueba.
-   ```sql
-   INSERT INTO control_tenants (tenant_id, nombre, slug, database_name)
-   VALUES (gen_random_uuid(), 'Cafetería', 'cafeteria', 'negocio_001')
-   ON CONFLICT (slug) DO NOTHING;
-   ```
-   Aplica el esquema operativo común y crea la cuenta técnica. Guarda la contraseña generada que se muestra una sola vez en un gestor de contraseñas. En este ejemplo se aplica a la base de `cafeteria`; cada negocio nuevo recibe el mismo esquema.
-   ```bash
+   node --env-file=.env.local database/provisionar-tenant.js demo
+   # Solo si también tienes el negocio cafeteria:
    node --env-file=.env.local database/provisionar-tenant.js cafeteria
    ```
 
-4. **Cargar datos de prueba (opcional).** En un tenant local de pruebas ya aprovisionado, define `CAFETERIA_SEED_PASSWORD` y `CAFETERIA_SEED_PIN` y ejecuta `npm run seed`.
-
-   Para una demostración aislada, define `DEMO_SEED_PASSWORD` y `DEMO_SEED_PIN` y ejecuta `npm run demo:seed`. El comando crea la base `negocio_demo`, registra el tenant `demo` y carga el fixture sin modificar `cafeteria`. Abre `http://demo.localhost:3000`.
-
-5. **Iniciar el servidor de desarrollo.**
-   ```bash
-   npm run dev
-   ```
-   Abre el subdominio del tenant en el navegador. [http://cafeteria.localhost:3000](http://cafeteria.localhost:3000)
+4. Cada aprovisionamiento debe terminar con «Tenant aprovisionado (versión N)». Inicia de nuevo con `npm run dev` y comprueba `http://demo.localhost:3000` y los otros negocios que uses. El script aplica solo versiones pendientes, conserva los datos y actualiza `control_tenants.schema_version`. **No ejecutes los seeds para actualizar una base existente.** Si una migración falla, conserva el respaldo y pide ayuda con el mensaje de error antes de borrar o recrear la base. La [guía de colaboración](docs/COLABORACION.md#actualizar-tus-bases-locales-cuando-llegue-una-migración) explica cómo comparar las versiones.
 
 ## Configuración de producción en AWS
 
@@ -208,9 +242,9 @@ ejecutan varias instancias; debe mantenerse igual en todas ellas.
 | `npm run dev` | Inicia el servidor de desarrollo de Next.js. |
 | `npm run build` | Compila la aplicación para producción (`next build --webpack`). |
 | `npm run start` | Inicia la aplicación compilada en modo producción. |
-| `npm run migrate:control` | Aplica o actualiza el esquema del registro central de tenants. |
-| `npm run migrate:tenant` | Aplica el esquema operativo común a la base indicada por `TENANT_DATABASE_URL`. |
-| `npm run provision:tenant -- <slug>` | Aplica las versiones pendientes a un negocio registrado y sincroniza su versión en el registro central. Repetir para cada negocio existente. |
+| `npm run migrate:control` | Aplica el esquema de control si las variables ya están exportadas en la terminal. Con `.env.local`, usa `node --env-file=.env.local database/migraciones-control.js`. |
+| `npm run migrate:tenant` | Aplica el esquema operativo a `TENANT_DATABASE_URL` si ya está exportada. Para un negocio registrado, prefiere `provisionar-tenant.js` porque sincroniza también la versión de control. |
+| `npm run provision:tenant -- <slug>` | Aplica las versiones pendientes si las variables ya están exportadas. Con `.env.local`, usa `node --env-file=.env.local database/provisionar-tenant.js <slug>` por cada negocio existente. |
 | `npm run test:all` | Ejecuta integración PostgreSQL, simulador comercial y E2E. La configuración está en [docs/PRUEBAS.md](docs/PRUEBAS.md). |
 | `npm run seed` | Carga el seed integral de prueba con régimen fiscal, combos, modificadores, compras con factura, pagos mixtos y auditoría de Kardex. |
 | `npm run demo:seed` | Crea o reutiliza el tenant `demo`, lo provisiona y carga datos aislados para una demostración. |
