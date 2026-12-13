@@ -2,9 +2,9 @@
 
 Aplicación web de Punto de Venta (POS), control de turnos y arqueo ciego, estaciones multicaja, datos fiscales básicos, delivery, inventario de insumos, combos, notificaciones y reportes. Está construida con **Next.js (App Router)** y PostgreSQL para ejecutarse en AWS.
 
-**Un solo producto para todos los negocios.** Las correcciones y funciones de la base común, incluida Contabilidad B / v10 y su corrección fiscal v11, se incorporan para cualquier negocio existente o nuevo. «Tenant» es el nombre técnico del aislamiento de datos: PostgreSQL mantiene un registro central y una base operativa independiente por negocio. Por eso una migración común se ejecuta una vez en cada base existente y se aplica al crear nuevos negocios. `cafeteria`, `demo` y `verificacion-rds` son ejemplos o bases de prueba; no reciben funciones exclusivas por su nombre.
+**Un solo producto para todos los negocios.** Las correcciones y funciones de la base común, incluidas las migraciones contables v10, v11 y v12, se incorporan para cualquier negocio existente o nuevo. «Tenant» es el nombre técnico del aislamiento de datos: PostgreSQL mantiene un registro central y una base operativa independiente por negocio. Por eso una migración común se ejecuta una vez en cada base existente y se aplica al crear nuevos negocios. `cafeteria`, `demo` y `verificacion-rds` son ejemplos o bases de prueba; no reciben funciones exclusivas por su nombre.
 
-AWS es la plataforma prevista para producción: ECS Fargate ejecuta la aplicación, RDS aloja PostgreSQL y un balanceador recibe el tráfico web. El cliente final usa un navegador; no instala PostgreSQL ni Node.js. La v10 se verificó en dos bases de AWS dev y el entorno se apagó después de la prueba. La API externa de facturación y el corte público de producción siguen pendientes.
+AWS es la plataforma prevista para producción: ECS Fargate ejecuta la aplicación y RDS aloja PostgreSQL. El cliente final usa un navegador; no instala PostgreSQL ni Node.js. La v10 y la v11 tienen verificaciones históricas en AWS dev. El adaptador de Factura.bo y la migración v12 están en el código; solo hay una simulación local `mock`. La validación conectada al SIAT piloto, la migración general v12 y el corte público de producción siguen pendientes.
 
 ---
 
@@ -14,6 +14,10 @@ AWS es la plataforma prevista para producción: ECS Fargate ejecuta la aplicaci�
 | :--- | :--- |
 | [GUIA_DESARROLLO.md](GUIA_DESARROLLO.md) | **Guía Rápida: Frontend vs Backend.** Mapa visual del proyecto, qué carpetas tocar según lo que quieras programar y reglas clave para colaboradores. |
 | [docs/ARQUITECTURA.md](docs/ARQUITECTURA.md) | Diseño técnico, modelo de seguridad, base de datos relacional, migraciones, motor fiscal, Kardex único de insumos, delivery, SMTP dinámico y reportes. |
+| [docs/ESQUEMA_FUNCIONAMIENTO.md](docs/ESQUEMA_FUNCIONAMIENTO.md) | Diagramas de petición, aislamiento por negocio, venta, inventario y facturación fiscal. |
+| [docs/COLABORACION.md](docs/COLABORACION.md) | Entorno local, sesiones y credenciales propias de cada colaborador. |
+| [docs/CONTABILIDAD_D_V12.md](docs/CONTABILIDAD_D_V12.md) | Estado real de la integración Factura.bo, simulación local y pasos pendientes. |
+| [docs/ESCANEOS_SEGURIDAD.md](docs/ESCANEOS_SEGURIDAD.md) | Escáneres configurados, resultados conocidos y pendientes de seguridad. |
 | [docs/PRUEBAS.md](docs/PRUEBAS.md) | Batería de escenarios de verificación funcional, concurrencia, stock, presentaciones, arqueo, combos, modificadores, régimen fiscal, pagos mixtos, delivery y SMTP. |
 | [docs/ARQUITECTURA_MULTI_TENANT.md](docs/ARQUITECTURA_MULTI_TENANT.md) | Resolución de tenants, aislamiento y respaldo por negocio. |
 | [docs/CONTABILIDAD_B_V10.md](docs/CONTABILIDAD_B_V10.md) | Correcciones contables generales de v10, migración por base y recuperación. |
@@ -32,7 +36,6 @@ AWS es la plataforma prevista para producción: ECS Fargate ejecuta la aplicaci�
 | [docs/PLAN_AWS.md](docs/PLAN_AWS.md) | Plan de AWS; consultar el estado verificado antes de ejecutarlo. |
 | [docs/diseno-inventario-v2.md](docs/diseno-inventario-v2.md) | Registro histórico del diseño de inventario anterior a las migraciones 8 y 9. |
 | [docs/REVISION_SEGURIDAD.md](docs/REVISION_SEGURIDAD.md) | Revisión histórica de seguridad y sus pendientes. |
-| [HANDOFF.md](HANDOFF.md) | Relevo histórico del 7 de diciembre; consultar documentos actuales para el estado vigente. |
 | [AGENTS.md](AGENTS.md) | Instrucciones permanentes para chats que trabajan en este repositorio. |
 | [.agents/PROJECT_CONTEXT.md](.agents/PROJECT_CONTEXT.md) | Reglas de negocio, directrices técnicas y variables de entorno. |
 
@@ -45,6 +48,7 @@ AWS es la plataforma prevista para producción: ECS Fargate ejecuta la aplicaci�
 - **Inventario en unidad base:** cada existencia física se administra como insumo; las presentaciones convierten compras y mermas a gramos, mililitros o unidades, y el vencimiento es informativo.
 - **Datos fiscales para revisión contable:** Captura de autorización o CUF, código de control y tipo de compra. Las exportaciones RCV requieren revisión y conciliación; el POS no sustituye la declaración oficial.
 - **Integridad contable general (v10 y corrección v11):** Bitácora de anulaciones, cierres, reaperturas, configuración y confirmación fiscal; protección de importes y registros históricos; recibos internos separados de la numeración fiscal; datos del proveedor y del comprador. Una solicitud de factura no cuenta como emitida hasta recibir ámbito, número y CUF del emisor. El mismo esquema corresponde a todos los negocios.
+- **Integración fiscal v12 en desarrollo:** Solicitudes e intentos de emisión con Factura.bo, clave propia por negocio y conciliación después de registrar la venta. El sandbox `mock` solo produce documentos simulados; faltan la prueba SIAT piloto y el despliegue general.
 - **Canales de delivery:** Ventas por mostrador o delivery (PedidosYa y Yango) con datos de entrega, referencias externas y medios de pago específicos.
 - **Configuración SMTP y verificación por correo:** Servidor de correo en `configuracion_smtp` y destinatarios autorizados mediante código temporal.
 - **Roles y permisos:** `propietario`, `admin`, `user` y `developer` con acceso según su función.
@@ -133,13 +137,14 @@ AWS es la plataforma prevista para producción: ECS Fargate ejecuta la aplicaci�
 ## Inicio rápido para desarrollo local
 
 El equipo de desarrollo puede ejecutar el proyecto localmente desde WSL. La instalación local de Node.js y PostgreSQL y el archivo `.env.local` se usan exclusivamente para desarrollo y pruebas.
+Cada colaborador debe usar sus propias bases, credenciales y sesión. Consulta [la guía de colaboración](docs/COLABORACION.md), incluida la configuración personal de Factura.bo.
 
 1. **Preparar Node.js y PostgreSQL.** Crea la base de control `control_plane` y una base operativa vacía `negocio_001` en el servidor local. Instala las dependencias con el lockfile.
    ```bash
    npm ci
    ```
 
-2. **Configurar el entorno local.** Crea `.env.local` en la raíz con estas variables.
+2. **Configurar el entorno local.** Copia `.env.example` a `.env.local`, genera `SESSION_SECRET` con `openssl rand -hex 32` y completa las URLs con tus bases locales. Por ejemplo:
    ```env
    NODE_ENV=development
    PORT=3000
@@ -148,8 +153,7 @@ El equipo de desarrollo puede ejecutar el proyecto localmente desde WSL. La inst
    CONTROL_DATABASE_URL=postgresql://usuario:contraseña@localhost:5432/control_plane
    TENANT_DATABASE_URLS_JSON={"cafeteria":"postgresql://usuario:contraseña@localhost:5432/negocio_001"}
    PG_SSL=false
-   SESSION_SECRET=un_secreto_largo_de_al_menos_32_caracteres_para_desarrollo
-   DEVELOPER_PASSWORD=TuPasswordDeveloperLocal
+   SESSION_SECRET=<valor_aleatorio_propio_de_64_caracteres_hex>
    ```
 
 3. **Inicializar el registro y un negocio de ejemplo.** Aplica el esquema de control.
@@ -162,7 +166,7 @@ El equipo de desarrollo puede ejecutar el proyecto localmente desde WSL. La inst
    VALUES (gen_random_uuid(), 'Cafetería', 'cafeteria', 'negocio_001')
    ON CONFLICT (slug) DO NOTHING;
    ```
-   Aplica el esquema operativo común y crea la cuenta técnica. En este ejemplo se aplica a la base de `cafeteria`; cada negocio nuevo recibe el mismo esquema.
+   Aplica el esquema operativo común y crea la cuenta técnica. Guarda la contraseña generada que se muestra una sola vez en un gestor de contraseñas. En este ejemplo se aplica a la base de `cafeteria`; cada negocio nuevo recibe el mismo esquema.
    ```bash
    node --env-file=.env.local database/provisionar-tenant.js cafeteria
    ```

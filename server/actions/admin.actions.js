@@ -10,7 +10,9 @@ import {
 } from '../repositories/auth.repo';
 import {
     guardarConfiguracionNegocio,
-    guardarConfiguracionContable
+    guardarConfiguracionContable,
+    guardarConfiguracionProveedorFiscal,
+    guardarCodigoFiscalProducto
 } from '../repositories/configuracion.repo';
 import {
     crearCajaFisica,
@@ -34,6 +36,22 @@ import { crearDesafioEmparejamiento } from '../tenancy/device-auth';
 const ROLES_ADMIN = ['admin', 'propietario', 'developer'];
 const ROLES_DEVELOPER = ['developer'];
 const ROLES_CONFIG_NEGOCIO = ['developer', 'propietario'];
+
+export async function guardarProveedorFiscalAction(datos) {
+    return ejecutarAction(ROLES_CONFIG_NEGOCIO, async (usuario) => {
+        const config = await guardarConfiguracionProveedorFiscal(usuario.id, datos);
+        revalidatePath('/admin');
+        return { configuracion: config };
+    });
+}
+
+export async function guardarCodigoFiscalProductoAction(datos) {
+    return ejecutarAction(ROLES_ADMIN, async (usuario) => {
+        const producto = await guardarCodigoFiscalProducto(usuario.id, datos);
+        revalidatePath('/admin');
+        return { producto };
+    });
+}
 
 export async function listarDispositivosAction() {
     return ejecutarAction(ROLES_ADMIN, (usuario) =>

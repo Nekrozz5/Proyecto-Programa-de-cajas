@@ -1,5 +1,7 @@
 # Estado de migración cloud multi-tenant
 
+> Registro de estado fechado: las observaciones de AWS aquí corresponden a la verificación indicada abajo y no prueban el estado actual de los recursos. El flujo vigente del código y la v12 se resumen en [Esquema de funcionamiento](ESQUEMA_FUNCIONAMIENTO.md) y [Contabilidad D v12](CONTABILIDAD_D_V12.md).
+
 Última actualización: 2026-12-10
 
 ## Estado verificado el 10 de diciembre de 2026

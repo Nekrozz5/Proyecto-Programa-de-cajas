@@ -1,5 +1,8 @@
 'use client';
 
+import { useState } from 'react';
+import { reintentarFacturaFiscalAction, anularFacturaFiscalAction } from '@/server/actions/ventas.actions';
+
 import {
     Dialog,
     DialogContent,
@@ -36,7 +39,24 @@ function parsearDatosEntrega(datos) {
 }
 
 export default function ModalDetalleMovimiento({ movimiento, isOpen, onClose }) {
+    const [resultadoFiscal, setResultadoFiscal] = useState(null);
+    const [operandoFiscal, setOperandoFiscal] = useState(false);
+    const [motivoAnulacionFiscal, setMotivoAnulacionFiscal] = useState('');
     if (!movimiento) return null;
+
+    async function ejecutarFiscal(operacion) {
+        if (operacion === 'anular' && (!motivoAnulacionFiscal ||
+            !window.confirm('Esta anulación se enviará al proveedor fiscal y no anula la venta interna. ¿Continuar?'))) return;
+        setOperandoFiscal(true);
+        try {
+            const respuesta = operacion === 'anular'
+                ? await anularFacturaFiscalAction({ movimientoId: movimiento.id, motivo: Number(motivoAnulacionFiscal) })
+                : await reintentarFacturaFiscalAction(movimiento.id);
+            setResultadoFiscal(respuesta.ok ? respuesta.data : { estado: 'error', motivo: respuesta.error });
+        } catch {
+            setResultadoFiscal({ estado: 'error', motivo: 'No se pudo consultar al proveedor.' });
+        } finally { setOperandoFiscal(false); }
+    }
 
     const esMototaxi = movimiento.canal_venta === 'mototaxi';
     const datosEntrega = parsearDatosEntrega(movimiento.datos_entrega);
@@ -165,7 +185,12 @@ export default function ModalDetalleMovimiento({ movimiento, isOpen, onClose }) 
                             <div className="flex flex-col gap-0.5">
                                 <span className="text-slate-500 text-[11px]">Tipo de Documento:</span>
                                 <strong className="text-slate-900 capitalize">
-                                    {facturaVentaPendiente ? 'Factura pendiente de confirmación'
+                                    {movimiento.estado_emision === 'simulada' ? 'Simulación sandbox sin valor fiscal'
+                                        : movimiento.estado_emision === 'simulada_anulada' ? 'Simulación sandbox anulada'
+                                        : movimiento.estado_emision === 'rechazada' ? 'Factura rechazada por el proveedor'
+                                        : movimiento.estado_emision === 'incierta' ? 'Factura en conciliación'
+                                        : movimiento.estado_emision === 'anulada' ? 'Factura anulada fiscalmente'
+                                        : facturaVentaPendiente ? 'Factura pendiente de confirmación'
                                         : esFactura && movimiento.tipo === 'ingreso' ? 'Factura confirmada'
                                             : esFactura ? 'Factura de compra' : (movimiento.tipo_comprobante || 'Recibo')}
                                 </strong>
@@ -194,6 +219,30 @@ export default function ModalDetalleMovimiento({ movimiento, isOpen, onClose }) 
                             <div className="flex flex-wrap gap-4 bg-white px-3 py-2 rounded-md border border-sky-200/80 text-xs text-slate-700">
                                 <div><strong>Razón Social / Cliente:</strong> {movimiento.cliente_razon_social || '—'}</div>
                                 <div><strong>NIT / CI:</strong> {movimiento.cliente_nit_ci || '—'}</div>
+                            </div>
+                        )}
+                        {esFactura && movimiento.tipo === 'ingreso' && (
+                            <div className="bg-white px-3 py-2 rounded-md border border-sky-200 text-xs space-y-2">
+                                <div><strong>Estado fiscal:</strong> {resultadoFiscal?.estado || movimiento.estado_emision || 'pendiente'}
+                                    {['simulada', 'simulada_anulada'].includes(resultadoFiscal?.estado || movimiento.estado_emision) &&
+                                        <strong className="text-amber-700"> · Solo prueba sandbox; no es factura fiscal</strong>}
+                                </div>
+                                {(resultadoFiscal?.motivo || movimiento.error_fiscal) &&
+                                    <div className="text-amber-800">{resultadoFiscal?.motivo || movimiento.error_fiscal}</div>}
+                                {movimiento.iva_proveedor != null &&
+                                    <div>IVA proveedor: Bs {Number(movimiento.iva_proveedor).toFixed(2)} · Diferencia: Bs {Number(movimiento.iva_diferencia).toFixed(2)}</div>}
+                                {movimiento.iva_proveedor == null && <div>IVA externo pendiente de conciliación.</div>}
+                                {movimiento.url_comprobante && <a href={movimiento.url_comprobante} target="_blank" rel="noopener noreferrer" className="text-sky-700 underline">Ver comprobante del proveedor</a>}
+                                <div className="flex gap-2">
+                                    {['pendiente', 'rechazada', 'incierta'].includes(movimiento.estado_emision) &&
+                                        <Button disabled={operandoFiscal} size="sm" onClick={() => ejecutarFiscal('reintentar')}>Consultar y procesar</Button>}
+                                    {movimiento.estado_emision === 'emitida' &&
+                                        <><select className="border rounded p-1" value={motivoAnulacionFiscal} onChange={(e) => setMotivoAnulacionFiscal(e.target.value)}>
+                                            <option value="">Motivo fiscal</option><option value="1">Factura mal emitida</option>
+                                            <option value="2">Nota mal emitida</option><option value="3">Datos incorrectos</option>
+                                            <option value="4">Factura devuelta</option>
+                                        </select><Button disabled={operandoFiscal || !motivoAnulacionFiscal} size="sm" variant="outline" onClick={() => ejecutarFiscal('anular')}>Solicitar anulación fiscal</Button></>}
+                                </div>
                             </div>
                         )}
                     </div>

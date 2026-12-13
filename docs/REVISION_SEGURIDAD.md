@@ -1,5 +1,7 @@
 # Revisión de seguridad y endurecimiento
 
+> Revisión histórica del 23 de noviembre de 2026. Para los escaneos y resultados de dependencias más recientes, consulta [Escaneos de seguridad](ESCANEOS_SEGURIDAD.md).
+
 Fecha: 2026-11-23
 Rama: `codex/seguridad-endurecimiento`
 

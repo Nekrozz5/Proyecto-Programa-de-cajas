@@ -1955,6 +1955,16 @@ async function generarPaqueteMensualExcel({ mes, reporteProveedorCsv = '', usuar
     const datos = await obtenerDatosReporteExcel(null, { desde, hasta, usuarioGenerador });
     const { movimientos, comprasRCV, detallesVentas } = datos;
     const ventas = movimientos.filter((m) => m.tipo === 'ingreso' && m.categoria_contable === 'venta');
+    const solicitudesMes = await allQuery(`SELECT sf.movimiento_id, sf.estado, sf.estado_proveedor,
+        sf.cuf, sf.numero_fiscal, sf.fiscal_ambito, sf.fecha_emision, sf.url_comprobante,
+        sf.monto_proveedor, sf.iva_proveedor, sf.iva_diferencia, sf.ultimo_error,
+        m.iva_monto AS iva_local, m.iva_modo
+        FROM solicitudes_fiscales sf JOIN movimientos m ON m.id = sf.movimiento_id
+        WHERE ${diaLocal('m.fecha_hora')} BETWEEN $1 AND $2 ORDER BY m.id`, [desde, hasta]);
+    const ajustesMes = await allQuery(`SELECT sf.movimiento_id, a.tipo, a.estado, a.cuf,
+        a.numero_fiscal, a.motivo, a.monto, a.creado_en
+        FROM ajustes_fiscales a JOIN solicitudes_fiscales sf ON sf.id = a.solicitud_id
+        WHERE ${diaLocal('a.creado_en')} BETWEEN $1 AND $2 ORDER BY a.id`, [desde, hasta]);
     const egresos = movimientos.filter((m) => m.tipo === 'egreso');
     const pendientes = validarComprasRCV(comprasRCV);
     const cantidadComprasPendientes = pendientes.length;
@@ -2031,6 +2041,15 @@ async function generarPaqueteMensualExcel({ mes, reporteProveedorCsv = '', usuar
     ]);
     hoja('Ventas', ['ID', 'Fecha', 'Estado', 'Importe', 'CUF', 'Número', 'Ámbito', 'Tipo ID', 'Comprador', 'Excepción'],
         ventas.map((v) => [Number(v.id), v.fecha_hora, v.estado, Number(v.monto), v.cuf_autorizacion || '', v.nro_factura || '', v.fiscal_ambito || '', v.cliente_tipo_documento || '', v.cliente_nit_ci || '', v.cliente_excepcion_identificacion || '']));
+    hoja('Emisión Fiscal', ['Venta ID', 'Estado', 'Estado proveedor', 'CUF', 'Número', 'Ámbito', 'Fecha emisión', 'Comprobante', 'Monto proveedor', 'IVA local', 'IVA proveedor', 'Diferencia IVA', 'Modo IVA', 'Observación'],
+        solicitudesMes.map((s) => [Number(s.movimiento_id), s.estado, s.estado_proveedor || '', s.cuf || '',
+            s.numero_fiscal || '', s.fiscal_ambito || '', s.fecha_emision || '', s.url_comprobante || '',
+            s.monto_proveedor == null ? null : Number(s.monto_proveedor), Number(s.iva_local || 0),
+            s.iva_proveedor == null ? null : Number(s.iva_proveedor),
+            s.iva_diferencia == null ? null : Number(s.iva_diferencia), s.iva_modo, s.ultimo_error || '']));
+    hoja('Ajustes Fiscales', ['Venta original', 'Tipo', 'Estado', 'CUF ajuste', 'Número ajuste', 'Motivo', 'Monto', 'Fecha'],
+        ajustesMes.map((a) => [Number(a.movimiento_id), a.tipo, a.estado, a.cuf || '',
+            a.numero_fiscal || '', a.motivo || '', a.monto == null ? null : Number(a.monto), a.creado_en]));
     hoja('Pagos', ['Venta ID', 'Medio', 'Importe', 'Referencia'], pagos.map((p) => [Number(p.venta_id), p.metodo_pago, Number(p.monto), p.referencia || '']));
     const pagosPorMedio = new Map();
     for (const p of pagos) pagosPorMedio.set(p.metodo_pago, redondear2((pagosPorMedio.get(p.metodo_pago) || 0) + Number(p.monto)));

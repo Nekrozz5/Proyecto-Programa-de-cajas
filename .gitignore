@@ -49,7 +49,20 @@ tests/tmp/
 tests/reporte_simulacion.*
 test-results/
 playwright-report/
+.playwright-browsers/
 .consultor/.*/
+
+# Sesiones y configuración personal de herramientas de desarrollo
+.codex/
+.claude/
+.cursor/
+.sessions/
+.auth/
+playwright/.auth/
+tests/.auth/
+*storage-state*.json
+*.session.json
+*.cookies.local.json
 
 # Certificados y llaves SSH
 *.key

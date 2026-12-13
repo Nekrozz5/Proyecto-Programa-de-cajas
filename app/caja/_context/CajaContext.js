@@ -143,7 +143,10 @@ export function CajaProvider({ children }) {
     async function handleVentaExitosa(datosVenta) {
         setUltimoTicket({ ...datosVenta, operador: usuarioActual?.nombre || 'Cajero' });
         carritoHook.vaciarCarrito();
-        setMensaje(`Venta #${datosVenta.movimientoId} registrada exitosamente. Cambio entregado: Bs ${Number(datosVenta.cambio || 0).toFixed(2)}`);
+        const avisoFiscal = datosVenta.tipoComprobante === 'factura'
+            ? ` Estado fiscal: ${datosVenta.estadoFiscal?.estado || 'pendiente'}. ${datosVenta.estadoFiscal?.motivo || ''}`
+            : '';
+        setMensaje(`Venta #${datosVenta.movimientoId} registrada exitosamente. Cambio entregado: Bs ${Number(datosVenta.cambio || 0).toFixed(2)}.${avisoFiscal}`);
         await cargarDatos();
     }
 

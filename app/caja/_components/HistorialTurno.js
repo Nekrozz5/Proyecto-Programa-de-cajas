@@ -151,7 +151,12 @@ export default function HistorialTurno({
                                                         <span>{m.tipo === 'ingreso' && !(m.fiscal_ambito?.trim() && m.fiscal_ambito.trim() !== '0' &&
                                                             m.nro_factura?.trim() && m.nro_factura.trim() !== '0' &&
                                                             m.cuf_autorizacion?.trim() && m.cuf_autorizacion.trim() !== '0')
-                                                            ? 'Factura pendiente' : m.tipo === 'ingreso' ? 'Factura confirmada' : 'Factura de compra'} #{m.nro_factura || '-'}</span>
+                                                            ? m.estado_emision === 'simulada' ? 'Simulación sandbox (sin valor fiscal)'
+                                                                : m.estado_emision === 'simulada_anulada' ? 'Simulación sandbox anulada'
+                                                                : m.estado_emision === 'rechazada' ? 'Factura rechazada'
+                                                                : m.estado_emision === 'incierta' ? 'Factura en conciliación' : 'Factura pendiente'
+                                                            : m.estado_emision === 'anulada' ? 'Factura anulada fiscalmente'
+                                                                : m.tipo === 'ingreso' ? 'Factura confirmada' : 'Factura de compra'} #{m.nro_factura || '-'}</span>
                                                         <span className="text-blue-500 text-[10px] font-normal">({m.cliente_nit || m.proveedor_nit || 'S/N'})</span>
                                                     </Badge>
                                                 ) : (

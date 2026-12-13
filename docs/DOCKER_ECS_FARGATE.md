@@ -82,18 +82,3 @@ Con dominio, Cloudflare DNS publicará los subdominios mediante el túnel con
 origen `http://localhost:3000` y `Host` preservado. El conector usa TCP/UDP
 `7844` de salida. Consultar los [egresos de la tarea ECS](RED_AWS_VPC_SUBREDES_SG.md#egreso-de-la-tarea-ecs)
 y la [validación de la ruta pública](AWS-DEV.md#cuando-haya-dominio).
-
-## EPERM de `.next` en OneDrive
-
-El build local reproducido en este proyecto falla con:
-
-```text
-EPERM: operation not permitted, mkdir '.next/types/app/api'
-```
-
-OneDrive puede mantener o rehidratar directorios generados mientras webpack
-los reemplaza. Para un build local, pausa la sincronización y elimina solo el
-árbol generado `.next`, o ejecuta el proyecto desde una carpeta fuera de
-OneDrive. Para CI/ECS, `docker build` evita el problema porque el builder
-trabaja en su propio filesystem Linux y `.next` queda fuera del contexto gracias
-al `.dockerignore`.

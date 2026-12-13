@@ -32,7 +32,7 @@ Para tareas de ejecución —código, correcciones, migraciones o pruebas— no 
   - `user` (Cajero): Opera turnos de caja, ventas (efectivo/QR/mixto), egresos e ingresos de cambio con motivo obligatorio.
   - `admin` (Administrador): Gestión de catálogo (unitario/receta/combo/libre), compras con CPP, bajas lógicas de usuarios (`activo = 0`), anulación de ventas con restitución de inventario y reportes financieros.
   - `propietario`: Máximo nivel de administración y auditoría del negocio. En interfaz figura como "Propietario(a)".
-  - `developer` (Oculto): Perfil técnico reservado para diagnóstico, mantenimiento y migraciones de datos. Credenciales en `.env.local` (`DEVELOPER_PASSWORD`).
+  - `developer` (Oculto): Perfil técnico reservado para diagnóstico, mantenimiento y migraciones de datos. El aprovisionamiento genera una credencial propia por negocio y la muestra una sola vez; `DEVELOPER_PASSWORD` está obsoleta.
 - **Configuración Singleton (`configuracion_negocio`):** Registro único (`id = 1`) que gobierna nombre del local, régimen fiscal y banderas funcionales vigentes; ya no incluye `usa_stock_directo`.
 - **Cajas Físicas vs. Turnos Operativos:**
   - Separación entre estación física (`cajas_fisicas`) y turno de trabajo (`cajas`).
@@ -67,7 +67,7 @@ Para tareas de ejecución —código, correcciones, migraciones o pruebas— no 
   - Cada venta/egreso congela alícuotas y montos de impuestos en `movimientos` (`regimen_tributario`, `iva_porcentaje`, `it_porcentaje`, `iva_monto`, `it_monto`).
   - Régimen `simplificado_control_interno`: alícuotas en 0; prohíbe emisión de factura.
   - Régimen `regimen_general`: cálculo de IVA Débito/Crédito e IT configurable sobre todas las ventas o solo facturadas.
-- **Integridad contable v10/v11:** El esquema común de cada negocio incorpora auditoría de anulación, cierre, reapertura, configuración y confirmación fiscal, protección de registros históricos, recibos internos y datos fiscales básicos. La factura solo está confirmada con ámbito, número y CUF del emisor. La API externa de facturación sigue pendiente. Ver [CONTABILIDAD_B_V10.md](../docs/CONTABILIDAD_B_V10.md).
+- **Integridad contable v10/v11 y solicitudes fiscales v12:** El esquema común de cada negocio incorpora auditoría de anulación, cierre, reapertura, configuración y confirmación fiscal, protección de registros históricos, recibos internos y datos fiscales básicos. La v12 agrega solicitudes, intentos y ajustes fiscales con un adaptador Factura.bo. Solo hubo simulación local `mock`; la validación conectada al SIAT piloto y el despliegue general siguen pendientes. Ver [CONTABILIDAD_B_V10.md](../docs/CONTABILIDAD_B_V10.md) y [CONTABILIDAD_D_V12.md](../docs/CONTABILIDAD_D_V12.md).
 - **Kardex de Insumos y Vencimiento Informativo:**
   - El Kardex físico único registra compras, ventas, mermas y anulaciones en `movimientos_insumos`, con `stock_resultante` y `costo_promedio_resultante`.
   - No se seleccionan lotes ni se aplica FEFO; `insumos.fecha_vencimiento` conserva la fecha informativa más próxima declarada al comprar con saldo, o la nueva fecha al comprar sin saldo.
@@ -119,7 +119,7 @@ CONTROL_DATABASE_URL=postgresql://usuario:contraseña@localhost:5432/control_pla
 TENANT_DATABASE_URLS_JSON={"cafeteria":"postgresql://usuario:contraseña@localhost:5432/negocio_001"}
 PG_SSL=false
 SESSION_SECRET=<hash_hex_min_32_chars>
-DEVELOPER_PASSWORD=<clave_acceso_tecnico>
+# La clave developer se genera por negocio al aprovisionar.
 
 # SMTP Opcional (o configurable dinámicamente en BD):
 # SMTP_HOST=smtp.gmail.com

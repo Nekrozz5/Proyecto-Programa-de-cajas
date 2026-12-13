@@ -16,7 +16,9 @@ import {
 } from 'lucide-react';
 import {
     guardarConfiguracionAction,
-    guardarConfiguracionContableAction
+    guardarConfiguracionContableAction,
+    guardarProveedorFiscalAction,
+    guardarCodigoFiscalProductoAction
 } from '../../../server/actions/admin.actions';
 
 export default function TabConfigFiscal({
@@ -55,6 +57,15 @@ export default function TabConfigFiscal({
     const [cfgItPorcentaje, setCfgItPorcentaje] = useState(String(configActual.it_porcentaje ?? 3));
     const [cfgItBase, setCfgItBase] = useState(configActual.it_base || 'todas_las_ventas');
     const [cfgUsaRespaldoComprasEgresos, setCfgUsaRespaldoComprasEgresos] = useState(Boolean(configActual.usa_respaldo_compras_egresos ?? true));
+    const [proveedorHabilitado, setProveedorHabilitado] = useState(Boolean(configActual.proveedor_fiscal_habilitado));
+    const [modalidadAutorizada, setModalidadAutorizada] = useState(Boolean(configActual.modalidad_fiscal_autorizada));
+    const [actividadSin, setActividadSin] = useState(configActual.actividad_economica_sin || '');
+    const [sucursalFiscal, setSucursalFiscal] = useState(String(configActual.sucursal_fiscal ?? 0));
+    const [puntoVentaFiscal, setPuntoVentaFiscal] = useState(String(configActual.punto_venta_fiscal ?? 0));
+    const [productoFiscalId, setProductoFiscalId] = useState('');
+    const [codigoProductoFiscal, setCodigoProductoFiscal] = useState('');
+    const [codigoSin, setCodigoSin] = useState('');
+    const [unidadSin, setUnidadSin] = useState('');
 
     function aplicarPlantillaModalidad(tipo) {
         if (tipo === 'no_perecedero') {
@@ -127,6 +138,38 @@ export default function TabConfigFiscal({
         } catch (err) {
             setError?.(err.message);
         }
+    }
+
+    async function handleGuardarProveedorFiscal(e) {
+        e.preventDefault();
+        limpiarAlertas?.();
+        try {
+            const res = await guardarProveedorFiscalAction({
+                habilitado: proveedorHabilitado,
+                modalidadAutorizada,
+                nitNegocio: cfgNitNegocio,
+                actividadEconomica: actividadSin,
+                sucursal: Number(sucursalFiscal),
+                puntoVenta: Number(puntoVentaFiscal)
+            });
+            if (!res.ok) throw new Error(res.error || 'No se pudo guardar el proveedor fiscal.');
+            setMensaje?.('Configuración del proveedor fiscal guardada. Las solicitudes se mantienen pendientes hasta completar la habilitación y la validación piloto.');
+            await cargarTodo?.();
+        } catch (err) {
+            setError?.(err.message);
+        }
+    }
+
+    async function handleGuardarCodigoProducto(e) {
+        e.preventDefault();
+        limpiarAlertas?.();
+        try {
+            const res = await guardarCodigoFiscalProductoAction({ productoId: Number(productoFiscalId),
+                codigoProducto: codigoProductoFiscal, codigoSin: Number(codigoSin), unidadSin: Number(unidadSin) });
+            if (!res.ok) throw new Error(res.error || 'No se pudo homologar el producto.');
+            setMensaje?.('Códigos fiscales del producto guardados.');
+            await cargarTodo?.();
+        } catch (err) { setError?.(err.message); }
     }
 
     return (
@@ -488,6 +531,51 @@ export default function TabConfigFiscal({
                     </Button>
                 </form>
             </section>
+            {esPropietarioODeveloper && (
+                <section className="bg-white p-5 rounded-lg border border-slate-200 shadow-sm">
+                    <h2 className="text-lg font-bold text-slate-900">Proveedor fiscal por negocio</h2>
+                    <p className="text-sm text-slate-600 mt-1 mb-4">La clave de Factura.bo se configura en el servidor para este negocio. Nunca se muestra en el POS. La emisión requiere autorización fiscal y validación piloto.</p>
+                    <form onSubmit={handleGuardarProveedorFiscal} className="grid gap-3 sm:grid-cols-2">
+                        <label className="text-sm">Actividad económica SIN
+                            <Input value={actividadSin} onChange={(e) => setActividadSin(e.target.value)} />
+                        </label>
+                        <label className="text-sm">Sucursal
+                            <Input type="number" min="0" value={sucursalFiscal} onChange={(e) => setSucursalFiscal(e.target.value)} />
+                        </label>
+                        <label className="text-sm">Punto de venta
+                            <Input type="number" min="0" value={puntoVentaFiscal} onChange={(e) => setPuntoVentaFiscal(e.target.value)} />
+                        </label>
+                        <div className="flex flex-col gap-2 text-sm">
+                            <label><input type="checkbox" checked={modalidadAutorizada} onChange={(e) => setModalidadAutorizada(e.target.checked)} /> Modalidad en línea autorizada por el SIN</label>
+                            <label><input type="checkbox" checked={proveedorHabilitado} onChange={(e) => setProveedorHabilitado(e.target.checked)} /> Habilitar Factura.bo para este negocio</label>
+                        </div>
+                        <Button type="submit" className="self-start">Guardar proveedor fiscal</Button>
+                    </form>
+                </section>
+            )}
+            {cfgRegimenTributario === 'regimen_general' && (
+                <section className="bg-white p-5 rounded-lg border border-slate-200 shadow-sm">
+                    <h2 className="text-lg font-bold text-slate-900">Homologación fiscal de productos</h2>
+                    <p className="text-sm text-slate-600 mb-3">Use los códigos asignados en los catálogos SIN. Una venta con productos sin homologar queda pendiente.</p>
+                    <form onSubmit={handleGuardarCodigoProducto} className="grid gap-3 sm:grid-cols-2">
+                        <select className="border rounded-md p-2 text-sm" value={productoFiscalId} onChange={(e) => {
+                            const id = e.target.value;
+                            const producto = (datos?.productos || []).find((p) => String(p.id) === id);
+                            setProductoFiscalId(id);
+                            setCodigoProductoFiscal(producto?.codigo_producto_fiscal || '');
+                            setCodigoSin(String(producto?.codigo_sin || ''));
+                            setUnidadSin(String(producto?.unidad_medida_sin || ''));
+                        }} required>
+                            <option value="">Seleccione producto</option>
+                            {(datos?.productos || []).map((producto) => <option key={producto.id} value={producto.id}>{producto.nombre}</option>)}
+                        </select>
+                        <Input placeholder="Código de producto" value={codigoProductoFiscal} onChange={(e) => setCodigoProductoFiscal(e.target.value)} required />
+                        <Input type="number" min="1" placeholder="Código SIN" value={codigoSin} onChange={(e) => setCodigoSin(e.target.value)} required />
+                        <Input type="number" min="1" placeholder="Unidad SIN" value={unidadSin} onChange={(e) => setUnidadSin(e.target.value)} required />
+                        <Button type="submit" className="self-start">Guardar códigos fiscales</Button>
+                    </form>
+                </section>
+            )}
         </div>
     );
 }

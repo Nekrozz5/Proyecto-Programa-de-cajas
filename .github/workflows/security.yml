@@ -1,0 +1,156 @@
+name: Security scans
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 7 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  gitleaks:
+    name: Gitleaks Git history
+    runs-on: ubuntu-latest
+    if: github.event.deleted != true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Resolve changed commits
+        id: revision
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            base=$(git merge-base "$PR_BASE" HEAD)
+          elif [[ "$PUSH_BEFORE" =~ ^[0-9a-f]{40}$ ]] && [[ ! "$PUSH_BEFORE" =~ ^0+$ ]] && git cat-file -e "$PUSH_BEFORE^{commit}" 2>/dev/null; then
+            base="$PUSH_BEFORE"
+          else
+            base=$(git merge-base HEAD "origin/$DEFAULT_BRANCH" 2>/dev/null || true)
+            if [[ -z "$base" || "$base" == "$(git rev-parse HEAD)" ]]; then
+              base=$(git rev-parse HEAD^ 2>/dev/null || true)
+            fi
+          fi
+          echo "range=${base:+$base..}HEAD" >> "$GITHUB_OUTPUT"
+      - name: Gitleaks on changed commits
+        if: steps.revision.outputs.range != ''
+        env:
+          REVISION_RANGE: ${{ steps.revision.outputs.range }}
+        run: |
+          docker run --rm -v "$PWD:/repo:ro" ghcr.io/gitleaks/gitleaks:v8.30.1 git --redact --log-opts="$REVISION_RANGE" /repo
+      - name: Gitleaks full history audit
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        run: |
+          docker run --rm -v "$PWD:/repo:ro" ghcr.io/gitleaks/gitleaks:v8.30.1 git --redact /repo
+
+  betterleaks:
+    name: Betterleaks Git history
+    runs-on: ubuntu-latest
+    if: github.event.deleted != true
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Resolve changed commits
+        id: revision
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            base=$(git merge-base "$PR_BASE" HEAD)
+          elif [[ "$PUSH_BEFORE" =~ ^[0-9a-f]{40}$ ]] && [[ ! "$PUSH_BEFORE" =~ ^0+$ ]] && git cat-file -e "$PUSH_BEFORE^{commit}" 2>/dev/null; then
+            base="$PUSH_BEFORE"
+          else
+            base=$(git merge-base HEAD "origin/$DEFAULT_BRANCH" 2>/dev/null || true)
+            if [[ -z "$base" || "$base" == "$(git rev-parse HEAD)" ]]; then
+              base=$(git rev-parse HEAD^ 2>/dev/null || true)
+            fi
+          fi
+          echo "range=${base:+$base..}HEAD" >> "$GITHUB_OUTPUT"
+      - name: Betterleaks on changed commits
+        if: steps.revision.outputs.range != ''
+        env:
+          REVISION_RANGE: ${{ steps.revision.outputs.range }}
+        run: |
+          docker run --rm -v "$PWD:/repo:ro" ghcr.io/betterleaks/betterleaks:v2.0.0-rc.16 git /repo --revision="$REVISION_RANGE" --redact
+      - name: Betterleaks full history audit
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        run: |
+          docker run --rm -v "$PWD:/repo:ro" ghcr.io/betterleaks/betterleaks:v2.0.0-rc.16 git /repo --redact
+
+  semgrep:
+    name: Semgrep SAST
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Scan source
+        run: |
+          docker run --rm -v "$PWD:/src:ro" -w /src semgrep/semgrep:1.189.0 semgrep scan --config p/security-audit --error .
+
+  codeql:
+    name: CodeQL JavaScript
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: github/codeql-action/init@v4
+        with:
+          languages: javascript-typescript
+          build-mode: none
+          queries: security-extended
+      - uses: github/codeql-action/analyze@v4
+
+  dependency-check:
+    name: OWASP Dependency-Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install dependencies without lifecycle scripts
+        run: npm ci --ignore-scripts
+      - name: Prepare report directory
+        run: mkdir -p dependency-check-report
+      - name: Scan installed npm dependencies
+        run: |
+          docker run --rm \
+            -v "$PWD:/src:ro" \
+            -v "$PWD/dependency-check-report:/report" \
+            owasp/dependency-check-action:latest \
+            --project programa-cajas \
+            --scan /src/package-lock.json \
+            --scan /src/node_modules \
+            --suppression /src/security/dependency-check-suppressions.xml \
+            --format HTML \
+            --out /report \
+            --failOnCVSS 7 \
+            --noupdate
+      - name: Upload dependency report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dependency-check-report
+          path: dependency-check-report/
+          if-no-files-found: ignore
+          retention-days: 7

@@ -15,6 +15,7 @@ const {
     numeroPositivo,
     numeroNoNegativo
 } = require('./db');
+const { randomUUID } = require('node:crypto');
 const { obtenerUsuarioPorId, esRolAdministrativo } = require('./auth.repo');
 const { prorratearDescuentoTicket } = require('../domain/costos');
 const { validarFormatoFechaYYYYMMDD } = require('../domain/fechas');
@@ -101,8 +102,24 @@ async function registrarVentaCompleta(
 
     // 1. Validar ítems y agrupar por (productoId + modificadores) sumando cantidades
     const mapaItemsAgrupados = agruparItemsVenta(items);
+    const claveVenta = opcionesExtra?.claveVenta || null;
+    if (claveVenta && !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(claveVenta)) {
+        throw new Error('Clave de venta inválida.');
+    }
 
     return await enTransaccion(async () => {
+        if (claveVenta) {
+            await runQuery('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [claveVenta]);
+            const existente = await getQuery(`SELECT id, monto, metodo_pago, monto_efectivo, monto_qr,
+                cambio, tipo_comprobante, nro_factura FROM movimientos WHERE clave_venta = $1`, [claveVenta]);
+            if (existente) return {
+                movimientoId: existente.id, montoTotal: existente.monto,
+                metodoPago: existente.metodo_pago, montoEfectivo: existente.monto_efectivo,
+                montoQr: existente.monto_qr, cambio: existente.cambio,
+                tipoComprobante: existente.tipo_comprobante, nroFactura: existente.nro_factura,
+                repetida: true
+            };
+        }
         const operador = await obtenerUsuarioPorId(usuarioId);
         if (!operador) {
             throw new Error('El usuario que intenta registrar la venta no existe o está inactivo.');
@@ -357,9 +374,7 @@ async function registrarVentaCompleta(
         const clienteRazonSocial = opcionesExtra?.clienteRazonSocial && String(opcionesExtra.clienteRazonSocial).trim() !== ''
             ? String(opcionesExtra.clienteRazonSocial).trim()
             : null;
-        const nroFactura = opcionesExtra?.nroFactura && String(opcionesExtra.nroFactura).trim() !== ''
-            ? String(opcionesExtra.nroFactura).trim()
-            : null;
+        const nroFactura = null; // Solo el proveedor puede asignar el número fiscal.
         const tipoDocumento = conFactura ? (opcionesExtra?.clienteTipoDocumento || null) : null;
         if (conFactura && tipoDocumento && !['NIT', 'CI', 'EXCEPCION'].includes(tipoDocumento)) {
             throw new Error('Tipo de documento del comprador inválido.');
@@ -392,11 +407,11 @@ async function registrarVentaCompleta(
                 monto_recibido, cambio,
                 tipo_comprobante, nro_factura, cliente_nit_ci, cliente_razon_social,
                 cliente_tipo_documento, cliente_complemento, cliente_correo, cliente_excepcion_identificacion, motivo_descuento,
-                regimen_tributario, iva_porcentaje, it_porcentaje, iva_monto, it_monto,
+                regimen_tributario, iva_porcentaje, it_porcentaje, iva_monto, it_monto, iva_modo,
                 descripcion, estado,
-                canal_venta, datos_entrega, referencia_externa
+                canal_venta, datos_entrega, referencia_externa, clave_venta
              )
-             VALUES ($1, $2, 'ingreso', 'venta', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, 'completado', $27, $28, $29) RETURNING id`,
+             VALUES ($1, $2, 'ingreso', 'venta', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, 'completado', $28, $29, $30, $31) RETURNING id`,
             [
                 cajaId,
                 operador.id,
@@ -423,13 +438,22 @@ async function registrarVentaCompleta(
                 snapshotFiscal.itPorcentaje,
                 snapshotFiscal.ivaMonto,
                 snapshotFiscal.itMonto,
+                configNegocio?.iva_modo || 'incluido',
                 descripcion.trim(),
                 canalVenta,
                 datosEntrega,
-                referenciaExterna
+                referenciaExterna,
+                claveVenta
             ]
         );
         const movimientoId = resMov.lastID;
+        if (conFactura) {
+            await runQuery(
+                `INSERT INTO solicitudes_fiscales (movimiento_id, proveedor, idempotencia)
+                 VALUES ($1, $2, $3)`,
+                [movimientoId, configNegocio?.proveedor_fiscal || 'pendiente_configuracion', randomUUID()]
+            );
+        }
 
         // 8. Insertar fuente de verdad del dinero: movimientos_pagos
         if (metodoPago === 'efectivo') {
@@ -893,12 +917,14 @@ async function anularMovimientoConPermiso(adminId, movimientoId, motivoAnulacion
 
 async function obtenerMovimientosCaja(cajaId) {
     return await allQuery(
-        `SELECT m.*,
+        `SELECT m.*, sf.estado AS estado_emision, sf.url_comprobante,
+                sf.iva_proveedor, sf.iva_diferencia, sf.ultimo_error AS error_fiscal,
                 ${fechaLocal('m.fecha_hora')} as fecha_hora,
                 ${fechaLocal('m.fecha_anulacion')} as fecha_anulacion,
                 u.nombre as usuario_nombre,
                 ua.nombre as anulado_por_nombre
          FROM movimientos m
+         LEFT JOIN solicitudes_fiscales sf ON sf.movimiento_id = m.id
          LEFT JOIN usuarios u ON m.usuario_id = u.id
          LEFT JOIN usuarios ua ON m.anulado_por = ua.id
          WHERE m.caja_id = $1

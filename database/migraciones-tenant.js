@@ -819,6 +819,116 @@ const migraciones = [
             CREATE TRIGGER movimientos_historia_v11 BEFORE UPDATE OR DELETE ON movimientos
                 FOR EACH ROW EXECUTE FUNCTION auditar_movimiento_v11();
         `
+    },
+    {
+        version: 12,
+        sql: `
+            -- La integración se habilita por negocio; las bases sin facturación no generan trabajo fiscal.
+            ALTER TABLE configuracion_negocio
+                ADD COLUMN iva_modo TEXT NOT NULL DEFAULT 'incluido'
+                    CHECK (iva_modo IN ('incluido', 'separado')),
+                ADD COLUMN proveedor_fiscal TEXT,
+                ADD COLUMN proveedor_fiscal_habilitado BOOLEAN NOT NULL DEFAULT FALSE,
+                ADD COLUMN modalidad_fiscal_autorizada BOOLEAN NOT NULL DEFAULT FALSE,
+                ADD COLUMN actividad_economica_sin TEXT,
+                ADD COLUMN sucursal_fiscal INTEGER NOT NULL DEFAULT 0,
+                ADD COLUMN punto_venta_fiscal INTEGER NOT NULL DEFAULT 0;
+            ALTER TABLE movimientos ADD COLUMN iva_modo TEXT NOT NULL DEFAULT 'incluido'
+                CHECK (iva_modo IN ('incluido', 'separado'));
+            ALTER TABLE movimientos ADD COLUMN clave_venta UUID;
+            CREATE UNIQUE INDEX movimientos_clave_venta_uq ON movimientos (clave_venta)
+                WHERE clave_venta IS NOT NULL;
+            ALTER TABLE productos
+                ADD COLUMN codigo_producto_fiscal TEXT,
+                ADD COLUMN codigo_sin INTEGER,
+                ADD COLUMN unidad_medida_sin INTEGER;
+
+            CREATE TABLE solicitudes_fiscales (
+                id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                movimiento_id BIGINT NOT NULL UNIQUE REFERENCES movimientos(id) ON DELETE RESTRICT,
+                proveedor TEXT NOT NULL,
+                idempotencia TEXT NOT NULL UNIQUE,
+                estado TEXT NOT NULL DEFAULT 'pendiente'
+                    CHECK (estado IN ('pendiente', 'incierta', 'rechazada', 'emitida', 'anulada',
+                        'simulada', 'simulada_anulada')),
+                proveedor_documento_id TEXT,
+                estado_proveedor TEXT,
+                cuf TEXT,
+                numero_fiscal TEXT,
+                fiscal_ambito TEXT,
+                fecha_emision TIMESTAMPTZ,
+                url_comprobante TEXT,
+                monto_proveedor NUMERIC(14, 2),
+                iva_proveedor NUMERIC(14, 2),
+                iva_diferencia NUMERIC(14, 2),
+                ultimo_error TEXT,
+                ultimo_intento TIMESTAMPTZ,
+                bloqueo_hasta TIMESTAMPTZ,
+                creado_en TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                actualizado_en TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE UNIQUE INDEX solicitudes_fiscales_cuf_uq ON solicitudes_fiscales (btrim(cuf))
+                WHERE cuf IS NOT NULL AND btrim(cuf) <> '';
+            CREATE UNIQUE INDEX solicitudes_fiscales_numero_uq
+                ON solicitudes_fiscales (btrim(fiscal_ambito), btrim(numero_fiscal))
+                WHERE fiscal_ambito IS NOT NULL AND numero_fiscal IS NOT NULL;
+            CREATE INDEX solicitudes_fiscales_estado_idx ON solicitudes_fiscales (estado, id)
+                WHERE estado IN ('pendiente', 'incierta', 'rechazada');
+
+            CREATE TABLE intentos_fiscales (
+                id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                solicitud_id BIGINT NOT NULL REFERENCES solicitudes_fiscales(id) ON DELETE RESTRICT,
+                operacion TEXT NOT NULL,
+                idempotencia TEXT NOT NULL,
+                resultado TEXT NOT NULL CHECK (resultado IN ('iniciado', 'incierto', 'rechazado', 'confirmado')),
+                codigo_http INTEGER,
+                detalle TEXT,
+                creado_en TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                terminado_en TIMESTAMPTZ
+            );
+            CREATE INDEX intentos_fiscales_solicitud_idx ON intentos_fiscales (solicitud_id, id);
+
+            CREATE TABLE ajustes_fiscales (
+                id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                solicitud_id BIGINT NOT NULL REFERENCES solicitudes_fiscales(id) ON DELETE RESTRICT,
+                tipo TEXT NOT NULL CHECK (tipo IN ('anulacion', 'nota_credito', 'nota_debito')),
+                idempotencia TEXT NOT NULL UNIQUE,
+                estado TEXT NOT NULL DEFAULT 'pendiente'
+                    CHECK (estado IN ('pendiente', 'incierta', 'rechazada', 'emitida', 'simulada')),
+                cuf TEXT,
+                numero_fiscal TEXT,
+                proveedor_documento_id TEXT,
+                motivo TEXT,
+                monto NUMERIC(14, 2),
+                respuesta JSONB,
+                creado_en TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                actualizado_en TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE INDEX ajustes_fiscales_solicitud_idx ON ajustes_fiscales (solicitud_id, id);
+
+            -- Los documentos anteriores se conservan. La identidad v11 señala los confirmados.
+            INSERT INTO solicitudes_fiscales (movimiento_id, proveedor, idempotencia, estado,
+                cuf, numero_fiscal, fiscal_ambito)
+            SELECT id, 'historico', 'historico-' || id,
+                CASE WHEN fiscal_ambito IS NOT NULL AND btrim(fiscal_ambito) NOT IN ('', '0')
+                    AND nro_factura IS NOT NULL AND btrim(nro_factura) NOT IN ('', '0')
+                    AND cuf_autorizacion IS NOT NULL AND btrim(cuf_autorizacion) NOT IN ('', '0')
+                    THEN 'emitida' ELSE 'pendiente' END,
+                CASE WHEN fiscal_ambito IS NOT NULL AND btrim(fiscal_ambito) NOT IN ('', '0')
+                    AND nro_factura IS NOT NULL AND btrim(nro_factura) NOT IN ('', '0')
+                    AND cuf_autorizacion IS NOT NULL AND btrim(cuf_autorizacion) NOT IN ('', '0')
+                    THEN btrim(cuf_autorizacion) END,
+                CASE WHEN fiscal_ambito IS NOT NULL AND btrim(fiscal_ambito) NOT IN ('', '0')
+                    AND nro_factura IS NOT NULL AND btrim(nro_factura) NOT IN ('', '0')
+                    AND cuf_autorizacion IS NOT NULL AND btrim(cuf_autorizacion) NOT IN ('', '0')
+                    THEN btrim(nro_factura) END,
+                CASE WHEN fiscal_ambito IS NOT NULL AND btrim(fiscal_ambito) NOT IN ('', '0')
+                    AND nro_factura IS NOT NULL AND btrim(nro_factura) NOT IN ('', '0')
+                    AND cuf_autorizacion IS NOT NULL AND btrim(cuf_autorizacion) NOT IN ('', '0')
+                    THEN btrim(fiscal_ambito) END
+            FROM movimientos WHERE tipo = 'ingreso' AND tipo_comprobante = 'factura'
+                AND EXISTS (SELECT 1 FROM configuracion_negocio WHERE id = 1 AND emite_factura = 1);
+        `
     }
 ];
 

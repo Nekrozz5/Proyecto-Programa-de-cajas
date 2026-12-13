@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { registrarVentaAction } from '../../../server/actions/ventas.actions';
 import { useCaja } from '../_context/CajaContext';
 import {
@@ -64,7 +64,6 @@ export default function ModalCobro({
     const [cambioManual, setCambioManual] = useState('');
     const [descripcionVenta, setDescripcionVenta] = useState('Venta en mostrador');
     const [conFacturaVenta, setConFacturaVenta] = useState(false);
-    const [nroFacturaVenta, setNroFacturaVenta] = useState('');
     const [nitClienteVenta, setNitClienteVenta] = useState('');
     const [razonSocialVenta, setRazonSocialVenta] = useState('');
     const [tipoDocumentoCliente, setTipoDocumentoCliente] = useState('CI');
@@ -73,6 +72,7 @@ export default function ModalCobro({
     const [motivoExcepcion, setMotivoExcepcion] = useState('');
     const [motivoDescuento, setMotivoDescuento] = useState('');
     const [guardando, setGuardando] = useState(false);
+    const claveVentaRef = useRef(null);
     const [errorLocal, setErrorLocal] = useState(null);
     const [sesionExpirada, setSesionExpirada] = useState(false);
     const [pinReconexion, setPinReconexion] = useState('');
@@ -213,7 +213,6 @@ export default function ModalCobro({
         setDireccionEntrega('');
         setTelefonoEntrega('');
         setConFacturaVenta(false);
-        setNroFacturaVenta('');
         setNitClienteVenta('');
         setRazonSocialVenta('');
         setDescripcionVenta('Venta en mostrador');
@@ -282,7 +281,6 @@ export default function ModalCobro({
                 cambioEntregado: (metodoPago === 'efectivo' || metodoPago === 'mixto') ? Number(cambioQueSaleDeCaja) : 0,
                 conFactura: conFacturaVenta,
                 tipoComprobante: conFacturaVenta ? 'factura' : 'recibo',
-                nroFactura: conFacturaVenta && nroFacturaVenta.trim() !== '' ? nroFacturaVenta.trim() : null,
                 clienteNitCi: conFacturaVenta && nitClienteVenta.trim() !== '' ? nitClienteVenta.trim() : null,
                 clienteRazonSocial: conFacturaVenta && razonSocialVenta.trim() !== '' ? razonSocialVenta.trim() : null,
                 clienteTipoDocumento: conFacturaVenta ? tipoDocumentoCliente : null,
@@ -296,6 +294,8 @@ export default function ModalCobro({
                 referenciaExterna: referenciaExternaPayload
             };
 
+            claveVentaRef.current ||= crypto.randomUUID();
+            payload.claveVenta = claveVentaRef.current;
             const res = await registrarVentaAction(payload);
             if (!res.ok) {
                 const esErrorSesion = res.status === 401 ||
@@ -312,6 +312,7 @@ export default function ModalCobro({
             }
 
             resetearFormularioCobro();
+            claveVentaRef.current = null;
             onVentaExitosa?.(res.data.venta);
             onClose?.();
         } catch (err) {
@@ -859,18 +860,7 @@ export default function ModalCobro({
                                         onChange={(e) => setNitClienteVenta(e.target.value)}
                                         className="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-xs bg-white focus:outline-hidden focus:ring-2 focus:ring-sky-400"
                                     />
-                                    <div className="flex flex-col gap-0.5">
-                                        <div className="flex items-center justify-between px-0.5">
-                                            <span className="text-[10px] text-slate-500">N° fiscal asignado por proveedor:</span>
-                                        </div>
-                                        <input
-                                            type="text"
-                                            placeholder="Solo si el proveedor ya lo asignó"
-                                            value={nroFacturaVenta}
-                                            onChange={(e) => setNroFacturaVenta(e.target.value)}
-                                            className="w-full px-3 py-1.5 rounded-lg border border-slate-300 text-xs bg-white focus:outline-hidden focus:ring-2 focus:ring-sky-400 font-semibold text-slate-800"
-                                        />
-                                    </div>
+                                    <p className="text-xs text-amber-700">La solicitud fiscal queda pendiente hasta recibir CUF y número del proveedor. Un recibo interno no reemplaza la factura fiscal.</p>
                                     <input
                                         type="text"
                                         placeholder="Nombre / Razón Social del cliente"

@@ -1,6 +1,17 @@
 # Checklist de Pruebas Funcionales y de Concurrencia
 
-Lista de verificación manual para validar arranque, seguridad, control de caja, stock atómico, arqueo ciego, recetas, modificadores, combos, régimen fiscal, pagos mixtos, Kardex único de insumos, anulaciones, multicaja, reportes y notificaciones en AWS.
+Lista de verificación manual para validar arranque, seguridad, control de caja, stock atómico, arqueo ciego, recetas, modificadores, combos, régimen fiscal, pagos mixtos, Kardex único de insumos, anulaciones, multicaja, reportes y notificaciones.
+
+La migración v12 y el adaptador Factura.bo están en el checkout; su simulación local no acredita emisión fiscal real. Consulta [Contabilidad D v12](CONTABILIDAD_D_V12.md) para las verificaciones pendientes con SIAT piloto. Las pruebas con proveedor requieren una clave propia de cada colaborador según [Colaboración](COLABORACION.md).
+
+## Facturación externa v12: casos pendientes de cierre
+
+- [ ] Sin credencial propia o con proveedor deshabilitado, la venta conserva su solicitud `pendiente` y no envía tráfico a Factura.bo.
+- [ ] En sandbox `mock` local, la solicitud queda `simulada` y el movimiento no recibe CUF ni número fiscal confirmado.
+- [ ] Con una cuenta conectada al SIAT piloto, comprobar coincidencia del NIT, importe, ámbito, número, CUF y estado antes de marcar `emitida`.
+- [ ] Probar timeout, 409, rechazo y reintento sin duplicar facturas; conciliar los estados `incierta` y `rechazada`.
+- [ ] Verificar anulación fiscal y la separación respecto de la anulación interna; cerrar homologación de notas antes de habilitarlas.
+- [ ] Aplicar v12 y restaurar respaldos en dos bases aisladas; luego verificar el alcance para cada negocio existente y nuevo.
 
 ## Suite automatizada sobre PostgreSQL
 

@@ -8,9 +8,26 @@ import {
     registrarEgreso,
     registrarIngresoEfectivo
 } from '../repositories/ventas.repo';
+import { procesarSolicitudFiscal, anularFacturaFiscal } from '../fiscal/emision';
 
 const ROLES_OPERADORES = ['user', 'admin', 'propietario', 'developer'];
 const ROLES_ADMIN = ['admin', 'propietario', 'developer'];
+
+export async function reintentarFacturaFiscalAction(movimientoId) {
+    return ejecutarAction(ROLES_ADMIN, async () => {
+        const resultado = await procesarSolicitudFiscal(Number(movimientoId));
+        revalidatePath('/admin');
+        return resultado;
+    });
+}
+
+export async function anularFacturaFiscalAction(datos) {
+    return ejecutarAction(ROLES_ADMIN, async () => {
+        const resultado = await anularFacturaFiscal(Number(datos.movimientoId), datos.motivo);
+        revalidatePath('/admin');
+        return resultado;
+    });
+}
 
 /**
  * Registra una venta completa con descuento atómico de inventario, soporte mixto (efectivo/QR) y snapshot fiscal.
@@ -38,7 +55,7 @@ export async function registrarVentaAction(datos) {
                 : 0,
             conFactura: Boolean(datos.conFactura),
             tipoComprobante: datos.tipoComprobante || (datos.conFactura ? 'factura' : 'recibo'),
-            nroFactura: datos.nroFactura || null,
+            nroFactura: null,
             cufAutorizacion: datos.cufAutorizacion || null,
             clienteNitCi: datos.clienteNitCi || null,
             clienteRazonSocial: datos.clienteRazonSocial || null,
@@ -46,7 +63,8 @@ export async function registrarVentaAction(datos) {
             clienteComplemento: datos.clienteComplemento || null,
             clienteCorreo: datos.clienteCorreo || null,
             clienteExcepcionIdentificacion: datos.clienteExcepcionIdentificacion || null,
-            motivoDescuento: datos.motivoDescuento || null
+            motivoDescuento: datos.motivoDescuento || null,
+            claveVenta: datos.claveVenta || null
         };
 
         const resultado = await registrarVentaCompleta(
@@ -60,6 +78,14 @@ export async function registrarVentaAction(datos) {
             opcionesExtra
         );
 
+        if (resultado.tipoComprobante === 'factura') {
+            try {
+                resultado.estadoFiscal = await procesarSolicitudFiscal(resultado.movimientoId);
+            } catch {
+                // La venta ya quedó confirmada. La solicitud conserva estado incierto/pending.
+                resultado.estadoFiscal = { estado: 'incierta', motivo: 'Revisar el estado fiscal de esta venta.' };
+            }
+        }
         revalidatePath('/caja');
         revalidatePath('/admin');
         return { venta: resultado };

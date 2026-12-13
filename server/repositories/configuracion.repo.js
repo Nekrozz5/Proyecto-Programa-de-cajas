@@ -267,12 +267,65 @@ async function guardarConfiguracionContable(adminId, config) {
     );
 }
 
+async function guardarConfiguracionProveedorFiscal(adminId, config) {
+    const ejecutor = await obtenerUsuarioPorId(adminId);
+    if (!ejecutor || !['propietario', 'developer'].includes(ejecutor.rol)) {
+        throw new Error('Solo el propietario puede configurar el proveedor fiscal.');
+    }
+    const habilitado = config.habilitado === true;
+    const nit = String(config.nitNegocio || '').trim();
+    const actividad = String(config.actividadEconomica || '').trim();
+    const sucursal = Number(config.sucursal);
+    const punto = Number(config.puntoVenta);
+    if (habilitado && (!/^\d{5,15}$/.test(nit) || !/^\d{4,12}$/.test(actividad)
+        || !config.modalidadAutorizada || !Number.isSafeInteger(sucursal) || sucursal < 0
+        || !Number.isSafeInteger(punto) || punto < 0)) {
+        throw new Error('Complete NIT, actividad SIN, sucursal, punto de venta y autorización de modalidad.');
+    }
+    const actual = await obtenerConfiguracionNegocio();
+    if (habilitado && (actual.regimen_tributario !== 'regimen_general' || Number(actual.emite_factura) !== 1)) {
+        throw new Error('El proveedor fiscal solo puede habilitarse en Régimen General con facturación.');
+    }
+    if (habilitado && actual.nit_negocio !== nit) throw new Error('El NIT debe coincidir con la configuración contable.');
+    return actualizarConfiguracionSingleton(
+        `UPDATE configuracion_negocio SET proveedor_fiscal = $1,
+            proveedor_fiscal_habilitado = $2, modalidad_fiscal_autorizada = $3,
+            actividad_economica_sin = $4, sucursal_fiscal = $5, punto_venta_fiscal = $6
+         WHERE id = 1`,
+        [habilitado ? 'facturabo' : null, habilitado, Boolean(config.modalidadAutorizada),
+            actividad || null, Number.isSafeInteger(sucursal) ? sucursal : 0,
+            Number.isSafeInteger(punto) ? punto : 0], adminId
+    );
+}
+
+async function guardarCodigoFiscalProducto(adminId, datos) {
+    const ejecutor = await obtenerUsuarioPorId(adminId);
+    if (!ejecutor || !esRolAdministrativo(ejecutor.rol)) throw new Error('Permiso denegado.');
+    const id = Number(datos.productoId);
+    const codigo = String(datos.codigoProducto || '').trim();
+    const codigoSin = Number(datos.codigoSin);
+    const unidadSin = Number(datos.unidadSin);
+    if (!Number.isSafeInteger(id) || id < 1 || !codigo || codigo.length > 80 ||
+        !Number.isSafeInteger(codigoSin) || codigoSin < 1 || !Number.isSafeInteger(unidadSin) || unidadSin < 1) {
+        throw new Error('Código de producto, código SIN y unidad SIN válidos son obligatorios.');
+    }
+    return enTransaccion(async () => {
+        const producto = await getQuery(`UPDATE productos SET codigo_producto_fiscal = $2,
+            codigo_sin = $3, unidad_medida_sin = $4 WHERE id = $1 RETURNING id, nombre`,
+        [id, codigo, codigoSin, unidadSin]);
+        if (!producto) throw new Error('Producto no encontrado.');
+        return producto;
+    });
+}
+
 module.exports = {
     sistemaEstaInstalado,
     obtenerConfiguracionNegocio,
     guardarConfiguracionNegocio,
     actualizarConfiguracionNegocio,
     guardarConfiguracionContable,
+    guardarConfiguracionProveedorFiscal,
+    guardarCodigoFiscalProducto,
     obtenerConfiguracionSmtp,
     guardarConfiguracionSmtp,
     listarDestinatariosNotificaciones,

@@ -17,16 +17,16 @@ forman parte del producto común. El nombre de un negocio piloto o de prueba
 solo identifica dónde se verificó una migración.
 
 ```text
-Cliente → Cloudflare DNS → Cloudflare Tunnel → cloudflared en ECS → Next.js
-                                                                     │
-                                                                     ▼
-                                                           RDS PostgreSQL privado
-                                                           ├─ control_plane
-                                                           └─ base operativa del tenant
+Desarrollo: navegador → subdominio .localhost → Next.js → PostgreSQL local
+                                                   ├─ control_plane
+                                                   └─ base operativa del tenant
+
+Cloud previsto: navegador → ingreso HTTPS validado → Next.js en ECS → RDS privado
+                                                             ├─ control_plane
+                                                             └─ base operativa del tenant
 ```
 
-En el corte público, `cloudflared` reenviará a Next.js en la misma tarea y
-preservará el encabezado `Host` para resolver el tenant por subdominio.
+Cloudflare Tunnel con `cloudflared` es una opción de ingreso prevista para el corte público; no se da por desplegada ni validada aquí. Si se usa, debe preservar `Host` para resolver el tenant por subdominio. El flujo de petición y sesión se muestra en [Esquema de funcionamiento](ESQUEMA_FUNCIONAMIENTO.md).
 
 ## Niveles de aislamiento
 

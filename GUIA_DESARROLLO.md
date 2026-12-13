@@ -42,7 +42,9 @@ El Backend gestiona las transacciones, la integridad de los datos, el cálculo d
 | **`server/domain/`** | **Reglas de Negocio Puras** | Lógica financiera desacoplada: cálculo de Costo Promedio Ponderado (`costos.js`), snapshot tributario e impuestos IVA/IT (`fiscal.js`). |
 | **`server/repositories/`**| **Consultas SQL** | Consultas SQL parametrizadas a la base de datos (`ventas.repo.js`, `catalogo.repo.js`, `cajas.repo.js`, `inventario.repo.js`, etc.). |
 | **`server/lib/`** | **Infraestructura Técnica** | Seguridad de contraseñas (`bcryptjs`), sesiones JWT con HttpOnly (`sesion.js`), validación de secretos (`secretos.js`) y envío SMTP de correos (`mailer.js`). |
-| **`app/api/`** | **Rutas REST Tradicionales** | Endpoints HTTP convencionales para operaciones que requieren streaming de archivos: descarga de Excel de 10 hojas (`app/api/reportes/route.js`), etc. |
+| **`app/api/`** | **Route Handlers HTTP** | Autenticación, estado de caja, configuración, salud y exportación del Excel de 9 hojas (`app/api/reportes/route.js`). |
+| **`server/tenancy/`** | **Aislamiento por negocio** | Resuelve el tenant desde el host o la sesión y selecciona su base PostgreSQL. |
+| **`server/fiscal/`** | **Proveedor fiscal** | Adaptador Factura.bo y conciliación de solicitudes de factura después del commit de la venta. |
 
 ---
 
@@ -84,6 +86,8 @@ El Frontend es todo lo visual que se ejecuta en el navegador o en la ventana del
 ---
 
 ## ⚠️ Reglas de Oro para Colaboradores
+
+Para el flujo completo, consulta [el esquema de funcionamiento](docs/ESQUEMA_FUNCIONAMIENTO.md). Cada colaborador debe configurar [su propio entorno y credenciales](docs/COLABORACION.md); las pruebas `mock` de Factura.bo no validan producción.
 
 1. **Toda escritura en Base de Datos va dentro de `transaccion()`:**
    Cualquier Server Action que inserte o actualice datos debe usar la función `transaccion(async (dbTx) => { ... })` para evitar inconsistencias de inventario o dinero.

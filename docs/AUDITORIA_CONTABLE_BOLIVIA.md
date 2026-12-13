@@ -1,9 +1,11 @@
 # Auditoría contable y tributaria de Bolivia — fase A
 
+> Documento de diagnóstico y propuesta histórica. La v10 y v11 se implementaron; el adaptador y esquema v12 ya están en el checkout, con validación fiscal real pendiente. Para el estado vigente, consulta [Contabilidad B](CONTABILIDAD_B_V10.md) y [Contabilidad D v12](CONTABILIDAD_D_V12.md).
+
 **Estado posterior:** este documento conserva los hallazgos y propuestas de
 la fase A. La fase B / v10 se implementó como corrección general para todos los
 negocios y se documenta en [CONTABILIDAD_B_V10.md](CONTABILIDAD_B_V10.md).
-Las fases C (reportes) y D (API externa de facturación) siguen pendientes.
+Al momento de esta auditoría, las fases C (reportes) y D (API externa de facturación) estaban pendientes. La v12 ya incorpora el adaptador y el esquema; la validación externa y el cierre contable de esas fases aún requieren trabajo.
 Las referencias a «migración tenant» describen una base separada por negocio,
 no una función exclusiva de uno de ellos.
 

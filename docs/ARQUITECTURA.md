@@ -2,6 +2,8 @@
 
 Este documento describe la arquitectura del sistema POS y Control de Cajas en AWS. Incluye la persistencia exclusiva en PostgreSQL, el esquema de migraciones, el modelo de seguridad y los flujos de caja, inventario, fiscalidad y reportes.
 
+El flujo de extremo a extremo y el estado de la migración fiscal v12 están resumidos en [Esquema de funcionamiento](ESQUEMA_FUNCIONAMIENTO.md). Las secciones de AWS describen la arquitectura prevista; para resultados de despliegue consulta la evidencia fechada, no los infieras del código.
+
 ---
 
 ## 1. Stack Tecnológico
@@ -105,6 +107,8 @@ El sistema implementa una arquitectura en capas limpias que separa la interfaz v
 │   │   ├── mailer.js                 # Generación y despacho asíncrono de reportes por correo
 │   │   ├── secretos.js               # Validación estricta de variables de entorno y claves
 │   │   └── sesion.js                 # JWT, cookies HttpOnly, rate limiting dual e INSTANCE_BOOT_ID
+│   ├── fiscal/                       # Adaptador Factura.bo y conciliación de solicitudes
+│   ├── tenancy/                      # Resolución, contexto y conexión del negocio
 │   └── queries.js                    # Fachada y barrel retrocompatible
 ├── database/
 │   ├── postgres.js                   # Pools de conexión PostgreSQL por URL
@@ -146,7 +150,7 @@ El sistema implementa una arquitectura en capas limpias que separa la interfaz v
 
 - `database/postgres.js` mantiene un pool por URL. `CONTROL_DATABASE_URL` apunta al registro de tenants y `TENANT_DATABASE_URLS_JSON` resuelve la conexión operativa por UUID o slug.
 - `database/migraciones-control.js` prepara `control_tenants`. `database/migraciones-tenant.js` aplica las versiones pendientes en cada base operativa. El DDL y las entradas en `schema_migrations` se confirman en una misma transacción.
-- Las migraciones operativas definen un esquema común para todos los negocios. El aislamiento por base determina dónde se ejecutan; no crea funciones distintas por negocio. La [v10 contable](CONTABILIDAD_B_V10.md) añade integridad histórica y datos fiscales básicos a ese esquema común.
+- Las migraciones operativas definen un esquema común para todos los negocios. El aislamiento por base determina dónde se ejecutan; no crea funciones distintas por negocio. La [v10 y v11 contables](CONTABILIDAD_B_V10.md) añaden integridad histórica y confirmación fiscal; la [v12](CONTABILIDAD_D_V12.md) añade solicitudes e intentos fiscales. El código no demuestra que cada base desplegada ya tenga v12.
 - El esquema operativo reúne configuración, usuarios y dispositivos POS, cajas y turnos, catálogo y recetas, ventas y pagos, Kardex de insumos, presentaciones y vencimiento informativo, fiscalidad, SMTP y notificaciones. PostgreSQL aplica las claves foráneas, restricciones e índices de las migraciones.
 - `npm run provision:tenant -- <slug>` ejecuta las migraciones e inicializa el negocio registrado. Después de confirmar la base operativa, actualiza la versión en el registro central.
 - Los reportes agrupan los instantes de PostgreSQL por día en `America/La_Paz`. El aislamiento y la resolución de conexiones se detallan en [Arquitectura multi-negocio](ARQUITECTURA_MULTI_TENANT.md).
@@ -175,7 +179,8 @@ El sistema implementa una arquitectura en capas limpias que separa la interfaz v
 ### C. Régimen tributario e integridad fiscal local
 - **Modalidades de Régimen:**
   - `simplificado_control_interno`: IVA = 0, IT = 0. Prohibición estricta de emitir facturas tanto en frontend como en backend.
-  - `regimen_general`: Alícuotas configurables (`iva_porcentaje = 13%`, `it_porcentaje = 3%`), base del IT configurable (`it_base = 'todas_las_ventas'` o `'solo_facturadas'`) y captura local de datos fiscales. La emisión confirmada por un proveedor externo sigue pendiente.
+  - `regimen_general`: Alícuotas configurables (`iva_porcentaje = 13%`, `it_porcentaje = 3%`), base del IT configurable (`it_base = 'todas_las_ventas'` o `'solo_facturadas'`) y captura local de datos fiscales. El adaptador Factura.bo está implementado, pero la prueba conectada al SIAT piloto y la habilitación de producción siguen pendientes.
+- **Emisión v12:** La venta y `solicitudes_fiscales` se confirman en la misma transacción. Luego se llama al proveedor con una clave propia del negocio. Una respuesta `mock` se guarda como `simulada`, sin confirmar factura fiscal; un timeout queda `incierta` para conciliación. Ver [Contabilidad D v12](CONTABILIDAD_D_V12.md).
 - **Inmutabilidad Tributaria (Snapshot Fiscal):** Cada venta y egreso congela sus parámetros fiscales (`regimen_tributario`, `iva_porcentaje`, `it_porcentaje`, `iva_monto`, `it_monto`) en la fila de `movimientos`.
 - **Datos para RCV Compras:** Las compras de mercadería e insumos registran `nro_autorizacion_cuf`, `codigo_control` y `tipo_compra`. La exportación actual es un borrador para revisión; la validación y conciliación fiscal corresponden a la fase C de la [auditoría contable](AUDITORIA_CONTABLE_BOLIVIA.md).
 
@@ -235,7 +240,7 @@ La configuración dinámica se mantiene por negocio. La contraseña guardada des
 ## 8. Operación Cloud en AWS y Producción
 
 - **Contenedor para ECS Fargate (`Dockerfile`):** El contenedor ejecuta Next.js directamente con Node.js. El rate limiting y `INSTANCE_BOOT_ID` residen en el proceso.
-- **Validación Estricta de Secretos en Arranque (`instrumentation.js` y `server/lib/secretos.js`):** Con `NODE_ENV=production`, el servidor valida que `SESSION_SECRET` (mínimo 32 caracteres aleatorios) y `DEVELOPER_PASSWORD` no sean valores por defecto ni marcadores de ejemplo antes de aceptar tráfico.
+- **Validación Estricta de Secretos en Arranque (`instrumentation.js` y `server/lib/secretos.js`):** Con `NODE_ENV=production`, el servidor exige un `SESSION_SECRET` válido (mínimo 32 caracteres) y rechaza valores de ejemplo de `DEVELOPER_PASSWORD` si la variable obsoleta está definida. La credencial developer se genera por negocio al aprovisionar.
 - **Operación detrás de Proxy Inverso / Balanceador AWS (Nginx / ALB / CloudFront):**
   - `TRUST_PROXY=true` habilita la lectura confiable de la IP real del cliente (`x-forwarded-for` / `x-real-ip`) para el rate limiting por IP.
   - Detección automática de protocolo HTTPS mediante `x-forwarded-proto` para cookies de sesión seguras.

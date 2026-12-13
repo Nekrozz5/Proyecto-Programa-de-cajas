@@ -2,7 +2,7 @@
 // SEED DE PRUEBA INTEGRAL: CAFETERÍA & BAKERY GOURMET (v16)
 // Puebla la base de datos con datos completos y coherentes para pruebas exhaustivas
 // utilizando el 100% de las funcionalidades del sistema:
-// - Régimen General con liquidación fiscal (IVA 13%, IT 3%, base configurable y facturas SIAT)
+// - Régimen General con liquidación fiscal local; las solicitudes no son facturas SIAT reales
 // - Respaldo fiscal SIAT RCV (CUF de autorización, código de control, tipo de compra)
 // - Estaciones multicaja física (Barra Principal y Terraza & Take Away) con turnos simultáneos
 // - Usuarios con perfiles diferenciados: Propietario(a), Admin y Cajeros
@@ -750,8 +750,8 @@ async function cargarDatos({ tenantId, password, pin }) {
         luciaId
     );
 
-    // Venta B: Venta por QR con FACTURA FISCAL (Snapshot IVA 13% e IT 3%)
-    console.log('       -> T1 Venta 2: QR con Factura Fiscal SIAT y cliente corporativo...');
+    // Venta B: solicitud fiscal local pendiente (Snapshot IVA 13% e IT 3%).
+    console.log('       -> T1 Venta 2: QR con solicitud fiscal pendiente y cliente corporativo...');
     const ventaFac = await queries.registrarVentaCompleta(
         turno1Id,
         [
@@ -776,19 +776,12 @@ async function cargarDatos({ tenantId, password, pin }) {
         {
             tipoComprobante: 'factura',
             conFactura: true,
-            nroFactura: '101',
-            cufAutorizacion: 'CUF-CAF-88492019-2026',
-            codigoControl: '5F-2A-88',
             clienteNitCi: '4839201019',
-            clienteRazonSocial: 'Importadora Andina S.R.L.'
+            clienteRazonSocial: 'Importadora Andina S.R.L.',
+            clienteTipoDocumento: 'NIT'
         }
     );
-    if (ventaFac && ventaFac.movimientoId) {
-        await run(
-            `UPDATE movimientos SET cuf_autorizacion = 'CUF-CAF-88492019-2026', codigo_control = '5F-2A-88' WHERE id = $1`,
-            [ventaFac.movimientoId]
-        );
-    }
+    if (!ventaFac?.movimientoId) throw new ErrorSeed('No se registró la solicitud fiscal de prueba.');
 
     // Venta C: Venta con PAGO MIXTO (Efectivo + QR) y DESCUENTO comercial prorrateado
     console.log('       -> T1 Venta 3: Pago Mixto (Efectivo + QR) con descuento comercial prorrateado...');
@@ -1079,41 +1072,7 @@ async function cargarDatos({ tenantId, password, pin }) {
         'Cierre final post-auditoría con reapertura formal'
     );
 
-    // Ajuste temporal realista de Turnos #1 y #2 a ayer distribuido en horarios de atención
-    console.log('    -> Sincronizando timestamps de turnos históricos para analíticas y Recharts...');
-    await run(
-        `UPDATE cajas
-         SET fecha_apertura = (((CURRENT_TIMESTAMP AT TIME ZONE 'America/La_Paz')::date - 1 + TIME '07:30:00') AT TIME ZONE 'America/La_Paz'),
-             fecha_cierre = (((CURRENT_TIMESTAMP AT TIME ZONE 'America/La_Paz')::date - 1 + TIME '16:00:00') AT TIME ZONE 'America/La_Paz')
-         WHERE id = $1`,
-        [turno1Id]
-    );
-    await run(
-        `UPDATE cajas
-         SET fecha_apertura = (((CURRENT_TIMESTAMP AT TIME ZONE 'America/La_Paz')::date - 1 + TIME '11:00:00') AT TIME ZONE 'America/La_Paz'),
-             fecha_cierre = (((CURRENT_TIMESTAMP AT TIME ZONE 'America/La_Paz')::date - 1 + TIME '20:30:00') AT TIME ZONE 'America/La_Paz')
-         WHERE id = $1`,
-        [turno2Id]
-    );
-
-    const movsT1 = await all(`SELECT id FROM movimientos WHERE caja_id = $1 ORDER BY id ASC`, [turno1Id]);
-    const horasT1 = ['08:15:00', '09:40:00', '11:20:00', '12:35:00', '13:50:00', '14:10:00', '14:45:00', '15:15:00'];
-    for (let i = 0; i < movsT1.length; i++) {
-        const hora = horasT1[i] || '15:30:00';
-        await run(`UPDATE movimientos SET fecha_hora = (((CURRENT_TIMESTAMP AT TIME ZONE 'America/La_Paz')::date - 1 + $1::time) AT TIME ZONE 'America/La_Paz') WHERE id = $2`, [hora, movsT1[i].id]);
-        await run(`UPDATE movimientos_insumos SET fecha_hora = (((CURRENT_TIMESTAMP AT TIME ZONE 'America/La_Paz')::date - 1 + $1::time) AT TIME ZONE 'America/La_Paz') WHERE movimiento_id = $2`, [hora, movsT1[i].id]);
-    }
-
-    const movsT2 = await all(`SELECT id FROM movimientos WHERE caja_id = $1 ORDER BY id ASC`, [turno2Id]);
-    const horasT2 = ['11:45:00', '13:10:00', '14:30:00', '16:00:00', '17:20:00', '19:15:00', '20:00:00'];
-    for (let i = 0; i < movsT2.length; i++) {
-        const hora = horasT2[i] || '20:15:00';
-        await run(`UPDATE movimientos SET fecha_hora = (((CURRENT_TIMESTAMP AT TIME ZONE 'America/La_Paz')::date - 1 + $1::time) AT TIME ZONE 'America/La_Paz') WHERE id = $2`, [hora, movsT2[i].id]);
-        await run(`UPDATE movimientos_insumos SET fecha_hora = (((CURRENT_TIMESTAMP AT TIME ZONE 'America/La_Paz')::date - 1 + $1::time) AT TIME ZONE 'America/La_Paz') WHERE movimiento_id = $2`, [hora, movsT2[i].id]);
-    }
-
-    // Fechas de compras e inventario inicial en anteayer
-    await run(`UPDATE movimientos_insumos SET fecha_hora = (((CURRENT_TIMESTAMP AT TIME ZONE 'America/La_Paz')::date - 2 + TIME '08:00:00') AT TIME ZONE 'America/La_Paz') WHERE movimiento_id IS NULL`);
+    // v10 protege los datos originales de caja y movimientos; se conservan las fechas de inserción.
 
     // 14. Turnos simultáneos ABIERTOS HOY (Caja 1 y Caja 2 en vivo)
     console.log('[13/14] Abriendo turnos simultáneos HOY para operación multicaja en vivo...');

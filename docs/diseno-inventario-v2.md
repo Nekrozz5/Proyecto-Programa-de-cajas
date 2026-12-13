@@ -1,5 +1,7 @@
 # Diseño de inventario v2
 
+> Registro histórico de diseño. Las migraciones 8 y 9 implementaron el saldo físico en `insumos`, las presentaciones y la retirada de lotes/directos. Las fases y pendientes de este documento reflejan la propuesta original, no el estado actual del código. Consulta [Esquema de funcionamiento](ESQUEMA_FUNCIONAMIENTO.md).
+
 **Registro de diseño histórico:** la nota de propuesta que sigue describe el
 estado anterior a las migraciones 8 y 9. El esquema vigente usa `insumos` como
 único saldo físico y vencimiento informativo, como resumen el [README](../README.md)
