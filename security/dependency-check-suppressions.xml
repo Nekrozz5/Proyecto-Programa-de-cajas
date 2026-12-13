@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<suppressions xmlns="https://jeremylong.github.io/DependencyCheck/dependency-suppression.1.4.xsd">
+  <suppress until="2027-03-13Z">
+    <notes><![CDATA[
+      exceljs 4.4.0 is used only to generate XLSX reports in the application.
+      Application code does not parse external workbooks, call addImage, or use
+      WorkbookReader/WorkbookWriter. These ten advisories affect those unused
+      paths. Reassess if the usage changes or a patched upstream release appears.
+      See docs/ESCANEOS_SEGURIDAD.md.
+    ]]></notes>
+    <packageUrl>pkg:npm/exceljs@4.4.0</packageUrl>
+    <cve>CVE-2026-128337</cve>
+    <cve>CVE-2026-128338</cve>
+    <cve>CVE-2026-128339</cve>
+    <cve>CVE-2026-128340</cve>
+    <cve>CVE-2026-128341</cve>
+    <cve>CVE-2026-128342</cve>
+    <cve>CVE-2026-128343</cve>
+    <cve>CVE-2026-128344</cve>
+    <cve>CVE-2026-128346</cve>
+    <cve>CVE-2026-128347</cve>
+  </suppress>
+</suppressions>

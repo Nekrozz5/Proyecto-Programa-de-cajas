@@ -1,0 +1,13 @@
+{
+  "files.exclude": {
+    "**/.git": true,
+    "**/.next": false
+  },
+  "files.watcherExclude": {
+    "**/.next/**": true,
+    "**/node_modules/**": true,
+    "**/backups/**": true
+  },
+  "editor.tabSize": 4,
+  "editor.formatOnSave": true
+}

@@ -1,0 +1,1245 @@
+// ==========================================
+// SEED DE PRUEBA INTEGRAL: CAFETERÍA & BAKERY GOURMET (v16)
+// Puebla la base de datos con datos completos y coherentes para pruebas exhaustivas
+// utilizando el 100% de las funcionalidades del sistema:
+// - Régimen General con liquidación fiscal local; las solicitudes no son facturas SIAT reales
+// - Respaldo fiscal SIAT RCV (CUF de autorización, código de control, tipo de compra)
+// - Estaciones multicaja física (Barra Principal y Terraza & Take Away) con turnos simultáneos
+// - Usuarios con perfiles diferenciados: Propietario(a), Admin y Cajeros
+// - Configuración SMTP dinámica y destinatarios de alertas por correo con verificación
+// - Soporte completo de Delivery y Apps de Comida (PedidosYa, Yango, Mototaxi Propio, Local)
+// - Materia prima métrica con hasta 6 decimales (NIC 2 CPP) y Kardex de Insumos
+// - Compras de reposición con factura (crédito fiscal) y mermas registradas en Kardex
+// - Catálogo Libre, Reventa como receta 1:1, Receta elaborada y Combo
+// - Vencimiento informativo de insumos
+// - Productos elaborados por receta con escandallo multi-insumo
+// - Grupos de modificadores: reemplazos de insumos, adiciones y operativos
+// - Combos y promociones: descomposición atómica, límites de unidades y vigencia temporal
+// - Ventas diversas: Efectivo con cambio, QR conciliado, Pagos Mixtos, Apps de Comida y Facturas SIAT
+// - Descuentos comerciales con prorrateo neto exacto entre líneas
+// - Anulación auditada de venta con rollback completo en inventario y Kardex
+// - Reapertura auditada de turno de caja (historial_reaperturas y veces_reabierta)
+// - Egresos operativos y egresos respaldados con factura (crédito fiscal)
+// - Inyecciones de sencillo (ingreso_efectivo)
+// - Arqueo ciego cuadrado en Turnos Históricos y Turnos ABIERTOS en simultáneo hoy en ambas cajas
+// - Verificación automática de integridad algebraica del Kardex de insumos
+// ==========================================
+
+const { randomBytes, randomInt } = require('node:crypto');
+const { cerrarPoolsPostgres, obtenerPool } = require('../database/postgres');
+const { ejecutarMigracionesEnPool } = require('../database/migraciones-tenant');
+const { cifrarPasswordSmtp } = require('../server/lib/cifrado-smtp');
+const { obtenerTenantPorSlug, obtenerPoolTenant } = require('../server/tenancy/tenant-registry');
+const { runQuery: run, getQuery: get, allQuery: all,
+    ejecutarConContextoTenant } = require('../server/repositories/db');
+const queries = require('../server/queries');
+
+class ErrorSeed extends Error {}
+
+async function cargarDatos({ tenantId, password, pin }) {
+    // Las tablas del fixture se cargan desde un estado inicial, sin borrar datos.
+    console.log('[1/14] Verificando que el tenant piloto esté vacío...');
+    await run(`
+        LOCK TABLE configuracion_negocio, usuarios, cajas_fisicas, categorias, productos, insumos,
+            movimientos, cajas, configuracion_smtp, notificacion_destinatarios IN SHARE ROW EXCLUSIVE MODE
+    `);
+    const { ocupada } = await get(`
+        SELECT EXISTS (SELECT 1 FROM configuracion_negocio WHERE configurado <> 0)
+            OR EXISTS (SELECT 1 FROM usuarios WHERE rol <> 'developer' OR tenant_id <> $1)
+            OR EXISTS (SELECT 1 FROM cajas_fisicas WHERE id <> 1)
+            OR EXISTS (SELECT 1 FROM categorias)
+            OR EXISTS (SELECT 1 FROM productos)
+            OR EXISTS (SELECT 1 FROM insumos)
+            OR EXISTS (SELECT 1 FROM cajas)
+            OR EXISTS (SELECT 1 FROM configuracion_smtp)
+            OR EXISTS (SELECT 1 FROM notificacion_destinatarios) AS ocupada
+    `, [tenantId]);
+    if (ocupada) throw new ErrorSeed('La semilla requiere un tenant piloto vacío y sin configurar.');
+    await run('INSERT INTO configuracion_negocio (id) VALUES (1) ON CONFLICT (id) DO NOTHING');
+
+    // 2. Configuración del negocio y módulo fiscal (Régimen General + Apps de Comida v14)
+    console.log('[2/14] Configurando parámetros contables, fiscales y delivery del negocio...');
+    await run(
+        `UPDATE configuracion_negocio
+         SET nombre_negocio = 'Café Gourmet & Bakery Aroma',
+             modalidad_nombre = 'Elaboración con Recetas e Insumos Perecederos',
+             usa_vencimiento = 1,
+             usa_recetas_ensamblaje = 1,
+             habilita_apps_comida = 1,
+             habilita_delivery = 1,
+             configurado = 1,
+             nit_negocio = '1029384756',
+             regimen_tributario = 'regimen_general',
+             emite_factura = 1,
+             iva_porcentaje = 13.00,
+             it_porcentaje = 3.00,
+             it_base = 'todas_las_ventas',
+             usa_respaldo_compras_egresos = 1
+         WHERE id = 1`
+    );
+
+    console.log('[3/14] Creando usuarios del fixture...');
+    const carlosId = await queries.crearUsuario('carlos', password, 'propietario');
+    const sofiaId = await queries.crearUsuario('sofia', password, 'admin');
+    const luciaId = await queries.crearUsuario('lucia', pin, 'user');
+    const marcosId = await queries.crearUsuario('marcos', pin, 'user');
+
+    // Estaciones de caja física multicaja.
+    console.log('[4/14] Configurando estaciones multicaja física (Barra y Terraza)...');
+    const barraExistente = await get('SELECT id FROM cajas_fisicas WHERE id = 1');
+    const barra = 'Caja 1 - Barra Principal';
+    let cajaBarraId = barraExistente?.id;
+    if (cajaBarraId) {
+        await run('UPDATE cajas_fisicas SET nombre = $1, activa = 1, habilita_respaldo_fiscal = 1 WHERE id = $2',
+            [barra, cajaBarraId]);
+        const { last_value, is_called } = await get('SELECT last_value, is_called FROM cajas_fisicas_id_seq');
+        if (Number(last_value) === 1 && !is_called) {
+            await run('ALTER SEQUENCE cajas_fisicas_id_seq RESTART WITH 2');
+        }
+    } else {
+        cajaBarraId = await queries.crearCajaFisica(barra, sofiaId);
+    }
+    const cajaTerrazaId = await queries.crearCajaFisica('Caja 2 - Terraza & Take Away', sofiaId);
+
+    // 5. Configuración SMTP dinámica y Destinatarios de Alertas de Cierre (v15)
+    console.log('[5/14] Configurando servicio SMTP dinámico y destinatarios verificados...');
+    await run(
+        `INSERT INTO configuracion_smtp (id, host, puerto, secure, usuario, password, remitente_nombre, activo, actualizado_en)
+         VALUES (1, 'smtp.example.test', 465, 1, 'notificaciones@example.test', $1, 'Café Gourmet Aroma - Control POS', 0, CURRENT_TIMESTAMP)`,
+        [cifrarPasswordSmtp(randomBytes(24).toString('hex'))]
+    );
+
+    await run(
+        `INSERT INTO notificacion_destinatarios (email, nombre, verificado, activo, creado_por, creado_en, verificado_en)
+         VALUES ('carlos.propietario@example.test', 'Carlos Mendoza (Propietario)', 1, 1, $1, CURRENT_TIMESTAMP - INTERVAL '2 days', CURRENT_TIMESTAMP - INTERVAL '2 days')`,
+        [carlosId]
+    );
+    await run(
+        `INSERT INTO notificacion_destinatarios (email, nombre, verificado, activo, creado_por, creado_en, verificado_en)
+         VALUES ('sofia.admin@example.test', 'Sofía Valenzuela (Administradora)', 1, 1, $1, CURRENT_TIMESTAMP - INTERVAL '2 days', CURRENT_TIMESTAMP - INTERVAL '2 days')`,
+        [carlosId]
+    );
+    await run(
+        `INSERT INTO notificacion_destinatarios (email, nombre, verificado, codigo_verificacion, codigo_expira, activo, creado_por, creado_en)
+         VALUES ('auditoria@example.test', 'Auditoría Fiscal Externa', 0, $2, CURRENT_TIMESTAMP + INTERVAL '1 day', 1, $1, CURRENT_TIMESTAMP)`,
+        [carlosId, String(randomInt(100000, 1000000))]
+    );
+
+    // 6. Categorías del catálogo
+    console.log('[6/14] Creando categorías del catálogo completo...');
+    const categorias = [
+        'Cafés Calientes',
+        'Bebidas Frías & Frappés',
+        'Tés & Infusiones',
+        'Pastelería & Dulces',
+        'Sándwiches & Salados',
+        'Bebidas Embotelladas',
+        'Snacks & Empaquetados',
+        'Combos & Promociones',
+        'Servicios & Eventos'
+    ];
+    for (const cat of categorias) {
+        await queries.crearCategoria(cat);
+    }
+
+    // 7. Insumos (Materia Prima con precisión métrica de hasta 6 decimales NIC 2 CPP)
+    console.log('[7/14] Creando insumos de almacén y compras con crédito fiscal RCV SIAT...');
+    const listaInsumos = [
+        // Cafetería base
+        { nombre: 'Café en Grano Tostado Especial', unidad: 'gramos', stock: 15000, costo: 0.025, seg: 2000, entrega: 2, venc: '2027-06-30' },
+        { nombre: 'Leche Entera Barista', unidad: 'mililitros', stock: 30000, costo: 0.0015, seg: 5000, entrega: 1, venc: '2026-12-15' },
+        { nombre: 'Leche Deslactosada Barista', unidad: 'mililitros', stock: 15000, costo: 0.0018, seg: 3000, entrega: 1, venc: '2026-12-15' },
+        { nombre: 'Leche de Almendras', unidad: 'mililitros', stock: 12000, costo: 0.0030, seg: 2000, entrega: 2, venc: '2026-12-20' },
+        { nombre: 'Leche de Avena Barista', unidad: 'mililitros', stock: 12000, costo: 0.0032, seg: 2000, entrega: 2, venc: '2026-12-20' },
+        // Jarabes y Salsas
+        { nombre: 'Jarabe de Vainilla', unidad: 'mililitros', stock: 5000, costo: 0.008, seg: 1000, entrega: 3, venc: '2027-01-10' },
+        { nombre: 'Jarabe de Caramelo', unidad: 'mililitros', stock: 5000, costo: 0.008, seg: 1000, entrega: 3, venc: '2027-01-10' },
+        { nombre: 'Salsa de Chocolate Mocha', unidad: 'gramos', stock: 4000, costo: 0.012, seg: 800, entrega: 3, venc: '2027-02-15' },
+        { nombre: 'Crema de Leche para Batir (Chantilly)', unidad: 'gramos', stock: 3500, costo: 0.008, seg: 500, entrega: 2, venc: '2026-12-05' },
+        { nombre: 'Chispas de Chocolate Belga', unidad: 'gramos', stock: 120, costo: 0.015, seg: 400, entrega: 3, venc: '2027-03-20' },
+        { nombre: 'Hielo Purificado', unidad: 'gramos', stock: 25000, costo: 0.0005, seg: 5000, entrega: 1, venc: null },
+        // Endulzantes
+        { nombre: 'Sobres de Azúcar Mascabado', unidad: 'unidades', stock: 600, costo: 0.02, seg: 100, entrega: 2, venc: null },
+        { nombre: 'Sobres de Stevia Orgánica', unidad: 'unidades', stock: 35, costo: 0.03, seg: 100, entrega: 2, venc: null },
+        { nombre: 'Miel de Abeja Pura', unidad: 'gramos', stock: 3000, costo: 0.012, seg: 400, entrega: 4, venc: '2027-08-01' },
+        // Tés
+        { nombre: 'Té Matcha Japonés en Polvo', unidad: 'gramos', stock: 2000, costo: 0.045, seg: 300, entrega: 5, venc: '2027-05-20' },
+        { nombre: 'Hojas de Té Negro Earl Grey', unidad: 'gramos', stock: 1500, costo: 0.030, seg: 200, entrega: 4, venc: '2027-08-10' },
+        // Desechables
+        { nombre: 'Vaso Biodegradable 12oz', unidad: 'unidades', stock: 500, costo: 0.15, seg: 100, entrega: 2, venc: null },
+        { nombre: 'Vaso Biodegradable 16oz', unidad: 'unidades', stock: 450, costo: 0.20, seg: 100, entrega: 2, venc: null },
+        // Panes y Rellenos
+        { nombre: 'Pan Ciabatta Rústico', unidad: 'unidades', stock: 50, costo: 0.65, seg: 10, entrega: 1, venc: '2026-11-20' },
+        { nombre: 'Pan Baguette Francés', unidad: 'unidades', stock: 40, costo: 0.70, seg: 10, entrega: 1, venc: '2026-11-20' },
+        { nombre: 'Jamón Serrano Selección', unidad: 'gramos', stock: 3000, costo: 0.022, seg: 500, entrega: 2, venc: '2026-12-05' },
+        { nombre: 'Queso Mozzarella Fresco', unidad: 'gramos', stock: 4000, costo: 0.015, seg: 600, entrega: 2, venc: '2026-12-01' },
+        { nombre: 'Pechuga de Pavo Ahumada', unidad: 'gramos', stock: 2500, costo: 0.018, seg: 400, entrega: 2, venc: '2026-12-10' },
+        { nombre: 'Hojas de Albahaca Fresca', unidad: 'gramos', stock: 600, costo: 0.010, seg: 100, entrega: 1, venc: '2026-11-22' },
+        { nombre: 'Tomates Deshidratados', unidad: 'gramos', stock: 1500, costo: 0.016, seg: 200, entrega: 3, venc: '2027-01-15' },
+        { nombre: 'Croissants Crudos para Hornear', unidad: 'unidades', stock: 90, costo: 0.45, seg: 20, entrega: 2, venc: '2026-11-28' }
+    ];
+
+    const mapaInsumos = {};
+    for (const ins of listaInsumos) {
+        const id = await queries.crearInsumo(
+            ins.nombre,
+            ins.unidad,
+            ins.stock,
+            ins.costo,
+            ins.seg,
+            ins.entrega,
+            ins.venc,
+            'Distribuidora Central de Café y Alimentos',
+            carlosId
+        );
+        mapaInsumos[ins.nombre] = id;
+    }
+
+    // Compra de reposición de café con Factura Fiscal (Kardex Insumos y Respaldo RCV SIAT v13)
+    console.log('    -> Registrando compra de reposición de café con Factura Fiscal y CUF SIAT...');
+    await queries.registrarCompraInsumo(
+        mapaInsumos['Café en Grano Tostado Especial'],
+        5000, // 5 kg
+        135.00, // Bs 135 total
+        'Compra de reposición grano selecto',
+        'Café Yungas Andino S.R.L.',
+        {
+            proveedorNombre: 'Café Yungas Andino S.R.L.',
+            proveedorNit: '3948201018',
+            nroFacturaCompra: '44820',
+            conFactura: true,
+            nroAutorizacionCuf: 'CUF-YUN-99283401-2026',
+            codigoControl: '4B-8D-F1',
+            tipoCompra: 1,
+            usuarioId: sofiaId
+        }
+    );
+
+    // Merma controlada de insumos registrada en Kardex
+    console.log('    -> Registrando merma controlada de leche por calibración de vaporizador...');
+    await queries.registrarMermaInsumo(
+        mapaInsumos['Leche Entera Barista'],
+        250, // 250 ml
+        'Derrame y purga en calibración de lanceta de vapor',
+        sofiaId
+    );
+
+    // 8. Reventas 1:1 y productos libres.
+    console.log('[8/14] Creando reventas con insumo físico y productos libres...');
+    const mapaProductos = {};
+
+    const productosReventa = [
+        {
+            nombre: 'Kombucha Frutos Rojos 330ml',
+            precio: 15.00,
+            costo: 8.00,
+            categoria: 'Bebidas Embotelladas',
+            stock: 35,
+            stockMin: 5,
+            venc: '2027-04-30'
+        },
+        {
+            nombre: 'Agua Mineral con Gas 500ml',
+            precio: 8.00,
+            costo: 3.50,
+            categoria: 'Bebidas Embotelladas',
+            stock: 3,
+            stockMin: 10,
+            venc: '2027-12-31'
+        },
+        {
+            nombre: 'Galletas de Avena Artesanales',
+            precio: 10.00,
+            costo: 4.50,
+            categoria: 'Snacks & Empaquetados',
+            stock: 40,
+            stockMin: 8,
+            venc: '2026-12-31'
+        },
+        {
+            nombre: 'Barra Chocolate 70% Origen',
+            precio: 18.00,
+            costo: 9.50,
+            categoria: 'Snacks & Empaquetados',
+            stock: 0,
+            stockMin: 5,
+            venc: '2027-06-30'
+        }
+    ];
+
+    const mapaInsumosReventa = {};
+    for (const prod of productosReventa) {
+        const res = await queries.crearProductoConInsumos({
+            nombre: prod.nombre,
+            precio: prod.precio,
+            categoria: prod.categoria,
+            tipoComposicion: 'unitario',
+            usuarioId: carlosId,
+            insumoNuevo: {
+                nombre: prod.nombre,
+                unidadMedida: 'unidades',
+                stockInicial: prod.stock,
+                costoPorUnidad: prod.costo,
+                stockSeguridad: prod.stockMin,
+                fechaVencimiento: prod.venc
+            }
+        });
+        mapaProductos[prod.nombre] = res.id;
+        mapaInsumosReventa[prod.nombre] = (await get('SELECT insumo_id FROM recetas WHERE producto_id = $1', [res.id])).insumo_id;
+    }
+
+    // Productos tipo 'libre' (Servicios / Sin control de stock)
+    const productosLibres = [
+        {
+            nombre: 'Alquiler Salón de Reuniones (por Hora)',
+            precio: 50.00,
+            costo: 0.00,
+            categoria: 'Servicios & Eventos'
+        },
+        {
+            nombre: 'Servicio Barista para Eventos Privados',
+            precio: 150.00,
+            costo: 0.00,
+            categoria: 'Servicios & Eventos'
+        }
+    ];
+
+    for (const pl of productosLibres) {
+        const res = await queries.crearProductoConInsumos({
+            nombre: pl.nombre, precio: pl.precio, categoria: pl.categoria, tipoComposicion: 'libre'
+        });
+        mapaProductos[pl.nombre] = res.id;
+    }
+
+    // Compras de reventa con factura, asentadas en Kardex de insumos.
+    console.log('    -> Registrando compras de reventa con Factura Fiscal SIAT RCV...');
+    await queries.registrarCompraInsumo(
+        mapaInsumosReventa['Kombucha Frutos Rojos 330ml'],
+        15, // 15 unidades más
+        115.00,
+        'Reposición de kombucha',
+        'Bebidas Naturales Andinas S.A.',
+        {
+            proveedorNombre: 'Bebidas Naturales Andinas S.A.',
+            proveedorNit: '1829402011',
+            nroFacturaCompra: '8921',
+            conFactura: true,
+            nroAutorizacionCuf: 'CUF-BEB-88392019-2026',
+            codigoControl: 'A1-9F-3D',
+            tipoCompra: 1,
+            usuarioId: sofiaId
+        },
+        '2027-05-15'
+    );
+
+    // Reposición de galletas con vencimiento informativo.
+    await queries.registrarCompraInsumo(
+        mapaInsumosReventa['Galletas de Avena Artesanales'],
+        20, // 20 unidades más
+        90.00,
+        'Reposición de galletas',
+        'Panadería Artesanal del Valle',
+        {
+            proveedorNombre: 'Panadería Artesanal del Valle',
+            proveedorNit: '9482019283',
+            nroFacturaCompra: '3310',
+            conFactura: true,
+            nroAutorizacionCuf: 'CUF-PAN-33109284-2026',
+            codigoControl: 'C7-2E-88',
+            tipoCompra: 1,
+            usuarioId: sofiaId
+        },
+        '2027-02-28'
+    );
+
+    // Merma de reventa
+    console.log('    -> Registrando merma de 1 agua mineral con gas por rotura de envase...');
+    await queries.registrarMermaInsumo(
+        mapaInsumosReventa['Agua Mineral con Gas 500ml'],
+        1,
+        'Envase con fisura detectado en recepción',
+        sofiaId
+    );
+
+    // 9. Productos por Receta (Elaborados)
+    console.log('[9/14] Creando productos elaborados por receta (escandallo multi-insumo)...');
+    const productosReceta = [
+        {
+            nombre: 'Espresso Simple 30ml',
+            precio: 7.00,
+            categoria: 'Cafés Calientes',
+            ingredientes: [
+                { insumoId: mapaInsumos['Café en Grano Tostado Especial'], cantidad: 9, unidadReceta: 'gramos' },
+                { insumoId: mapaInsumos['Vaso Biodegradable 12oz'], cantidad: 1, unidadReceta: 'unidades' }
+            ]
+        },
+        {
+            nombre: 'Espresso Doble 60ml',
+            precio: 9.00,
+            categoria: 'Cafés Calientes',
+            ingredientes: [
+                { insumoId: mapaInsumos['Café en Grano Tostado Especial'], cantidad: 18, unidadReceta: 'gramos' },
+                { insumoId: mapaInsumos['Vaso Biodegradable 12oz'], cantidad: 1, unidadReceta: 'unidades' }
+            ]
+        },
+        {
+            nombre: 'Americano Clásico 12oz',
+            precio: 10.00,
+            categoria: 'Cafés Calientes',
+            ingredientes: [
+                { insumoId: mapaInsumos['Café en Grano Tostado Especial'], cantidad: 18, unidadReceta: 'gramos' },
+                { insumoId: mapaInsumos['Vaso Biodegradable 12oz'], cantidad: 1, unidadReceta: 'unidades' }
+            ]
+        },
+        {
+            nombre: 'Cappuccino Barista 12oz',
+            precio: 14.00,
+            categoria: 'Cafés Calientes',
+            ingredientes: [
+                { insumoId: mapaInsumos['Café en Grano Tostado Especial'], cantidad: 18, unidadReceta: 'gramos' },
+                { insumoId: mapaInsumos['Leche Entera Barista'], cantidad: 180, unidadReceta: 'mililitros' },
+                { insumoId: mapaInsumos['Vaso Biodegradable 12oz'], cantidad: 1, unidadReceta: 'unidades' }
+            ]
+        },
+        {
+            nombre: 'Café Latte Vainilla 16oz',
+            precio: 16.00,
+            categoria: 'Cafés Calientes',
+            ingredientes: [
+                { insumoId: mapaInsumos['Café en Grano Tostado Especial'], cantidad: 18, unidadReceta: 'gramos' },
+                { insumoId: mapaInsumos['Leche Entera Barista'], cantidad: 240, unidadReceta: 'mililitros' },
+                { insumoId: mapaInsumos['Jarabe de Vainilla'], cantidad: 20, unidadReceta: 'mililitros' },
+                { insumoId: mapaInsumos['Vaso Biodegradable 16oz'], cantidad: 1, unidadReceta: 'unidades' }
+            ]
+        },
+        {
+            nombre: 'Mocha Chocolate Suizo 16oz',
+            precio: 18.00,
+            categoria: 'Cafés Calientes',
+            ingredientes: [
+                { insumoId: mapaInsumos['Café en Grano Tostado Especial'], cantidad: 18, unidadReceta: 'gramos' },
+                { insumoId: mapaInsumos['Leche Entera Barista'], cantidad: 220, unidadReceta: 'mililitros' },
+                { insumoId: mapaInsumos['Salsa de Chocolate Mocha'], cantidad: 25, unidadReceta: 'gramos' },
+                { insumoId: mapaInsumos['Vaso Biodegradable 16oz'], cantidad: 1, unidadReceta: 'unidades' }
+            ]
+        },
+        {
+            nombre: 'Matcha Latte Frío 16oz',
+            precio: 19.00,
+            categoria: 'Bebidas Frías & Frappés',
+            ingredientes: [
+                { insumoId: mapaInsumos['Té Matcha Japonés en Polvo'], cantidad: 6, unidadReceta: 'gramos' },
+                { insumoId: mapaInsumos['Leche Entera Barista'], cantidad: 200, unidadReceta: 'mililitros' },
+                { insumoId: mapaInsumos['Hielo Purificado'], cantidad: 80, unidadReceta: 'gramos' },
+                { insumoId: mapaInsumos['Vaso Biodegradable 16oz'], cantidad: 1, unidadReceta: 'unidades' }
+            ]
+        },
+        {
+            nombre: 'Baguette Jamón Serrano & Mozzarella',
+            precio: 25.00,
+            categoria: 'Sándwiches & Salados',
+            ingredientes: [
+                { insumoId: mapaInsumos['Pan Baguette Francés'], cantidad: 1, unidadReceta: 'unidades' },
+                { insumoId: mapaInsumos['Jamón Serrano Selección'], cantidad: 60, unidadReceta: 'gramos' },
+                { insumoId: mapaInsumos['Queso Mozzarella Fresco'], cantidad: 50, unidadReceta: 'gramos' },
+                { insumoId: mapaInsumos['Tomates Deshidratados'], cantidad: 20, unidadReceta: 'gramos' }
+            ]
+        },
+        {
+            nombre: 'Ciabatta Caprese Gourmet',
+            precio: 22.00,
+            categoria: 'Sándwiches & Salados',
+            ingredientes: [
+                { insumoId: mapaInsumos['Pan Ciabatta Rústico'], cantidad: 1, unidadReceta: 'unidades' },
+                { insumoId: mapaInsumos['Queso Mozzarella Fresco'], cantidad: 70, unidadReceta: 'gramos' },
+                { insumoId: mapaInsumos['Hojas de Albahaca Fresca'], cantidad: 10, unidadReceta: 'gramos' },
+                { insumoId: mapaInsumos['Tomates Deshidratados'], cantidad: 25, unidadReceta: 'gramos' }
+            ]
+        },
+        {
+            nombre: 'Croissant Horneado Mantequilla',
+            precio: 10.00,
+            categoria: 'Pastelería & Dulces',
+            ingredientes: [
+                { insumoId: mapaInsumos['Croissants Crudos para Hornear'], cantidad: 1, unidadReceta: 'unidades' }
+            ]
+        }
+    ];
+
+    for (const pr of productosReceta) {
+        const res = await queries.crearProductoConInsumos({
+            nombre: pr.nombre,
+            precio: pr.precio,
+            categoria: pr.categoria,
+            tipoComposicion: 'receta',
+            insumosReceta: pr.ingredientes
+        });
+        mapaProductos[pr.nombre] = res.id;
+    }
+
+    // 10. Grupos de modificadores (Reemplazo de insumo, adiciones y opciones operativas)
+    console.log('[10/14] Configurando grupos de complementos y modificadores...');
+
+    // Grupo A: Tipo de Leche (Única, obligatoria, con reemplazo exacto del insumo base)
+    const grupoLecheId = await queries.crearGrupoModificadores(
+        {
+            nombre: 'Tipo de Leche',
+            tipoSeleccion: 'unica',
+            esObligatorio: true,
+            opciones: [
+                {
+                    nombre: 'Leche Entera Barista (Estándar)',
+                    precioAdicional: 0.00,
+                    insumoId: mapaInsumos['Leche Entera Barista'],
+                    cantidadInsumo: 180,
+                    insumoReemplazadoId: mapaInsumos['Leche Entera Barista'],
+                    esDefault: true
+                },
+                {
+                    nombre: 'Leche Deslactosada (+0.50 Bs)',
+                    precioAdicional: 0.50,
+                    insumoId: mapaInsumos['Leche Deslactosada Barista'],
+                    cantidadInsumo: 180,
+                    insumoReemplazadoId: mapaInsumos['Leche Entera Barista'],
+                    esDefault: false
+                },
+                {
+                    nombre: 'Leche de Almendras (+1.50 Bs)',
+                    precioAdicional: 1.50,
+                    insumoId: mapaInsumos['Leche de Almendras'],
+                    cantidadInsumo: 180,
+                    insumoReemplazadoId: mapaInsumos['Leche Entera Barista'],
+                    esDefault: false
+                },
+                {
+                    nombre: 'Leche de Avena (+1.50 Bs)',
+                    precioAdicional: 1.50,
+                    insumoId: mapaInsumos['Leche de Avena Barista'],
+                    cantidadInsumo: 180,
+                    insumoReemplazadoId: mapaInsumos['Leche Entera Barista'],
+                    esDefault: false
+                }
+            ]
+        },
+        sofiaId
+    );
+
+    // Grupo B: Endulzante (Única, no obligatoria, consumo de sobres / miel)
+    const grupoEndulzanteId = await queries.crearGrupoModificadores(
+        {
+            nombre: 'Endulzante',
+            tipoSeleccion: 'unica',
+            esObligatorio: false,
+            opciones: [
+                {
+                    nombre: 'Azúcar Mascabado (1 sobre)',
+                    precioAdicional: 0.00,
+                    insumoId: mapaInsumos['Sobres de Azúcar Mascabado'],
+                    cantidadInsumo: 1,
+                    esDefault: false
+                },
+                {
+                    nombre: 'Stevia Orgánica (1 sobre)',
+                    precioAdicional: 0.00,
+                    insumoId: mapaInsumos['Sobres de Stevia Orgánica'],
+                    cantidadInsumo: 1,
+                    esDefault: false
+                },
+                {
+                    nombre: 'Miel de Abeja Pura (+1.00 Bs)',
+                    precioAdicional: 1.00,
+                    insumoId: mapaInsumos['Miel de Abeja Pura'],
+                    cantidadInsumo: 15,
+                    esDefault: false
+                },
+                {
+                    nombre: 'Sin Endulzante',
+                    precioAdicional: 0.00,
+                    esDefault: true
+                }
+            ]
+        },
+        sofiaId
+    );
+
+    // Grupo C: Extras y Siropes (Múltiple, no obligatoria, adición de insumos con recargo)
+    const grupoExtrasCafeId = await queries.crearGrupoModificadores(
+        {
+            nombre: 'Extras & Siropes',
+            tipoSeleccion: 'multiple',
+            esObligatorio: false,
+            opciones: [
+                {
+                    nombre: 'Extra Shot Espresso (+3.00 Bs)',
+                    precioAdicional: 3.00,
+                    insumoId: mapaInsumos['Café en Grano Tostado Especial'],
+                    cantidadInsumo: 9,
+                    esDefault: false
+                },
+                {
+                    nombre: 'Crema Chantilly (+2.50 Bs)',
+                    precioAdicional: 2.50,
+                    insumoId: mapaInsumos['Crema de Leche para Batir (Chantilly)'],
+                    cantidadInsumo: 30,
+                    esDefault: false
+                },
+                {
+                    nombre: 'Chispas de Chocolate Belga (+1.50 Bs)',
+                    precioAdicional: 1.50,
+                    insumoId: mapaInsumos['Chispas de Chocolate Belga'],
+                    cantidadInsumo: 15,
+                    esDefault: false
+                },
+                {
+                    nombre: 'Jarabe de Caramelo (+2.00 Bs)',
+                    precioAdicional: 2.00,
+                    insumoId: mapaInsumos['Jarabe de Caramelo'],
+                    cantidadInsumo: 20,
+                    esDefault: false
+                }
+            ]
+        },
+        sofiaId
+    );
+
+    // Grupo D: Opciones de Sándwiches (Múltiple, operativos y con adición de queso)
+    const grupoSandwichId = await queries.crearGrupoModificadores(
+        {
+            nombre: 'Personalización de Sándwich',
+            tipoSeleccion: 'multiple',
+            esObligatorio: false,
+            opciones: [
+                {
+                    nombre: 'Extra Queso Mozzarella (+3.50 Bs)',
+                    precioAdicional: 3.50,
+                    insumoId: mapaInsumos['Queso Mozzarella Fresco'],
+                    cantidadInsumo: 40,
+                    esDefault: false
+                },
+                {
+                    nombre: 'Pan Tostado Crujiente (Grill)',
+                    precioAdicional: 0.00,
+                    esDefault: false
+                },
+                {
+                    nombre: 'Sin Albahaca',
+                    precioAdicional: 0.00,
+                    esDefault: false
+                }
+            ]
+        },
+        sofiaId
+    );
+
+    // Asignación de grupos a productos
+    await queries.asignarModificadoresAProducto(
+        mapaProductos['Cappuccino Barista 12oz'],
+        [grupoLecheId, grupoEndulzanteId, grupoExtrasCafeId],
+        sofiaId
+    );
+    await queries.asignarModificadoresAProducto(
+        mapaProductos['Café Latte Vainilla 16oz'],
+        [grupoLecheId, grupoEndulzanteId, grupoExtrasCafeId],
+        sofiaId
+    );
+    await queries.asignarModificadoresAProducto(
+        mapaProductos['Mocha Chocolate Suizo 16oz'],
+        [grupoLecheId, grupoEndulzanteId, grupoExtrasCafeId],
+        sofiaId
+    );
+    await queries.asignarModificadoresAProducto(
+        mapaProductos['Matcha Latte Frío 16oz'],
+        [grupoLecheId, grupoEndulzanteId],
+        sofiaId
+    );
+    await queries.asignarModificadoresAProducto(
+        mapaProductos['Baguette Jamón Serrano & Mozzarella'],
+        [grupoSandwichId],
+        sofiaId
+    );
+    await queries.asignarModificadoresAProducto(
+        mapaProductos['Ciabatta Caprese Gourmet'],
+        [grupoSandwichId],
+        sofiaId
+    );
+
+    const gruposCargados = await queries.obtenerGruposModificadores(false);
+    const mapaOpciones = {};
+    for (const g of gruposCargados) {
+        for (const op of g.opciones) {
+            mapaOpciones[op.nombre] = op.id;
+        }
+    }
+
+    // 11. Combos y Promociones (Descomposición atómica de stock y límites)
+    console.log('[11/14] Creando combos y paquetes promocionales...');
+
+    // Combo 1: Desayuno Clásico (Cappuccino + Croissant) -> Sin límite
+    const comboDesayuno = await queries.crearProductoConInsumos({
+        nombre: 'Combo Desayuno Clásico',
+        precio: 20.00,
+        categoria: 'Combos & Promociones',
+        tipoComposicion: 'combo',
+        componentesCombo: [
+            { productoId: mapaProductos['Cappuccino Barista 12oz'], cantidad: 1 },
+            { productoId: mapaProductos['Croissant Horneado Mantequilla'], cantidad: 1 }
+        ],
+        limiteMaximoActivo: false
+    });
+    mapaProductos['Combo Desayuno Clásico'] = comboDesayuno.id;
+
+    // Combo 2: Ejecutivo Almuerzo (Baguette Serrano + Kombucha) -> Con límite de 30 unidades
+    const comboAlmuerzo = await queries.crearProductoConInsumos({
+        nombre: 'Combo Ejecutivo Almuerzo',
+        precio: 35.00,
+        categoria: 'Combos & Promociones',
+        tipoComposicion: 'combo',
+        componentesCombo: [
+            { productoId: mapaProductos['Baguette Jamón Serrano & Mozzarella'], cantidad: 1 },
+            { productoId: mapaProductos['Kombucha Frutos Rojos 330ml'], cantidad: 1 }
+        ],
+        limiteMaximoActivo: true,
+        limiteUnidadesTotal: 30
+    });
+    mapaProductos['Combo Ejecutivo Almuerzo'] = comboAlmuerzo.id;
+
+    // Combo 3: Promoción Flash Tarde Dulce (Americano + Galletas de Avena) -> Con vigencia temporal
+    const fechaInicioVig = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString().slice(0, 16);
+    const fechaFinVig = new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().slice(0, 16);
+    const promoTarde = await queries.crearProductoConInsumos({
+        nombre: 'Promo Tarde Dulce Aroma',
+        precio: 17.00,
+        categoria: 'Combos & Promociones',
+        tipoComposicion: 'combo',
+        componentesCombo: [
+            { productoId: mapaProductos['Americano Clásico 12oz'], cantidad: 1 },
+            { productoId: mapaProductos['Galletas de Avena Artesanales'], cantidad: 1 }
+        ],
+        limiteMaximoActivo: false,
+        fechaInicioVigencia: fechaInicioVig,
+        fechaFinVigencia: fechaFinVig
+    });
+    mapaProductos['Promo Tarde Dulce Aroma'] = promoTarde.id;
+
+    // 12. Simulación Histórica: Turno #1 (Ayer, Caja 1 - Barra Principal - lucia)
+    console.log('[12/14] Simulando Turnos Históricos de Ayer:');
+    console.log('   --- [A] Turno #1 (Caja 1 - Barra Principal - lucia): arqueo ciego, pagos mixtos, facturas SIAT...');
+
+    const turno1Id = await queries.abrirCaja(luciaId, 150.00, cajaBarraId);
+
+    // Venta A: Efectivo con cambio entregado (Cappuccino con leche de almendras y shot extra + Croissant)
+    console.log('       -> T1 Venta 1: Efectivo con modificadores y cálculo de cambio...');
+    await queries.registrarVentaCompleta(
+        turno1Id,
+        [
+            {
+                productoId: mapaProductos['Cappuccino Barista 12oz'],
+                cantidad: 1,
+                modificadores: [
+                    mapaOpciones['Leche de Almendras (+1.50 Bs)'],
+                    mapaOpciones['Extra Shot Espresso (+3.00 Bs)']
+                ]
+            },
+            {
+                productoId: mapaProductos['Croissant Horneado Mantequilla'],
+                cantidad: 1
+            }
+        ],
+        'efectivo',
+        50.00, // Pagó con billete de 50.00 Bs (cambio calculado)
+        'Venta mostrador desayuno gourmet',
+        luciaId
+    );
+
+    // Venta B: solicitud fiscal local pendiente (Snapshot IVA 13% e IT 3%).
+    console.log('       -> T1 Venta 2: QR con solicitud fiscal pendiente y cliente corporativo...');
+    const ventaFac = await queries.registrarVentaCompleta(
+        turno1Id,
+        [
+            {
+                productoId: mapaProductos['Baguette Jamón Serrano & Mozzarella'],
+                cantidad: 2,
+                modificadores: [
+                    mapaOpciones['Extra Queso Mozzarella (+3.50 Bs)'],
+                    mapaOpciones['Pan Tostado Crujiente (Grill)']
+                ]
+            },
+            {
+                productoId: mapaProductos['Kombucha Frutos Rojos 330ml'],
+                cantidad: 2
+            }
+        ],
+        'qr',
+        null,
+        'Almuerzo corporativo cliente habitual',
+        luciaId,
+        null,
+        {
+            tipoComprobante: 'factura',
+            conFactura: true,
+            clienteNitCi: '4839201019',
+            clienteRazonSocial: 'Importadora Andina S.R.L.',
+            clienteTipoDocumento: 'NIT'
+        }
+    );
+    if (!ventaFac?.movimientoId) throw new ErrorSeed('No se registró la solicitud fiscal de prueba.');
+
+    // Venta C: Venta con PAGO MIXTO (Efectivo + QR) y DESCUENTO comercial prorrateado
+    console.log('       -> T1 Venta 3: Pago Mixto (Efectivo + QR) con descuento comercial prorrateado...');
+    await queries.registrarVentaCompleta(
+        turno1Id,
+        [
+            {
+                productoId: mapaProductos['Mocha Chocolate Suizo 16oz'],
+                cantidad: 1
+            },
+            {
+                productoId: mapaProductos['Café Latte Vainilla 16oz'],
+                cantidad: 1
+            }
+        ],
+        'mixto',
+        20.00, // Billete de 20.00 recibido para la porción de 10.00 de efectivo
+        'Merienda de amigos con descuento de lealtad',
+        luciaId,
+        null,
+        {
+            descuentoTotal: 4.00,
+            descuento: 4.00,
+            montoEfectivo: 10.00,
+            montoQr: 20.00,
+            referenciaQr: 'TRANSF-BNB-998231',
+            pagos: [
+                { metodo: 'efectivo', monto: 10.00, recibido: 20.00 },
+                { metodo: 'qr', monto: 20.00, referencia: 'TRANSF-BNB-998231' }
+            ]
+        }
+    );
+
+    // Venta D: Venta de COMBOS (2 Combos Desayuno Clásico)
+    console.log('       -> T1 Venta 4: Combo Desayuno Clásico (descuento atómico multi-componente)...');
+    await queries.registrarVentaCompleta(
+        turno1Id,
+        [
+            {
+                productoId: mapaProductos['Combo Desayuno Clásico'],
+                cantidad: 2
+            }
+        ],
+        'efectivo',
+        40.00,
+        'Desayuno de pareja con combo promocional',
+        luciaId
+    );
+
+    // Venta E: Venta que luego es ANULADA auditadamente con rollback
+    console.log('       -> T1 Venta 5: Venta y anulación formal por Sofía (rollback atómico)...');
+    const ventaAnular = await queries.registrarVentaCompleta(
+        turno1Id,
+        [
+            {
+                productoId: mapaProductos['Ciabatta Caprese Gourmet'],
+                cantidad: 1
+            },
+            {
+                productoId: mapaProductos['Americano Clásico 12oz'],
+                cantidad: 1
+            }
+        ],
+        'efectivo',
+        35.00,
+        'Venta equivocada de mesa 4',
+        luciaId
+    );
+
+    await queries.anularMovimientoConPermiso(
+        sofiaId,
+        ventaAnular.movimientoId,
+        'Error de mesa: el cliente solicitó cancelar la orden antes de la preparación'
+    );
+
+    // Egreso 1: Gasto operativo menor de caja en efectivo
+    console.log('       -> T1 Egreso 1: Gasto menor en efectivo...');
+    await queries.registrarEgreso(
+        turno1Id,
+        18.00,
+        'Compra urgente de papel secante y detergente para barra',
+        'efectivo',
+        luciaId,
+        { categoriaContable: 'gasto_operativo' }
+    );
+
+    // Egreso 2: Gasto de mantenimiento con Factura Fiscal SIAT (Crédito fiscal IVA)
+    console.log('       -> T1 Egreso 2: Egreso respaldado con Factura Fiscal SIAT (crédito IVA)...');
+    await queries.registrarEgreso(
+        turno1Id,
+        45.00,
+        'Mantenimiento preventivo y cambio de empaque en grupo barista',
+        'efectivo',
+        luciaId,
+        {
+            categoriaContable: 'gasto_operativo',
+            proveedorNombre: 'Servicios Técnicos Café Express S.R.L.',
+            proveedorNit: '2938401015',
+            nroFactura: '1204',
+            cufAutorizacion: 'CUF-SER-120492-2026',
+            codigoControl: '3E-1A-99',
+            conFactura: true,
+            tipoComprobante: 'factura'
+        }
+    );
+
+    // Inyección de cambio / sencillo (ingreso_efectivo)
+    console.log('       -> T1 Inyección: Sencillo y monedas para cambio matutino...');
+    await queries.registrarIngresoEfectivo(
+        turno1Id,
+        50.00,
+        'Reposición de monedas de 1 y 2 Bs por cambio matutino',
+        luciaId
+    );
+
+    // Cierre cuadrado con arqueo ciego exacto
+    const detT1 = await queries.obtenerResumenCaja(turno1Id);
+    console.log(`       -> Cerrando Turno #1 con arqueo ciego exacto: Bs ${detT1.efectivo_esperado.toFixed(2)} (QR: Bs ${detT1.qr_esperado.toFixed(2)})...`);
+    await queries.cerrarCaja(
+        turno1Id,
+        detT1.efectivo_esperado,
+        luciaId,
+        detT1.qr_esperado,
+        'Cierre de turno barra principal cuadrado sin novedades'
+    );
+
+    // 13. Simulación Histórica: Turno #2 (Ayer, Caja 2 - Terraza & Take Away - marcos)
+    console.log('   --- [B] Turno #2 (Caja 2 - Terraza & Take Away - marcos): Apps de Comida v14 y Reapertura Auditada...');
+    const turno2Id = await queries.abrirCaja(marcosId, 100.00, cajaTerrazaId);
+
+    // Venta 2.1: Delivery PedidosYa (Canal externo desacoplado del arqueo de efectivo)
+    console.log('       -> T2 Venta 1: Pedido delivery PedidosYa (v14)...');
+    await queries.registrarVentaCompleta(
+        turno2Id,
+        [
+            {
+                productoId: mapaProductos['Cappuccino Barista 12oz'],
+                cantidad: 2
+            },
+            {
+                productoId: mapaProductos['Baguette Jamón Serrano & Mozzarella'],
+                cantidad: 1
+            }
+        ],
+        'pedidos_ya',
+        null,
+        'Pedido delivery PedidosYa para retiro por repartidor',
+        marcosId,
+        null,
+        {
+            canalVenta: 'pedidos_ya',
+            referenciaExterna: 'PY-98421',
+            datosEntrega: { direccion: 'Av. Heroínas #840, Edif. Los Olivos 3B', cliente: 'Camila Rojas', telefono: '71234567' }
+        }
+    );
+
+    // Venta 2.2: Delivery Yango Food
+    console.log('       -> T2 Venta 2: Pedido delivery Yango Food (v14)...');
+    await queries.registrarVentaCompleta(
+        turno2Id,
+        [
+            {
+                productoId: mapaProductos['Mocha Chocolate Suizo 16oz'],
+                cantidad: 1
+            },
+            {
+                productoId: mapaProductos['Croissant Horneado Mantequilla'],
+                cantidad: 2
+            }
+        ],
+        'yango',
+        null,
+        'Pedido delivery Yango Food',
+        marcosId,
+        null,
+        {
+            canalVenta: 'yango',
+            referenciaExterna: 'YNG-55210',
+            datosEntrega: { direccion: 'Calle Calama #230, Piso 1', cliente: 'Diego Morales', telefono: '68901234' }
+        }
+    );
+
+    // Venta 2.3: Delivery con Mototaxi propio pagado por QR
+    console.log('       -> T2 Venta 3: Despacho mototaxi propio con QR bancario...');
+    await queries.registrarVentaCompleta(
+        turno2Id,
+        [
+            {
+                productoId: mapaProductos['Combo Ejecutivo Almuerzo'],
+                cantidad: 1
+            }
+        ],
+        'qr',
+        null,
+        'Despacho motorizado propio a oficina centro',
+        marcosId,
+        null,
+        {
+            canalVenta: 'mototaxi',
+            referenciaQr: 'QR-BNB-33190',
+            datosEntrega: { motorizado: 'Juan Pérez (Moto 4)', direccion: 'Av. América #120' }
+        }
+    );
+
+    // Venta 2.4: Venta de producto libre 'Alquiler Salón de Reuniones' en efectivo
+    console.log('       -> T2 Venta 4: Servicio Libre (Alquiler salón 2 horas) en efectivo...');
+    await queries.registrarVentaCompleta(
+        turno2Id,
+        [
+            {
+                productoId: mapaProductos['Alquiler Salón de Reuniones (por Hora)'],
+                cantidad: 2
+            }
+        ],
+        'efectivo',
+        100.00,
+        'Alquiler de salón privado para reunión ejecutiva',
+        marcosId
+    );
+
+    // Venta 2.5: Venta mostrador terraza en efectivo
+    console.log('       -> T2 Venta 5: Café y galleta en efectivo en terraza...');
+    await queries.registrarVentaCompleta(
+        turno2Id,
+        [
+            {
+                productoId: mapaProductos['Cappuccino Barista 12oz'],
+                cantidad: 1
+            },
+            {
+                productoId: mapaProductos['Galletas de Avena Artesanales'],
+                cantidad: 1
+            }
+        ],
+        'efectivo',
+        30.00,
+        'Consumo en mesa terraza tarde',
+        marcosId
+    );
+
+    // Cierre inicial de Turno #2
+    const detT2_1 = await queries.obtenerResumenCaja(turno2Id);
+    console.log(`       -> Cierre inicial de Turno #2 con arqueo ciego exacto: Bs ${detT2_1.efectivo_esperado.toFixed(2)} (Apps: Bs ${detT2_1.ventas_apps_total.toFixed(2)} desacopladas)...`);
+    await queries.cerrarCaja(
+        turno2Id,
+        detT2_1.efectivo_esperado,
+        marcosId,
+        detT2_1.qr_esperado,
+        'Cierre habitual de turno terraza'
+    );
+
+    // REAPERTURA AUDITADA: Carlos (propietario) reabre formalmente Turno #2
+    console.log('       -> Demostrando REAPERTURA AUDITADA formal por Propietario (Carlos)...');
+    await queries.reabrirCajaConPermiso(
+        carlosId,
+        turno2Id,
+        'Auditoría y sincronización de pedido delivery omitido en cierre inicial'
+    );
+
+    // Registro de venta durante la reapertura
+    console.log('       -> Registrando venta omitida en turno reabierto...');
+    await queries.registrarVentaCompleta(
+        turno2Id,
+        [
+            {
+                productoId: mapaProductos['Matcha Latte Frío 16oz'],
+                cantidad: 1
+            }
+        ],
+        'qr',
+        null,
+        'Bebida agregada durante reapertura auditada',
+        marcosId,
+        null,
+        {
+            referenciaQr: 'QR-BNB-998812'
+        }
+    );
+
+    // Cierre final post-reapertura de Turno #2
+    const detT2_2 = await queries.obtenerResumenCaja(turno2Id);
+    console.log(`       -> Cierre definitivo post-reapertura con historial y veces_reabierta = 1...`);
+    await queries.cerrarCaja(
+        turno2Id,
+        detT2_2.efectivo_esperado,
+        marcosId,
+        detT2_2.qr_esperado,
+        'Cierre final post-auditoría con reapertura formal'
+    );
+
+    // v10 protege los datos originales de caja y movimientos; se conservan las fechas de inserción.
+
+    // 14. Turnos simultáneos ABIERTOS HOY (Caja 1 y Caja 2 en vivo)
+    console.log('[13/14] Abriendo turnos simultáneos HOY para operación multicaja en vivo...');
+
+    // Turno #3: Caja 1 - Barra Principal (carlos)
+    const turno3Id = await queries.abrirCaja(carlosId, 150.00, cajaBarraId);
+    console.log(`    -> Turno #3 ABIERTO en Caja 1 (Barra Principal) a nombre de Carlos (Propietario)...`);
+
+    // Venta hoy 3.1: Combo Ejecutivo Almuerzo por QR
+    await queries.registrarVentaCompleta(
+        turno3Id,
+        [
+            {
+                productoId: mapaProductos['Combo Ejecutivo Almuerzo'],
+                cantidad: 1
+            }
+        ],
+        'qr',
+        null,
+        'Almuerzo en mostrador barra inicio turno hoy',
+        carlosId,
+        null,
+        {
+            referenciaQr: 'QR-BCP-552190'
+        }
+    );
+
+    // Venta hoy 3.2: Mocha Chocolate con Deslactosada y Chantilly + Croissant en Efectivo
+    await queries.registrarVentaCompleta(
+        turno3Id,
+        [
+            {
+                productoId: mapaProductos['Mocha Chocolate Suizo 16oz'],
+                cantidad: 1,
+                modificadores: [
+                    mapaOpciones['Leche Deslactosada (+0.50 Bs)'],
+                    mapaOpciones['Crema Chantilly (+2.50 Bs)']
+                ]
+            },
+            {
+                productoId: mapaProductos['Croissant Horneado Mantequilla'],
+                cantidad: 1
+            }
+        ],
+        'efectivo',
+        40.00,
+        'Merienda dulce mostrador',
+        carlosId
+    );
+
+    // Venta hoy 3.3: snacks de reventa 1:1.
+    await queries.registrarVentaCompleta(
+        turno3Id,
+        [
+            {
+                productoId: mapaProductos['Galletas de Avena Artesanales'],
+                cantidad: 1
+            },
+            {
+                productoId: mapaProductos['Kombucha Frutos Rojos 330ml'],
+                cantidad: 1
+            }
+        ],
+        'efectivo',
+        25.00,
+        'Snack de reventa con stock en insumos',
+        carlosId
+    );
+
+    // Turno #4: Caja 2 - Terraza & Take Away (marcos)
+    const turno4Id = await queries.abrirCaja(marcosId, 100.00, cajaTerrazaId);
+    console.log(`    -> Turno #4 ABIERTO en Caja 2 (Terraza & Take Away) a nombre de Marcos (Cajero)...`);
+
+    // Venta hoy 4.1: Pedido Delivery PedidosYa entrante
+    await queries.registrarVentaCompleta(
+        turno4Id,
+        [
+            {
+                productoId: mapaProductos['Matcha Latte Frío 16oz'],
+                cantidad: 1
+            },
+            {
+                productoId: mapaProductos['Ciabatta Caprese Gourmet'],
+                cantidad: 1
+            }
+        ],
+        'pedidos_ya',
+        null,
+        'Pedido online PedidosYa en preparación',
+        marcosId,
+        null,
+        {
+            canalVenta: 'pedidos_ya',
+            referenciaExterna: 'PY-66102',
+            datosEntrega: { direccion: 'Calle Paccieri #330', cliente: 'Andrea Torrico', telefono: '72345678' }
+        }
+    );
+
+    // Venta hoy 4.2: Venta en mostrador terraza efectivo
+    await queries.registrarVentaCompleta(
+        turno4Id,
+        [
+            {
+                productoId: mapaProductos['Americano Clásico 12oz'],
+                cantidad: 2
+            },
+            {
+                productoId: mapaProductos['Croissant Horneado Mantequilla'],
+                cantidad: 2
+            }
+        ],
+        'efectivo',
+        50.00,
+        'Cafés y panes para mesa terraza mañana',
+        marcosId
+    );
+
+    // 15. Verificación del Kardex único.
+    console.log('\n[14/14] --- AUDITORÍA DE KARDEX DE INSUMOS ---');
+    const checkKardexInsumos = await queries.verificarIntegridadKardexInsumos();
+    console.log(`[Kardex Insumos] Válido: ${checkKardexInsumos.integridadOk} | Insumos auditados: ${checkKardexInsumos.totalInsumos} | Descuadres: ${checkKardexInsumos.totalDescuadres}`);
+    if (!checkKardexInsumos.integridadOk) {
+        throw new ErrorSeed('La auditoría del Kardex de insumos detectó descuadres. Se revirtió la semilla.');
+    }
+
+}
+
+async function sembrarCafeteria({
+    slug = 'cafeteria',
+    password = process.env.CAFETERIA_SEED_PASSWORD,
+    pin = process.env.CAFETERIA_SEED_PIN
+} = {}) {
+    if (!password || !pin) {
+        throw new ErrorSeed('Configura CAFETERIA_SEED_PASSWORD y CAFETERIA_SEED_PIN para cargar el fixture.');
+    }
+    const tenant = await obtenerTenantPorSlug(slug);
+    if (!tenant) throw new ErrorSeed(`El tenant ${slug} debe estar registrado y activo.`);
+    const pool = await obtenerPoolTenant(tenant);
+    if (pool === obtenerPool(process.env.CONTROL_DATABASE_URL)) {
+        throw new ErrorSeed('El fixture requiere una base operativa separada del registro de control.');
+    }
+    const { rows: [base] } = await pool.query(
+        "SELECT current_database() AS nombre, to_regclass('control_tenants') IS NOT NULL AS control"
+    );
+    if (base.control || base.nombre !== tenant.database_name) {
+        throw new ErrorSeed(`La conexión operativa no coincide con la base registrada para ${slug}.`);
+    }
+    await ejecutarMigracionesEnPool(pool, async (client) => {
+        const { rows: [{ version }] } = await client.query('SELECT MAX(version) AS version FROM schema_migrations');
+        if (tenant.schema_version !== version) {
+            throw new ErrorSeed(`Aprovisiona el tenant con npm run provision:tenant -- ${slug} antes de sembrar.`);
+        }
+        const contexto = { tenantId: tenant.tenant_id, tenant, pool, client };
+        await ejecutarConContextoTenant(contexto, () => cargarDatos({ tenantId: tenant.tenant_id, password, pin }));
+    });
+}
+
+if (require.main === module) {
+    sembrarCafeteria()
+        .finally(cerrarPoolsPostgres)
+        .then(() => console.log('Semilla integral de cafeteria confirmada en PostgreSQL.'))
+        .catch((error) => {
+            const codigo = /^[A-Z0-9]{5}$/.test(error.code) ? ` (${error.code})` : '';
+            console.error(error instanceof ErrorSeed ? error.message : `Falló la semilla PostgreSQL${codigo}.`);
+            process.exitCode = 1;
+        });
+}
+
+module.exports = { cargarDatos, sembrarCafeteria };

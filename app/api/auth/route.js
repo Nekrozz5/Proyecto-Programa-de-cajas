@@ -1,0 +1,90 @@
+import { NextResponse } from 'next/server';
+import {
+    verificarUsuarioEnTenant,
+    verificarPruebaDispositivo
+} from '../../../server/queries';
+import {
+    obtenerContextoTenantDesdeRequest
+} from '../../../server/tenancy/tenant-context';
+import { obtenerPoolTenant } from '../../../server/tenancy/tenant-registry';
+import { obtenerIpCliente } from '../../../server/lib/ip-cliente';
+import {
+    crearTokenSesion,
+    obtenerUsuarioSesion,
+    adjuntarCookieSesion,
+    limpiarCookieSesion
+} from '../../../server/lib/sesion';
+
+export const dynamic = 'force-dynamic';
+
+const HEADERS_SIN_CACHE = {
+    'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
+    'Pragma': 'no-cache',
+    'Expires': '0'
+};
+
+// GET /api/auth -> Consulta rápida del usuario en sesión activa
+export async function GET(request) {
+    try {
+        const usuarioSesion = await obtenerUsuarioSesion(request);
+        return NextResponse.json({ ok: true, usuarioSesion }, { headers: HEADERS_SIN_CACHE });
+    } catch (error) {
+        return NextResponse.json(
+            { ok: false, error: error.message },
+            { status: error.status || 500, headers: HEADERS_SIN_CACHE }
+        );
+    }
+}
+
+// POST /api/auth -> Manejo de autenticación y logout
+export async function POST(request) {
+    try {
+        const body = await request.json();
+        const { accion } = body;
+
+        if (accion === 'login') {
+            const ip = obtenerIpCliente(request);
+            const contexto = await obtenerContextoTenantDesdeRequest(request);
+            const nombreUsuario = String(body.nombreUsuario || '').trim();
+            if (!nombreUsuario) {
+                throw new Error('El nombre de usuario es obligatorio para el acceso multi-negocio.');
+            }
+            const pool = await obtenerPoolTenant(contexto.tenant);
+            const usuario = await verificarUsuarioEnTenant(pool, contexto.tenantId, nombreUsuario, String(body.pin || ''), ip);
+            if (!usuario) throw new Error('Credenciales incorrectas o usuario inactivo.');
+
+            if (usuario.rol === 'user') {
+                const deviceId = body.device_id ?? body.deviceId;
+                const challenge = body.device_challenge ?? body.deviceChallenge ?? body.challenge;
+                const signature = body.device_signature ?? body.deviceSignature ?? body.signature;
+                const dispositivo = await verificarPruebaDispositivo({
+                    tenantId: contexto.tenantId,
+                    deviceId,
+                    challenge,
+                    signature
+                }, pool);
+                usuario.deviceId = dispositivo.id;
+            }
+            const token = await crearTokenSesion(usuario);
+            const response = NextResponse.json({ ok: true, usuario }, { headers: HEADERS_SIN_CACHE });
+            adjuntarCookieSesion(response, token, usuario.rol, request);
+            return response;
+        }
+
+        if (accion === 'logout') {
+            const response = NextResponse.json({ ok: true }, { headers: HEADERS_SIN_CACHE });
+            limpiarCookieSesion(response, request);
+            return response;
+        }
+
+        return NextResponse.json(
+            { ok: false, error: 'Acción de autenticación no válida.' },
+            { status: 400, headers: HEADERS_SIN_CACHE }
+        );
+    } catch (error) {
+        return NextResponse.json(
+            { ok: false, error: error.message },
+            { status: error.status || 500, headers: HEADERS_SIN_CACHE }
+        );
+    }
+}

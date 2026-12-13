@@ -1,0 +1,214 @@
+# Pruebas en AWS dev
+
+Ejecuta los comandos desde la raíz del repositorio en WSL.
+Los scripts de despliegue usan `AWS_PROFILE=jairo-admin` y comprueban que el ARN
+activo sea `arn:aws:iam::195920580707:user/jairo-admin` antes de operar.
+La región del proyecto es `us-east-2`.
+Si hay credenciales AWS exportadas que podrían prevalecer sobre el perfil, los
+scripts abortan sin usarlas mediante `deploy/lib/aws-guard.sh`.
+
+| Qué quiero hacer | Comando |
+| --- | --- |
+| Encender | `bash deploy/aws-dev.sh up` |
+| Apagar | `bash deploy/aws-dev.sh down` |
+| Ver estado, imagen y `PG_POOL_MAX` de ECS | `bash deploy/aws-dev.sh status` |
+| Ver logs de los últimos 15 minutos | `bash deploy/aws-dev.sh logs` |
+| Crear un tenant nuevo | `bash deploy/aws-dev.sh bootstrap panaderia "Panadería Central"` |
+| Respaldar un tenant en S3 | `bash deploy/aws-dev.sh backup cafeteria` |
+| Respaldar todas las bases operativas | `bash deploy/aws-dev.sh backup --all` |
+| Migrar el esquema común de todos los negocios | `bash deploy/aws-dev.sh migrate --all` |
+| Comprobar el bucket S3 | `bash deploy/aws-dev.sh backup-storage status` |
+| Revisar la auditoría de objetos S3 sin desplegar | `bash deploy/aws-dev.sh backup-audit synth` |
+
+`up --version X.Y.Z` despliega una versión específica. `down --yes` omite la confirmación de CDK. `logs 30` muestra los últimos 30 minutos. Pasa estas opciones después del subcomando correspondiente.
+
+## Un día de pruebas
+
+1. Ejecuta `bash deploy/aws-dev.sh up`.
+2. Abre PowerShell como administrador y pega el comando que imprime `up` para actualizar el archivo `hosts` de Windows.
+3. Abre la URL de prueba que muestra el script y prueba la aplicación.
+4. Al terminar, ejecuta `bash deploy/aws-dev.sh down`.
+
+Los tags de ECR son inmutables. Si hay código nuevo para desplegar, sube la versión en `package.json` antes de ejecutar `up`.
+
+El servicio de desarrollo configura `PG_POOL_MAX=3` por base operativa. El
+pool de `control_plane` admite hasta cinco conexiones por proceso. El comando
+`up` despliega el stack ECS y su tarea puede leer secretos bajo
+`programa-cajas/dev/tenants/`.
+Antes de desplegar este cambio, el secreto de aplicación `programa-cajas/dev/app` en Secrets Manager debe incluir `SMTP_ENCRYPTION_KEY`:
+una clave de 32 bytes en 64 caracteres hexadecimales o base64, obligatoria para
+guardar y enviar correo SMTP configurado en la base operativa.
+El secreto antiguo `programa-cajas/dev/migrations/cafeteria` puede quedar
+retenido de despliegues previos; la tarea general ya no lo utiliza.
+
+El stack de base de datos de desarrollo declara **7 días de retención** para
+`programa-cajas-dev-db` aun cuando se omita `RDS_BACKUP_RETENTION_DAYS`.
+Desplegar una plantilla anterior que declare 1 día puede reducir la retención
+efectiva y acortar la ventana restaurable. Antes de reconciliar el stack,
+revisa el drift y una vista previa `REVERT_DRIFT`, incluida la posible
+recreación de RDS y los cambios en la asociación del secreto.
+
+`backup` usa una tarea puntual de ECS y respalda `cafeteria` si omites el slug.
+Requiere RDS disponible, el bucket de dev y una imagen con el cliente PostgreSQL
+y los scripts de respaldo y restauración. La tarea muestra el código de salida
+y los resultados por tenant. El stack de S3 se administra por separado con
+`backup-storage`. Consulta el [procedimiento de respaldo, retención y restauración](RESPALDOS_S3.md).
+En AWS dev, el respaldo usa una conexión de mantenimiento de RDS inyectada
+solo en esa tarea, después de confirmar que la URL de aplicación apunta a la
+misma base. Esto permite respaldar tablas cuyo permiso de lectura falta en un
+rol operativo; el servicio web no recibe esas credenciales.
+La auditoría de operaciones sobre esos objetos se prepara en el stack separado
+`ProgramaCajasBackupAuditDev`. `backup-audit synth` sintetiza solo ese stack;
+`backup-audit diff` compara contra AWS sin crear un change set. Consulta el
+[alcance, costo y procedimiento de verificación](RESPALDOS_S3.md#auditoría-de-objetos).
+
+Si ECS está pausado con cero tareas, `up` arranca RDS y reanuda el servicio.
+El ALB conserva su costo mientras siga provisionado.
+
+Si el rol del secreto del tenant tiene permisos de datos, ejecuta el
+bootstrap en un ejecutor con `TENANT_MIGRATION_DATABASE_URL` inyectada desde
+Secrets Manager. La URL debe apuntar a la misma base que el secreto del tenant
+y usar el rol que posee los objetos. El comando `npm run bootstrap:tenant -- <slug>`
+aplica las migraciones con ese rol y valida también la conexión de aplicación.
+
+`migrate --all` primero respalda en S3 todas las bases registradas (incluidas
+las suspendidas o con versión previa). Si falla un respaldo, no migra ninguna.
+Después, una tarea ECS recorre el mismo registro, exige un respaldo confirmado
+en esta ejecución y aplica las migraciones pendientes a cada base. Comprueba
+el historial de esquema y los permisos de la aplicación antes de actualizar
+`control_tenants.schema_version`. Conserva el estado activo, suspendido o
+archivado de cada negocio. Si falla una base, detiene el recorrido y permite
+reintentar sin repetir migraciones ya registradas. `migrate <slug>` también
+respalda todas las bases antes de modificar solo el negocio indicado.
+Las credenciales maestras de RDS se inyectan solo en esta tarea puntual; el
+servicio web no las recibe. `up` despliega el código, pero la migración se
+inicia explícitamente con `migrate --all`. Las correcciones contables v10
+pertenecen a la base común y se aplican a cualquier negocio, sin excepción
+para `cafeteria`. Consulta la [guía de v10](CONTABILIDAD_B_V10.md) para
+comprobaciones y recuperación.
+
+Consulta el [registro de verificación de RDS y ECS](EVIDENCIA_RDS_ECS_DEV.md)
+para ver las pruebas por tenant y los datos de reversión.
+
+## Costos aproximados
+
+- ALB y Fargate cuestan del orden de **$2 USD al día** encendidos. El total varía con el uso. [Precios de Elastic Load Balancing](https://aws.amazon.com/elasticloadbalancing/pricing/) · [Precios de Fargate](https://aws.amazon.com/fargate/pricing/)
+- RDS detenida deja de cobrar por la instancia y conserva cargos de almacenamiento y copias de seguridad. Se enciende automáticamente después de **7 días**. [Instancias RDS detenidas](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_StopInstance.html)
+
+## Cuando haya dominio
+
+Cloudflare servirá HTTPS para los tenants. `cloudflared` se conectará a
+Cloudflare desde ECS y enviará las peticiones a Next.js por loopback. Los
+[egresos de la tarea](RED_AWS_VPC_SUBREDES_SG.md#egreso-de-la-tarea-ecs)
+incluyen TCP/UDP `7844` para el túnel.
+
+### Crear el túnel y el secreto
+
+1. En Cloudflare, abre **Networking → Tunnels → Create Tunnel**, crea un
+   túnel administrado remotamente y elige Docker para localizar el token de
+   instalación. El comando que muestra la consola contiene la credencial.
+   [Crear un túnel](https://developers.cloudflare.com/tunnel/get-started/)
+2. En Secrets Manager, en `us-east-2`, crea un secreto de tipo **Other type
+   of secret** con la vista **Plaintext** y la clave administrada
+   `aws/secretsmanager`. Guárdalo como `programa-cajas/dev/cloudflared-token`.
+   El valor debe ser únicamente el token como texto plano, sin JSON,
+   comillas ni saltos de línea. Transfiere el valor entre las consolas y
+   mantenlo fuera de la terminal, el repositorio y los logs.
+3. En un despliegue futuro autorizado, `up` consulta `DescribeSecret` y
+   pasa a CDK el ARN completo del secreto si existe. Si Secrets Manager
+   devuelve `ResourceNotFoundException`, usa la definición con solo
+   `App`. Los demás errores de consulta interrumpen `up`.
+
+### Publicar los subdominios · pendiente de dominio
+
+1. Activa la zona en Cloudflare y comprueba que el certificado del borde
+   cubre `*.<dominio>`.
+2. En el túnel, agrega una ruta **Published application** con hostname
+   `*.<dominio>` y servicio `http://localhost:3000`. Deja vacío **HTTP Host
+   Header** para que Next.js reciba el `Host` original y resuelva el tenant.
+   [Rutas publicadas](https://developers.cloudflare.com/tunnel/concepts/routing/) · [Parámetros de origen](https://developers.cloudflare.com/tunnel/reference/origin-parameters/)
+3. En DNS, comprueba o crea el CNAME comodín `*.<dominio>` hacia
+   `<UUID-del-túnel>.cfargotunnel.com` en modo **Proxied**.
+   [Registros DNS comodín](https://developers.cloudflare.com/dns/manage-dns-records/reference/wildcard-dns-records/)
+4. En `deploy/aws-dev.sh`, configura `TENANT_HOST_SUFFIX` con el dominio
+   y `ALLOWED_ORIGINS` con el dominio y su comodín. Usa DNS público en
+   las pruebas HTTPS y retira cualquier entrada de `hosts` que interfiera
+   con esos nombres. El ALB sigue disponible para desarrollo.
+
+### Rotar o revocar el token
+
+- Para una rotación programada, selecciona **Rotate token** en el túnel,
+  actualiza el secreto existente con el nuevo valor y fuerza una nueva
+  implementación del servicio ECS desde su consola. Las tareas nuevas
+  reciben `AWSCURRENT` al iniciar. Comprueba que el conector nuevo se
+  registre y que las tareas anteriores terminen.
+  [Rotación en Cloudflare](https://developers.cloudflare.com/tunnel/reference/tunnel-tokens/) · [Inyección de secretos en ECS](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/secrets-envvar-secrets-manager.html)
+- Si el token se compromete, rota de inmediato y fuerza la desconexión de
+  los conectores existentes mediante la operación **Clean up Cloudflare
+  Tunnel connections**. La rotación invalida el token anterior para
+  conexiones nuevas. La desconexión revoca las sesiones activas, con
+  posible interrupción hasta que las tareas ECS arranquen con el secreto
+  actualizado. [Desconexión de conectores](https://developers.cloudflare.com/api/resources/zero_trust/subresources/tunnels/subresources/cloudflared/subresources/connections/methods/delete/)
+
+### Validar antes de retirar el ALB
+
+- [ ] En ECS, comprueba `App` en estado `HEALTHY`. Su chequeo ejecuta
+  `GET http://127.0.0.1:3000/api/health` desde el contenedor. Desde fuera
+  de AWS, sustituye el dominio del ejemplo en
+  `curl -fsS -w '\nHTTP %{http_code}\n' https://cafeteria.example.com/api/health`
+  y verifica HTTP 200 y `{"status":"ok"}`.
+- [ ] Inicia sesión por HTTPS en `cafeteria.<dominio>` y en un segundo
+  tenant activo, por ejemplo `panaderia.<dominio>`. Comprueba que cada
+  sesión acceda a los datos de su tenant y que la cookie lleve `Secure`.
+  Cloudflare comunica el HTTPS del navegador mediante `X-Forwarded-Proto`,
+  que lee `server/lib/sesion.js`.
+  [Cabeceras HTTP de Cloudflare](https://developers.cloudflare.com/fundamentals/reference/http-headers/)
+- [ ] En una ventana de pruebas, reemplaza la tarea desde el servicio ECS
+  y mide el tiempo hasta que el conector de la tarea nueva aparezca activo
+  en Cloudflare y se recupere `/api/health` por HTTPS.
+- [ ] Correlaciona los estados de `App` y `Cloudflared` en ECS, el estado del
+  conector en Cloudflare y los streams `app/App/<task-id>` y
+  `cloudflared/Cloudflared/<task-id>` en CloudWatch. Si `App` está saludable
+  pero el conector está desconectado o Cloudflare devuelve 1033, revisa
+  arranque, token, egreso y DNS. Si el conector está activo y Cloudflare
+  devuelve 502 por fallo de origen, revisa el HTTP local y la URL de la ruta.
+  [Diagnóstico de Cloudflare Tunnel](https://developers.cloudflare.com/tunnel/troubleshooting/)
+- [ ] Registra costos de Fargate, ALB, IPv4 pública, logs, transferencia y
+  Cloudflare según el plan. Compara latencia p50/p95 con la ruta ALB desde
+  los mismos clientes. Mide memoria y CPU de la tarea y de los contenedores
+  bajo carga, usando Container Insights si está habilitado. Revisa margen
+  frente a 1024 MiB y eventos de reinicio o falta de memoria.
+- [ ] Comprueba `bootstrap` con la revisión de tarea que incluye el conector.
+  Comprueba también el código de salida de `backup --all`, que usa su propia
+  definición de tarea.
+- [ ] Retira el ALB en un cambio posterior únicamente tras validar el túnel
+  y confirmar que el ALB carece de tráfico de clientes durante el periodo
+  de observación. Revisa `RequestCount` del ALB y sus consumidores antes
+  de preparar el cambio.
+- [ ] Antes de configurar `CLIENT_IP_HEADER=cf-connecting-ip`, confirma que
+  el ALB ya fue retirado o que su Security Group bloquea todo tráfico de
+  clientes. Valida por el túnel que el login y las consultas públicas de
+  caja reciben la IP esperada de Cloudflare.
+
+### IP del cliente en el login y las consultas públicas de caja
+
+Con `TRUST_PROXY=true`, `CLIENT_IP_HEADER` define la única cabecera que se
+lee para obtener la IP del cliente.
+
+| Valor | IP utilizada |
+| --- | --- |
+| `x-forwarded-for` (predeterminado si la variable está ausente) | Última entrada de `X-Forwarded-For`, que añade el ALB. |
+| `cf-connecting-ip` | Dirección de `CF-Connecting-IP` enviada por Cloudflare. |
+| `x-real-ip` | Dirección de `X-Real-IP` escrita por el proxy de confianza. |
+
+Si falta la cabecera seleccionada o su valor no contiene una IP válida en
+la posición esperada, se usa `default`. Un valor de `CLIENT_IP_HEADER`
+desconocido también usa `default` y genera un aviso una sola vez. El límite
+de login por cuenta sigue activo.
+
+Mantén `x-forwarded-for` como valor predeterminado mientras el ALB acepte
+tráfico de clientes, incluso durante las pruebas del túnel. Si ambas rutas
+están activas, una petición directa al ALB puede falsear `CF-Connecting-IP`.
+Configura `CLIENT_IP_HEADER=cf-connecting-ip` solo tras retirar el ALB o
+bloquear todo tráfico de clientes en su Security Group.
+[Cabeceras HTTP de Cloudflare](https://developers.cloudflare.com/fundamentals/reference/http-headers/)

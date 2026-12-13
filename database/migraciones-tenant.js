@@ -1,0 +1,985 @@
+/**
+ * Historial canónico del esquema operativo PostgreSQL.
+ * Las versiones publicadas son inmutables y se aplican en orden por base.
+ */
+const { obtenerPool, cerrarPoolsPostgres, enTransaccionPostgres } = require('./postgres');
+const { obtenerPoolTenant } = require('../server/tenancy/tenant-registry');
+const { cifrarPasswordSmtp, PREFIJO, obtenerClaveSmtp } = require('../server/lib/cifrado-smtp');
+
+const migraciones = [
+    {
+        version: 1,
+        sql: `
+            CREATE TABLE IF NOT EXISTS configuracion_negocio (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                nombre_negocio TEXT DEFAULT 'Mi Negocio',
+                modalidad_nombre TEXT DEFAULT 'Artículos No Perecederos',
+                usa_stock_directo INTEGER DEFAULT 1,
+                usa_vencimiento INTEGER DEFAULT 0,
+                usa_recetas_ensamblaje INTEGER DEFAULT 0,
+                habilita_apps_comida INTEGER DEFAULT 0,
+                habilita_delivery INTEGER DEFAULT 0,
+                configurado INTEGER DEFAULT 0,
+                nit_negocio TEXT DEFAULT '',
+                regimen_tributario TEXT DEFAULT 'simplificado_control_interno',
+                emite_factura INTEGER DEFAULT 0,
+                iva_porcentaje DOUBLE PRECISION DEFAULT 13,
+                it_porcentaje DOUBLE PRECISION DEFAULT 3,
+                usa_respaldo_compras_egresos INTEGER DEFAULT 1,
+                it_base TEXT DEFAULT 'todas_las_ventas'
+            );
+
+            CREATE TABLE IF NOT EXISTS usuarios (
+                id BIGSERIAL PRIMARY KEY,
+                tenant_id UUID NOT NULL,
+                nombre TEXT NOT NULL,
+                nombre_usuario TEXT NOT NULL,
+                pin_o_password TEXT NOT NULL,
+                rol TEXT NOT NULL,
+                activo INTEGER NOT NULL DEFAULT 1,
+                puede_registrar_respaldo_fiscal INTEGER NOT NULL DEFAULT 1,
+                CONSTRAINT usuarios_tenant_id_id_uq UNIQUE (tenant_id, id),
+                CONSTRAINT usuarios_tenant_nombre_usuario_uq UNIQUE (tenant_id, nombre_usuario)
+            );
+
+            CREATE TABLE IF NOT EXISTS cajas_fisicas (
+                id BIGSERIAL PRIMARY KEY,
+                nombre TEXT NOT NULL UNIQUE,
+                activa INTEGER NOT NULL DEFAULT 1,
+                creada_en TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+                habilita_respaldo_fiscal INTEGER DEFAULT 1
+            );
+
+            CREATE TABLE IF NOT EXISTS categorias (
+                id BIGSERIAL PRIMARY KEY,
+                nombre TEXT NOT NULL UNIQUE,
+                activo INTEGER DEFAULT 1
+            );
+
+            CREATE TABLE IF NOT EXISTS productos (
+                id BIGSERIAL PRIMARY KEY,
+                nombre TEXT NOT NULL,
+                precio DOUBLE PRECISION NOT NULL,
+                costo DOUBLE PRECISION DEFAULT 0,
+                categoria TEXT DEFAULT 'General',
+                unidad_medida TEXT DEFAULT 'unidades',
+                tipo_inventario TEXT DEFAULT 'libre',
+                stock DOUBLE PRECISION,
+                stock_minimo DOUBLE PRECISION DEFAULT 0,
+                fecha_vencimiento TEXT,
+                activo INTEGER DEFAULT 1,
+                limite_maximo_activo INTEGER DEFAULT 0,
+                limite_unidades_total DOUBLE PRECISION,
+                limite_unidades_restante DOUBLE PRECISION,
+                fecha_inicio_vigencia TEXT,
+                fecha_fin_vigencia TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS insumos (
+                id BIGSERIAL PRIMARY KEY,
+                nombre TEXT NOT NULL,
+                unidad_medida TEXT NOT NULL,
+                stock_actual DOUBLE PRECISION DEFAULT 0,
+                costo_por_unidad DOUBLE PRECISION DEFAULT 0,
+                stock_seguridad DOUBLE PRECISION DEFAULT 0,
+                tiempo_entrega_dias INTEGER DEFAULT 1,
+                fecha_vencimiento TEXT,
+                activo INTEGER DEFAULT 1
+            );
+
+            CREATE TABLE IF NOT EXISTS grupos_modificadores (
+                id BIGSERIAL PRIMARY KEY,
+                nombre TEXT NOT NULL,
+                tipo_seleccion TEXT NOT NULL DEFAULT 'unica',
+                es_obligatorio INTEGER NOT NULL DEFAULT 0,
+                activo INTEGER NOT NULL DEFAULT 1,
+                creado_en TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+            );
+
+            CREATE TABLE IF NOT EXISTS recetas (
+                id BIGSERIAL PRIMARY KEY,
+                producto_id BIGINT NOT NULL REFERENCES productos(id),
+                insumo_id BIGINT NOT NULL REFERENCES insumos(id),
+                cantidad_requerida DOUBLE PRECISION NOT NULL,
+                UNIQUE (producto_id, insumo_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS producto_grupos_modificadores (
+                producto_id BIGINT NOT NULL REFERENCES productos(id),
+                grupo_id BIGINT NOT NULL REFERENCES grupos_modificadores(id),
+                PRIMARY KEY (producto_id, grupo_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS modificadores_opciones (
+                id BIGSERIAL PRIMARY KEY,
+                grupo_id BIGINT NOT NULL REFERENCES grupos_modificadores(id),
+                nombre TEXT NOT NULL,
+                insumo_id BIGINT REFERENCES insumos(id),
+                cantidad_insumo DOUBLE PRECISION DEFAULT 0,
+                precio_adicional DOUBLE PRECISION NOT NULL DEFAULT 0,
+                insumo_reemplazado_id BIGINT REFERENCES insumos(id),
+                es_default INTEGER NOT NULL DEFAULT 0,
+                activo INTEGER NOT NULL DEFAULT 1
+            );
+
+            CREATE TABLE IF NOT EXISTS combo_componentes (
+                id BIGSERIAL PRIMARY KEY,
+                combo_producto_id BIGINT NOT NULL REFERENCES productos(id) ON DELETE CASCADE,
+                componente_producto_id BIGINT NOT NULL REFERENCES productos(id) ON DELETE RESTRICT,
+                cantidad DOUBLE PRECISION NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS cajas (
+                id BIGSERIAL PRIMARY KEY,
+                usuario_id BIGINT NOT NULL REFERENCES usuarios(id),
+                caja_fisica_id BIGINT REFERENCES cajas_fisicas(id),
+                monto_inicial DOUBLE PRECISION NOT NULL,
+                efectivo_esperado DOUBLE PRECISION,
+                efectivo_real DOUBLE PRECISION,
+                qr_esperado DOUBLE PRECISION DEFAULT 0,
+                qr_real DOUBLE PRECISION,
+                diferencia_efectivo DOUBLE PRECISION,
+                diferencia_qr DOUBLE PRECISION,
+                estado TEXT DEFAULT 'abierta',
+                veces_reabierta INTEGER DEFAULT 0,
+                historial_reaperturas TEXT DEFAULT '',
+                observaciones_cierre TEXT DEFAULT '',
+                fecha_apertura TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+                fecha_cierre TIMESTAMPTZ
+            );
+
+            CREATE TABLE IF NOT EXISTS movimientos (
+                id BIGSERIAL PRIMARY KEY,
+                caja_id BIGINT NOT NULL REFERENCES cajas(id),
+                usuario_id BIGINT NOT NULL REFERENCES usuarios(id),
+                tipo TEXT NOT NULL,
+                categoria_contable TEXT NOT NULL DEFAULT 'venta',
+                subtotal_bruto DOUBLE PRECISION NOT NULL DEFAULT 0,
+                descuento_total DOUBLE PRECISION NOT NULL DEFAULT 0,
+                monto DOUBLE PRECISION NOT NULL,
+                metodo_pago TEXT NOT NULL,
+                monto_efectivo DOUBLE PRECISION NOT NULL DEFAULT 0,
+                monto_qr DOUBLE PRECISION NOT NULL DEFAULT 0,
+                referencia_qr TEXT,
+                monto_recibido DOUBLE PRECISION,
+                cambio DOUBLE PRECISION DEFAULT 0,
+                tipo_comprobante TEXT NOT NULL DEFAULT 'recibo',
+                nro_factura TEXT,
+                cuf_autorizacion TEXT DEFAULT '',
+                codigo_control TEXT DEFAULT '0',
+                tipo_compra INTEGER DEFAULT 1,
+                cliente_nit_ci TEXT,
+                cliente_razon_social TEXT,
+                descripcion TEXT DEFAULT '',
+                canal_venta TEXT DEFAULT 'local',
+                datos_entrega TEXT DEFAULT '',
+                referencia_externa TEXT DEFAULT '',
+                estado TEXT DEFAULT 'completado',
+                fecha_hora TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+                anulado_por BIGINT REFERENCES usuarios(id),
+                fecha_anulacion TIMESTAMPTZ,
+                motivo_anulacion TEXT,
+                regimen_tributario TEXT,
+                iva_porcentaje DOUBLE PRECISION DEFAULT 0,
+                it_porcentaje DOUBLE PRECISION DEFAULT 0,
+                iva_monto DOUBLE PRECISION DEFAULT 0,
+                it_monto DOUBLE PRECISION DEFAULT 0
+            );
+
+            CREATE TABLE IF NOT EXISTS movimientos_pagos (
+                id BIGSERIAL PRIMARY KEY,
+                movimiento_id BIGINT NOT NULL REFERENCES movimientos(id) ON DELETE CASCADE,
+                metodo_pago TEXT NOT NULL,
+                monto DOUBLE PRECISION NOT NULL,
+                referencia TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS detalle_movimientos (
+                id BIGSERIAL PRIMARY KEY,
+                movimiento_id BIGINT NOT NULL REFERENCES movimientos(id),
+                producto_id BIGINT NOT NULL REFERENCES productos(id),
+                cantidad DOUBLE PRECISION NOT NULL,
+                precio_unitario DOUBLE PRECISION NOT NULL,
+                costo_unitario DOUBLE PRECISION NOT NULL,
+                subtotal DOUBLE PRECISION NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS detalle_movimientos_combos (
+                id BIGSERIAL PRIMARY KEY,
+                detalle_movimiento_id BIGINT NOT NULL REFERENCES detalle_movimientos(id) ON DELETE CASCADE,
+                componente_producto_id BIGINT NOT NULL REFERENCES productos(id),
+                cantidad_unitaria DOUBLE PRECISION NOT NULL,
+                cantidad_total DOUBLE PRECISION NOT NULL,
+                costo_unitario_congelado DOUBLE PRECISION NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS detalle_movimientos_modificadores (
+                id BIGSERIAL PRIMARY KEY,
+                detalle_movimiento_id BIGINT NOT NULL REFERENCES detalle_movimientos(id),
+                modificador_opcion_id BIGINT REFERENCES modificadores_opciones(id),
+                nombre TEXT NOT NULL,
+                precio_adicional DOUBLE PRECISION NOT NULL DEFAULT 0,
+                costo_adicional DOUBLE PRECISION NOT NULL DEFAULT 0,
+                insumo_id BIGINT REFERENCES insumos(id),
+                cantidad_insumo DOUBLE PRECISION DEFAULT 0,
+                insumo_reemplazado_id BIGINT REFERENCES insumos(id)
+            );
+
+            CREATE TABLE IF NOT EXISTS movimientos_productos_directos (
+                id BIGSERIAL PRIMARY KEY,
+                producto_id BIGINT NOT NULL REFERENCES productos(id),
+                movimiento_id BIGINT REFERENCES movimientos(id),
+                usuario_id BIGINT REFERENCES usuarios(id),
+                tipo TEXT NOT NULL,
+                cantidad DOUBLE PRECISION NOT NULL,
+                stock_resultante DOUBLE PRECISION NOT NULL,
+                costo_unitario DOUBLE PRECISION NOT NULL,
+                costo_promedio_resultante DOUBLE PRECISION DEFAULT 0,
+                monto_total DOUBLE PRECISION NOT NULL DEFAULT 0,
+                proveedor_nombre TEXT,
+                proveedor_nit TEXT,
+                nro_factura_compra TEXT,
+                nro_autorizacion_cuf TEXT DEFAULT '',
+                codigo_control TEXT DEFAULT '0',
+                tipo_compra INTEGER DEFAULT 1,
+                con_factura INTEGER DEFAULT 0,
+                motivo TEXT DEFAULT '',
+                fecha_hora TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+            );
+
+            CREATE TABLE IF NOT EXISTS movimientos_insumos (
+                id BIGSERIAL PRIMARY KEY,
+                insumo_id BIGINT NOT NULL REFERENCES insumos(id),
+                movimiento_id BIGINT REFERENCES movimientos(id),
+                usuario_id BIGINT REFERENCES usuarios(id),
+                tipo TEXT NOT NULL,
+                cantidad DOUBLE PRECISION NOT NULL,
+                stock_resultante DOUBLE PRECISION NOT NULL DEFAULT 0,
+                costo_unitario DOUBLE PRECISION NOT NULL,
+                costo_promedio_resultante DOUBLE PRECISION NOT NULL DEFAULT 0,
+                monto_total_compra DOUBLE PRECISION DEFAULT 0,
+                proveedor_nombre TEXT,
+                proveedor_nit TEXT,
+                nro_factura_compra TEXT,
+                nro_autorizacion_cuf TEXT DEFAULT '',
+                codigo_control TEXT DEFAULT '0',
+                tipo_compra INTEGER DEFAULT 1,
+                con_factura INTEGER DEFAULT 0,
+                motivo TEXT DEFAULT '',
+                fecha_hora TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+            );
+
+            CREATE TABLE IF NOT EXISTS producto_lotes (
+                id BIGSERIAL PRIMARY KEY,
+                producto_id BIGINT NOT NULL REFERENCES productos(id) ON DELETE CASCADE,
+                fecha_vencimiento TEXT NOT NULL,
+                stock DOUBLE PRECISION NOT NULL DEFAULT 0,
+                costo_unitario DOUBLE PRECISION NOT NULL DEFAULT 0,
+                activo INTEGER NOT NULL DEFAULT 1,
+                creado_en TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+            );
+
+            CREATE TABLE IF NOT EXISTS configuracion_smtp (
+                id INTEGER PRIMARY KEY,
+                host TEXT,
+                puerto INTEGER,
+                secure INTEGER,
+                usuario TEXT,
+                password TEXT,
+                remitente_nombre TEXT,
+                activo INTEGER DEFAULT 0,
+                actualizado_en TIMESTAMPTZ
+            );
+
+            CREATE TABLE IF NOT EXISTS notificacion_destinatarios (
+                id BIGSERIAL PRIMARY KEY,
+                email TEXT UNIQUE,
+                nombre TEXT,
+                verificado INTEGER DEFAULT 0,
+                codigo_verificacion TEXT,
+                codigo_expira TIMESTAMPTZ,
+                intentos_fallidos INTEGER DEFAULT 0,
+                activo INTEGER DEFAULT 1,
+                creado_por BIGINT REFERENCES usuarios(id),
+                creado_en TIMESTAMPTZ,
+                verificado_en TIMESTAMPTZ
+            );
+
+            CREATE TABLE IF NOT EXISTS dispositivos_pos (
+                id BIGSERIAL PRIMARY KEY,
+                tenant_id UUID NOT NULL,
+                nombre TEXT NOT NULL,
+                clave_publica TEXT NOT NULL,
+                estado TEXT NOT NULL DEFAULT 'pendiente'
+                    CHECK (estado IN ('pendiente', 'activo', 'revocado')),
+                creado_por BIGINT NOT NULL,
+                creado_en TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                ultimo_acceso TIMESTAMPTZ,
+                revocado_en TIMESTAMPTZ,
+                CONSTRAINT dispositivos_pos_tenant_creador_fk
+                    FOREIGN KEY (tenant_id, creado_por) REFERENCES usuarios (tenant_id, id),
+                CONSTRAINT dispositivos_pos_tenant_clave_uq UNIQUE (tenant_id, clave_publica),
+                CONSTRAINT dispositivos_pos_revocacion_ck CHECK (
+                    (estado = 'revocado' AND revocado_en IS NOT NULL)
+                    OR (estado <> 'revocado' AND revocado_en IS NULL)
+                )
+            );
+
+            CREATE INDEX IF NOT EXISTS movimientos_fecha_hora_idx ON movimientos (fecha_hora);
+            CREATE INDEX IF NOT EXISTS movimientos_caja_idx ON movimientos (caja_id);
+            CREATE INDEX IF NOT EXISTS detalle_movimientos_movimiento_idx ON detalle_movimientos (movimiento_id);
+            CREATE INDEX IF NOT EXISTS producto_lotes_producto_vencimiento_idx ON producto_lotes (producto_id, fecha_vencimiento);
+            CREATE INDEX IF NOT EXISTS dispositivos_pos_tenant_estado_idx ON dispositivos_pos (tenant_id, estado);
+        `
+    },
+    {
+        version: 2,
+        sql: `
+            ALTER TABLE configuracion_negocio
+                ALTER COLUMN iva_porcentaje TYPE NUMERIC,
+                ALTER COLUMN it_porcentaje TYPE NUMERIC;
+            ALTER TABLE usuarios
+                ADD CONSTRAINT usuarios_rol_ck CHECK (rol IN ('user', 'admin', 'propietario', 'developer'));
+            ALTER TABLE productos
+                ALTER COLUMN precio TYPE NUMERIC,
+                ALTER COLUMN costo TYPE NUMERIC,
+                ALTER COLUMN fecha_inicio_vigencia TYPE TIMESTAMPTZ
+                    USING NULLIF(BTRIM(fecha_inicio_vigencia), '')::timestamptz,
+                ALTER COLUMN fecha_fin_vigencia TYPE TIMESTAMPTZ
+                    USING NULLIF(BTRIM(fecha_fin_vigencia), '')::timestamptz,
+                ADD CONSTRAINT productos_tipo_inventario_ck
+                    CHECK (tipo_inventario IN ('libre', 'directo', 'receta', 'combo'));
+            ALTER TABLE insumos ALTER COLUMN costo_por_unidad TYPE NUMERIC;
+            ALTER TABLE grupos_modificadores
+                ADD CONSTRAINT grupos_modificadores_tipo_ck CHECK (tipo_seleccion IN ('unica', 'multiple'));
+            ALTER TABLE modificadores_opciones ALTER COLUMN precio_adicional TYPE NUMERIC;
+            ALTER TABLE combo_componentes
+                ADD CONSTRAINT combo_componentes_cantidad_ck CHECK (cantidad > 0);
+            ALTER TABLE cajas
+                ALTER COLUMN caja_fisica_id SET DEFAULT 1,
+                ALTER COLUMN monto_inicial TYPE NUMERIC,
+                ALTER COLUMN efectivo_esperado TYPE NUMERIC,
+                ALTER COLUMN efectivo_real TYPE NUMERIC,
+                ALTER COLUMN qr_esperado TYPE NUMERIC,
+                ALTER COLUMN qr_real TYPE NUMERIC,
+                ALTER COLUMN diferencia_efectivo TYPE NUMERIC,
+                ALTER COLUMN diferencia_qr TYPE NUMERIC,
+                ADD CONSTRAINT cajas_estado_ck CHECK (estado IN ('abierta', 'cerrada'));
+            ALTER TABLE movimientos
+                ALTER COLUMN subtotal_bruto TYPE NUMERIC,
+                ALTER COLUMN descuento_total TYPE NUMERIC,
+                ALTER COLUMN monto TYPE NUMERIC,
+                ALTER COLUMN monto_efectivo TYPE NUMERIC,
+                ALTER COLUMN monto_qr TYPE NUMERIC,
+                ALTER COLUMN monto_recibido TYPE NUMERIC,
+                ALTER COLUMN cambio TYPE NUMERIC,
+                ALTER COLUMN iva_porcentaje TYPE NUMERIC,
+                ALTER COLUMN it_porcentaje TYPE NUMERIC,
+                ALTER COLUMN iva_monto TYPE NUMERIC,
+                ALTER COLUMN it_monto TYPE NUMERIC,
+                ADD CONSTRAINT movimientos_tipo_ck CHECK (tipo IN ('ingreso', 'egreso')),
+                ADD CONSTRAINT movimientos_categoria_ck CHECK (categoria_contable IN (
+                    'venta', 'aporte_cambio', 'gasto_operativo', 'compra_insumo', 'pago_proveedor', 'retiro_dueno', 'otro'
+                )),
+                ADD CONSTRAINT movimientos_metodo_pago_ck CHECK (metodo_pago IN ('efectivo', 'qr', 'mixto')),
+                ADD CONSTRAINT movimientos_comprobante_ck CHECK (tipo_comprobante IN ('recibo', 'factura', 'sin_respaldo')),
+                ADD CONSTRAINT movimientos_estado_ck CHECK (estado IN ('completado', 'anulado'));
+            ALTER TABLE movimientos_pagos
+                ALTER COLUMN monto TYPE NUMERIC,
+                ADD CONSTRAINT movimientos_pagos_metodo_ck CHECK (metodo_pago IN ('efectivo', 'qr', 'pedidos_ya', 'yango')),
+                ADD CONSTRAINT movimientos_pagos_monto_ck CHECK (monto > 0);
+            ALTER TABLE detalle_movimientos
+                ALTER COLUMN precio_unitario TYPE NUMERIC,
+                ALTER COLUMN costo_unitario TYPE NUMERIC,
+                ALTER COLUMN subtotal TYPE NUMERIC;
+            ALTER TABLE detalle_movimientos_combos ALTER COLUMN costo_unitario_congelado TYPE NUMERIC;
+            ALTER TABLE detalle_movimientos_modificadores
+                ALTER COLUMN precio_adicional TYPE NUMERIC,
+                ALTER COLUMN costo_adicional TYPE NUMERIC;
+            ALTER TABLE movimientos_productos_directos
+                ALTER COLUMN costo_unitario TYPE NUMERIC,
+                ALTER COLUMN costo_promedio_resultante TYPE NUMERIC,
+                ALTER COLUMN monto_total TYPE NUMERIC,
+                ADD CONSTRAINT movimientos_productos_directos_tipo_ck CHECK (tipo IN (
+                    'inventario_inicial', 'compra', 'venta', 'merma', 'reingreso_anulacion', 'ajuste'
+                ));
+            ALTER TABLE movimientos_insumos
+                ALTER COLUMN costo_unitario TYPE NUMERIC,
+                ALTER COLUMN costo_promedio_resultante TYPE NUMERIC,
+                ALTER COLUMN monto_total_compra TYPE NUMERIC,
+                ADD CONSTRAINT movimientos_insumos_tipo_ck CHECK (tipo IN (
+                    'inventario_inicial', 'compra', 'consumo_venta', 'merma', 'reingreso_anulacion', 'ajuste'
+                ));
+            ALTER TABLE producto_lotes ALTER COLUMN costo_unitario TYPE NUMERIC;
+            ALTER TABLE configuracion_smtp ADD CONSTRAINT configuracion_smtp_singleton_ck CHECK (id = 1);
+            ALTER TABLE notificacion_destinatarios
+                DROP CONSTRAINT notificacion_destinatarios_creado_por_fkey,
+                ADD CONSTRAINT notificacion_destinatarios_creado_por_fkey
+                    FOREIGN KEY (creado_por) REFERENCES usuarios(id) ON DELETE SET NULL;
+
+            CREATE UNIQUE INDEX usuarios_tenant_nombre_visible_ci_uq ON usuarios (tenant_id, LOWER(nombre));
+            CREATE UNIQUE INDEX usuarios_tenant_nombre_usuario_ci_uq ON usuarios (tenant_id, LOWER(nombre_usuario));
+            CREATE UNIQUE INDEX categorias_nombre_ci_uq ON categorias (LOWER(nombre));
+            CREATE UNIQUE INDEX una_caja_abierta_por_usuario ON cajas (usuario_id) WHERE estado = 'abierta';
+            CREATE UNIQUE INDEX una_caja_abierta_por_estacion ON cajas (caja_fisica_id) WHERE estado = 'abierta';
+            CREATE INDEX idx_mod_opc_grupo ON modificadores_opciones (grupo_id);
+            CREATE INDEX idx_det_mov_mod ON detalle_movimientos_modificadores (detalle_movimiento_id);
+            CREATE INDEX idx_combo_comp_combo ON combo_componentes (combo_producto_id);
+            CREATE INDEX idx_combo_comp_prod ON combo_componentes (componente_producto_id);
+            CREATE INDEX idx_det_mov_combos ON detalle_movimientos_combos (detalle_movimiento_id);
+            CREATE INDEX idx_movimientos_cat ON movimientos (categoria_contable);
+            CREATE INDEX idx_mov_pagos_movimiento ON movimientos_pagos (movimiento_id);
+            CREATE INDEX idx_mov_prod_dir_prod ON movimientos_productos_directos (producto_id);
+            CREATE INDEX idx_mov_prod_dir_mov ON movimientos_productos_directos (movimiento_id);
+            CREATE INDEX idx_movimientos_insumos_insumo_id ON movimientos_insumos (insumo_id);
+            CREATE INDEX idx_movimientos_insumos_movimiento_id ON movimientos_insumos (movimiento_id);
+            CREATE INDEX idx_producto_lotes_fecha_vencimiento ON producto_lotes (fecha_vencimiento);
+        `
+    },
+    {
+        version: 3,
+        sql: `
+            ALTER TABLE configuracion_negocio
+                ADD COLUMN IF NOT EXISTS nombre_corto TEXT DEFAULT '',
+                ADD COLUMN IF NOT EXISTS logo_url TEXT DEFAULT '',
+                ADD COLUMN IF NOT EXISTS color_primario TEXT NOT NULL DEFAULT '#0284C7',
+                ADD COLUMN IF NOT EXISTS color_secundario TEXT NOT NULL DEFAULT '#0F172A',
+                ADD COLUMN IF NOT EXISTS tema_visual TEXT NOT NULL DEFAULT 'claro';
+
+            ALTER TABLE configuracion_negocio
+                DROP CONSTRAINT IF EXISTS configuracion_negocio_color_primario_ck,
+                DROP CONSTRAINT IF EXISTS configuracion_negocio_color_secundario_ck,
+                DROP CONSTRAINT IF EXISTS configuracion_negocio_tema_visual_ck;
+
+            ALTER TABLE configuracion_negocio
+                ADD CONSTRAINT configuracion_negocio_color_primario_ck
+                    CHECK (color_primario ~ '^#[0-9A-Fa-f]{6}$'),
+                ADD CONSTRAINT configuracion_negocio_color_secundario_ck
+                    CHECK (color_secundario ~ '^#[0-9A-Fa-f]{6}$'),
+                ADD CONSTRAINT configuracion_negocio_tema_visual_ck
+                    CHECK (tema_visual IN ('claro', 'oscuro', 'sistema'));
+        `
+    }
+    ,{
+        version: 4,
+        sql: `
+            CREATE TABLE IF NOT EXISTS login_intentos (
+                clave TEXT PRIMARY KEY,
+                contador INTEGER NOT NULL DEFAULT 0,
+                primer_intento TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                bloqueado_hasta TIMESTAMPTZ
+            );
+            CREATE INDEX IF NOT EXISTS login_intentos_bloqueado_idx ON login_intentos (bloqueado_hasta);
+            CREATE TABLE IF NOT EXISTS dispositivo_pruebas_usadas (
+                tenant_id UUID NOT NULL,
+                device_id BIGINT NOT NULL,
+                hash_desafio TEXT NOT NULL,
+                expira_en TIMESTAMPTZ NOT NULL,
+                PRIMARY KEY (tenant_id, device_id, hash_desafio)
+            );
+            CREATE INDEX IF NOT EXISTS dispositivo_pruebas_expira_idx ON dispositivo_pruebas_usadas (expira_en);
+        `,
+        async aplicar(client) {
+            const { rows } = await client.query("SELECT id, password FROM configuracion_smtp WHERE password IS NOT NULL AND password <> '' FOR UPDATE");
+            if (rows.length) obtenerClaveSmtp();
+            for (const fila of rows) {
+                if (!String(fila.password).startsWith(PREFIJO)) {
+                    await client.query('UPDATE configuracion_smtp SET password = $1 WHERE id = $2', [cifrarPasswordSmtp(fila.password), fila.id]);
+                }
+            }
+        }
+    },
+    {
+        version: 5,
+        sql: `
+            CREATE TABLE IF NOT EXISTS sesiones_admin (
+                tenant_id UUID NOT NULL,
+                sesion_id UUID PRIMARY KEY,
+                usuario_id BIGINT NOT NULL,
+                creada_en TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                expira_en TIMESTAMPTZ NOT NULL,
+                revocada_en TIMESTAMPTZ,
+                CONSTRAINT sesiones_admin_tenant_usuario_fk FOREIGN KEY (tenant_id, usuario_id) REFERENCES usuarios (tenant_id, id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS sesiones_admin_tenant_idx ON sesiones_admin (tenant_id, usuario_id, revocada_en);
+            CREATE INDEX IF NOT EXISTS sesiones_admin_expira_idx ON sesiones_admin (expira_en);
+        `
+    },
+    {
+        version: 6,
+        sql: `
+            CREATE TABLE IF NOT EXISTS dispositivos_pos_desafios (
+                tenant_id UUID NOT NULL,
+                hash_codigo TEXT NOT NULL,
+                administrador_id BIGINT NOT NULL,
+                creado_en TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                expira_en TIMESTAMPTZ NOT NULL,
+                usado_en TIMESTAMPTZ,
+                PRIMARY KEY (tenant_id, hash_codigo),
+                FOREIGN KEY (tenant_id, administrador_id) REFERENCES usuarios (tenant_id, id) ON DELETE CASCADE
+            );
+            CREATE INDEX IF NOT EXISTS dispositivos_pos_desafios_expira_idx ON dispositivos_pos_desafios (expira_en);
+        `
+    },
+    {
+        version: 7,
+        sql: `
+            CREATE TABLE correos_cierre (
+                caja_id BIGINT NOT NULL REFERENCES cajas (id),
+                veces_reabierta INTEGER NOT NULL CHECK (veces_reabierta >= 0),
+                datos JSONB,
+                message_id TEXT NOT NULL UNIQUE,
+                intentos INTEGER NOT NULL DEFAULT 0,
+                disponible_en TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                reserva_token UUID,
+                destinatarios_pendientes TEXT[],
+                enviado_en TIMESTAMPTZ,
+                ultimo_error TEXT,
+                PRIMARY KEY (caja_id, veces_reabierta),
+                CHECK ((enviado_en IS NULL) = (datos IS NOT NULL))
+            );
+            CREATE INDEX correos_cierre_disponibles_idx
+                ON correos_cierre (disponible_en, caja_id, veces_reabierta) WHERE enviado_en IS NULL;
+        `
+    },
+    {
+        version: 8,
+        sql: `
+            CREATE TABLE presentaciones_stock (
+                id BIGSERIAL PRIMARY KEY,
+                insumo_id BIGINT NOT NULL REFERENCES insumos(id),
+                nombre TEXT NOT NULL,
+                cantidad_base NUMERIC(18,4) NOT NULL CHECK (cantidad_base > 0),
+                activo INTEGER NOT NULL DEFAULT 1,
+                UNIQUE (insumo_id, nombre)
+            );
+            CREATE INDEX presentaciones_stock_insumo_idx ON presentaciones_stock (insumo_id);
+            ALTER TABLE movimientos_insumos
+                ADD COLUMN presentacion_id BIGINT REFERENCES presentaciones_stock(id),
+                ADD COLUMN cantidad_presentaciones NUMERIC(18,4),
+                ADD COLUMN factor_base_snapshot NUMERIC(18,4),
+                ADD COLUMN nombre_presentacion_snapshot TEXT,
+                ADD COLUMN movimiento_origen_id BIGINT REFERENCES movimientos_insumos(id),
+                ADD COLUMN stock_antes NUMERIC(18,4),
+                ADD COLUMN cpp_antes NUMERIC(18,6),
+                ADD COLUMN conteo_envases_cerrados INTEGER,
+                ADD COLUMN conteo_sueltos_base NUMERIC(18,4),
+                ADD COLUMN conteo_factor_base_snapshot NUMERIC(18,4);
+            ALTER TABLE movimientos_insumos
+                DROP CONSTRAINT movimientos_insumos_tipo_ck,
+                ADD CONSTRAINT movimientos_insumos_tipo_ck CHECK (tipo IN (
+                    'inventario_inicial', 'compra', 'consumo_venta', 'merma',
+                    'reingreso_anulacion', 'ajuste', 'reverso_compra'
+                ));
+        `
+    },
+    {
+        version: 9,
+        sql: `
+            -- Conserva referencias históricas y oculta combos que perderán componentes con stock directo.
+            UPDATE productos p SET activo = 0
+            WHERE p.tipo_inventario = 'combo' AND EXISTS (
+                SELECT 1 FROM combo_componentes cc
+                JOIN productos componente ON componente.id = cc.componente_producto_id
+                WHERE cc.combo_producto_id = p.id AND componente.tipo_inventario = 'directo'
+            );
+            -- Archiva las referencias de detalle histórico sin conservarlas como artículos de stock.
+            UPDATE productos SET tipo_inventario = 'libre', activo = 0 WHERE tipo_inventario = 'directo';
+            ALTER TABLE productos
+                DROP CONSTRAINT productos_tipo_inventario_ck,
+                ADD CONSTRAINT productos_tipo_inventario_ck
+                    CHECK (tipo_inventario IN ('libre', 'receta', 'combo'));
+            DROP TABLE IF EXISTS movimientos_productos_directos;
+            DROP TABLE IF EXISTS producto_lotes;
+            ALTER TABLE productos
+                DROP COLUMN IF EXISTS stock,
+                DROP COLUMN IF EXISTS stock_minimo,
+                DROP COLUMN IF EXISTS fecha_vencimiento;
+            ALTER TABLE configuracion_negocio DROP COLUMN IF EXISTS usa_stock_directo;
+        `
+    },
+    {
+        version: 10,
+        sql: `
+            CREATE TABLE proveedores (
+                id BIGSERIAL PRIMARY KEY,
+                nit TEXT,
+                nombre TEXT NOT NULL,
+                creado_en TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE INDEX proveedores_nit_idx ON proveedores (nit) WHERE nit IS NOT NULL AND btrim(nit) <> '';
+
+            ALTER TABLE movimientos
+                ADD COLUMN proveedor_id BIGINT REFERENCES proveedores(id),
+                ADD COLUMN proveedor_nit_snapshot TEXT,
+                ADD COLUMN proveedor_nombre_snapshot TEXT,
+                ADD COLUMN cliente_tipo_documento TEXT,
+                ADD COLUMN cliente_complemento TEXT,
+                ADD COLUMN cliente_correo TEXT,
+                ADD COLUMN cliente_excepcion_identificacion TEXT,
+                ADD COLUMN fecha_factura DATE,
+                ADD COLUMN motivo_descuento TEXT,
+                ADD COLUMN subcategoria_gasto TEXT,
+                ADD COLUMN motivo_diferencia TEXT,
+                ADD COLUMN nro_recibo_interno BIGINT,
+                ADD COLUMN fiscal_ambito TEXT;
+            ALTER TABLE movimientos_insumos
+                ADD COLUMN proveedor_id BIGINT REFERENCES proveedores(id),
+                ADD COLUMN fecha_factura DATE,
+                ADD COLUMN datos_fiscales_pendientes BOOLEAN NOT NULL DEFAULT FALSE;
+            ALTER TABLE cajas ADD COLUMN motivo_diferencia TEXT;
+
+            CREATE SEQUENCE recibos_internos_seq;
+            ALTER TABLE movimientos ALTER COLUMN nro_recibo_interno SET DEFAULT nextval('recibos_internos_seq');
+            CREATE UNIQUE INDEX movimientos_recibo_interno_uq ON movimientos (nro_recibo_interno) WHERE nro_recibo_interno IS NOT NULL;
+            -- El ámbito lo entrega el emisor; sin él no se presupone que el número sea global.
+            CREATE UNIQUE INDEX movimientos_cuf_emitido_uq ON movimientos (cuf_autorizacion)
+                WHERE tipo = 'ingreso' AND tipo_comprobante = 'factura' AND estado <> 'anulado'
+                  AND fiscal_ambito IS NOT NULL
+                  AND NULLIF(btrim(cuf_autorizacion), '') IS NOT NULL AND btrim(cuf_autorizacion) <> '0';
+            CREATE UNIQUE INDEX movimientos_numero_fiscal_ambito_uq ON movimientos (fiscal_ambito, nro_factura)
+                WHERE tipo = 'ingreso' AND tipo_comprobante = 'factura' AND estado <> 'anulado'
+                  AND fiscal_ambito IS NOT NULL AND nro_factura IS NOT NULL;
+
+            ALTER TABLE movimientos_pagos DROP CONSTRAINT movimientos_pagos_movimiento_id_fkey;
+            ALTER TABLE movimientos_pagos ADD CONSTRAINT movimientos_pagos_movimiento_id_fkey
+                FOREIGN KEY (movimiento_id) REFERENCES movimientos(id) ON DELETE RESTRICT;
+
+            UPDATE movimientos
+               SET proveedor_nit_snapshot = NULLIF(btrim(cliente_nit_ci), ''),
+                   proveedor_nombre_snapshot = NULLIF(btrim(cliente_razon_social), '')
+             WHERE tipo = 'egreso' AND tipo_comprobante = 'factura';
+
+            CREATE TABLE eventos_auditoria (
+                id BIGSERIAL PRIMARY KEY,
+                entidad TEXT NOT NULL,
+                entidad_id BIGINT NOT NULL,
+                evento TEXT NOT NULL,
+                antes JSONB,
+                despues JSONB,
+                actor_id BIGINT REFERENCES usuarios(id),
+                motivo TEXT,
+                ocurrido_en TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE INDEX eventos_auditoria_entidad_idx ON eventos_auditoria (entidad, entidad_id, id);
+            CREATE FUNCTION proteger_eventos_auditoria() RETURNS trigger LANGUAGE plpgsql AS $audit$
+            BEGIN
+                RAISE EXCEPTION 'La bitácora de auditoría es inmutable';
+            END $audit$;
+            CREATE TRIGGER eventos_auditoria_inmutables BEFORE UPDATE OR DELETE ON eventos_auditoria
+                FOR EACH ROW EXECUTE FUNCTION proteger_eventos_auditoria();
+
+            CREATE FUNCTION auditar_historia_v10() RETURNS trigger LANGUAGE plpgsql AS $audit$
+            DECLARE nombre_evento TEXT;
+            BEGIN
+                IF TG_OP = 'TRUNCATE' THEN
+                    RAISE EXCEPTION 'No se puede vaciar la tabla histórica %', TG_TABLE_NAME;
+                END IF;
+                IF TG_OP = 'DELETE' THEN
+                    RAISE EXCEPTION 'No se pueden borrar registros históricos de %', TG_TABLE_NAME;
+                END IF;
+                IF TG_TABLE_NAME IN ('movimientos_pagos', 'detalle_movimientos') THEN
+                    RAISE EXCEPTION 'No se pueden modificar registros históricos de %', TG_TABLE_NAME;
+                ELSIF TG_TABLE_NAME = 'movimientos' THEN
+                    -- La aplicación v9 añade texto al anular; se conserva el original también durante rollback.
+                    IF OLD.estado = 'completado' AND NEW.estado = 'anulado' THEN
+                        NEW.descripcion := OLD.descripcion;
+                    END IF;
+                    IF (to_jsonb(NEW) - 'estado' - 'anulado_por' - 'fecha_anulacion' - 'motivo_anulacion')
+                        IS DISTINCT FROM (to_jsonb(OLD) - 'estado' - 'anulado_por' - 'fecha_anulacion' - 'motivo_anulacion')
+                        OR OLD.estado IS DISTINCT FROM 'completado' OR NEW.estado IS DISTINCT FROM 'anulado'
+                        OR NEW.anulado_por IS NULL OR NULLIF(btrim(NEW.motivo_anulacion), '') IS NULL
+                        OR NEW.fecha_anulacion IS NULL THEN
+                        RAISE EXCEPTION 'Solo se permite la anulación auditada de movimientos';
+                    END IF;
+                    nombre_evento := 'anulacion';
+                ELSIF TG_TABLE_NAME = 'cajas' THEN
+                    IF (to_jsonb(NEW) - 'estado' - 'veces_reabierta' - 'historial_reaperturas'
+                        - 'efectivo_esperado' - 'efectivo_real' - 'qr_esperado' - 'qr_real'
+                        - 'diferencia_efectivo' - 'diferencia_qr' - 'observaciones_cierre'
+                        - 'fecha_cierre' - 'motivo_diferencia')
+                        IS DISTINCT FROM (to_jsonb(OLD) - 'estado' - 'veces_reabierta' - 'historial_reaperturas'
+                        - 'efectivo_esperado' - 'efectivo_real' - 'qr_esperado' - 'qr_real'
+                        - 'diferencia_efectivo' - 'diferencia_qr' - 'observaciones_cierre'
+                        - 'fecha_cierre' - 'motivo_diferencia') THEN
+                        RAISE EXCEPTION 'No se pueden modificar datos originales de caja';
+                    END IF;
+                    IF OLD.estado = 'abierta' AND NEW.estado = 'cerrada' AND NEW.fecha_cierre IS NOT NULL THEN
+                        nombre_evento := 'cierre';
+                    ELSIF OLD.estado = 'cerrada' AND NEW.estado = 'abierta'
+                        AND NEW.veces_reabierta = OLD.veces_reabierta + 1
+                        AND NEW.historial_reaperturas IS DISTINCT FROM OLD.historial_reaperturas THEN
+                        nombre_evento := 'reapertura';
+                    ELSE
+                        RAISE EXCEPTION 'Transición de caja no autorizada';
+                    END IF;
+                ELSE
+                    nombre_evento := 'cambio_configuracion';
+                END IF;
+                INSERT INTO eventos_auditoria (entidad, entidad_id, evento, antes, despues, actor_id, motivo)
+                VALUES (TG_TABLE_NAME, OLD.id, nombre_evento, to_jsonb(OLD), to_jsonb(NEW),
+                    CASE WHEN TG_TABLE_NAME = 'movimientos' THEN (to_jsonb(NEW)->>'anulado_por')::BIGINT
+                         ELSE NULLIF(current_setting('app.actor_id', true), '')::BIGINT END,
+                    CASE WHEN TG_TABLE_NAME = 'movimientos' THEN to_jsonb(NEW)->>'motivo_anulacion'
+                         WHEN TG_TABLE_NAME = 'cajas' AND nombre_evento = 'reapertura'
+                             THEN current_setting('app.audit_reason', true)
+                         WHEN TG_TABLE_NAME = 'cajas' THEN to_jsonb(NEW)->>'motivo_diferencia' ELSE NULL END);
+                RETURN NEW;
+            END $audit$;
+            CREATE TRIGGER movimientos_historia_v10 BEFORE UPDATE OR DELETE ON movimientos
+                FOR EACH ROW EXECUTE FUNCTION auditar_historia_v10();
+            CREATE TRIGGER pagos_historia_v10 BEFORE UPDATE OR DELETE ON movimientos_pagos
+                FOR EACH ROW EXECUTE FUNCTION auditar_historia_v10();
+            CREATE TRIGGER detalles_historia_v10 BEFORE UPDATE OR DELETE ON detalle_movimientos
+                FOR EACH ROW EXECUTE FUNCTION auditar_historia_v10();
+            CREATE TRIGGER cajas_historia_v10 BEFORE UPDATE OR DELETE ON cajas
+                FOR EACH ROW EXECUTE FUNCTION auditar_historia_v10();
+            CREATE TRIGGER configuracion_historia_v10 BEFORE UPDATE OR DELETE ON configuracion_negocio
+                FOR EACH ROW EXECUTE FUNCTION auditar_historia_v10();
+            CREATE TRIGGER movimientos_no_truncar_v10 BEFORE TRUNCATE ON movimientos
+                FOR EACH STATEMENT EXECUTE FUNCTION auditar_historia_v10();
+            CREATE TRIGGER pagos_no_truncar_v10 BEFORE TRUNCATE ON movimientos_pagos
+                FOR EACH STATEMENT EXECUTE FUNCTION auditar_historia_v10();
+            CREATE TRIGGER detalles_no_truncar_v10 BEFORE TRUNCATE ON detalle_movimientos
+                FOR EACH STATEMENT EXECUTE FUNCTION auditar_historia_v10();
+            CREATE TRIGGER cajas_no_truncar_v10 BEFORE TRUNCATE ON cajas
+                FOR EACH STATEMENT EXECUTE FUNCTION auditar_historia_v10();
+
+            -- Los datos anteriores siguen disponibles; los vacíos se señalan para revisión fiscal.
+            UPDATE movimientos_insumos SET datos_fiscales_pendientes = TRUE
+                WHERE tipo = 'compra' AND con_factura = 1;
+        `
+    },
+    {
+        version: 11,
+        sql: `
+            -- La v10 publicada permanece intacta. Una identidad confirmada conserva
+            -- su unicidad incluso si la venta se anula posteriormente.
+            DROP INDEX movimientos_cuf_emitido_uq;
+            DROP INDEX movimientos_numero_fiscal_ambito_uq;
+            CREATE UNIQUE INDEX movimientos_cuf_confirmado_uq ON movimientos (btrim(cuf_autorizacion))
+                WHERE tipo = 'ingreso' AND tipo_comprobante = 'factura'
+                  AND fiscal_ambito IS NOT NULL AND btrim(fiscal_ambito) NOT IN ('', '0')
+                  AND nro_factura IS NOT NULL AND btrim(nro_factura) NOT IN ('', '0')
+                  AND cuf_autorizacion IS NOT NULL AND btrim(cuf_autorizacion) NOT IN ('', '0');
+            CREATE UNIQUE INDEX movimientos_numero_confirmado_uq
+                ON movimientos (btrim(fiscal_ambito), btrim(nro_factura))
+                WHERE tipo = 'ingreso' AND tipo_comprobante = 'factura'
+                  AND fiscal_ambito IS NOT NULL AND btrim(fiscal_ambito) NOT IN ('', '0')
+                  AND nro_factura IS NOT NULL AND btrim(nro_factura) NOT IN ('', '0')
+                  AND cuf_autorizacion IS NOT NULL AND btrim(cuf_autorizacion) NOT IN ('', '0');
+
+            DROP TRIGGER movimientos_historia_v10 ON movimientos;
+            CREATE FUNCTION auditar_movimiento_v11() RETURNS trigger LANGUAGE plpgsql AS $audit$
+            BEGIN
+                IF TG_OP = 'DELETE' THEN
+                    RAISE EXCEPTION 'No se pueden borrar registros históricos de movimientos';
+                END IF;
+
+                IF OLD.tipo = 'ingreso' AND OLD.tipo_comprobante = 'factura'
+                    AND OLD.estado = 'completado' AND NEW.estado = OLD.estado
+                    AND NOT (
+                        OLD.fiscal_ambito IS NOT NULL AND btrim(OLD.fiscal_ambito) NOT IN ('', '0')
+                        AND OLD.nro_factura IS NOT NULL AND btrim(OLD.nro_factura) NOT IN ('', '0')
+                        AND OLD.cuf_autorizacion IS NOT NULL AND btrim(OLD.cuf_autorizacion) NOT IN ('', '0')
+                    )
+                    AND NEW.fiscal_ambito IS NOT NULL AND btrim(NEW.fiscal_ambito) NOT IN ('', '0')
+                    AND NEW.nro_factura IS NOT NULL AND btrim(NEW.nro_factura) NOT IN ('', '0')
+                    AND NEW.cuf_autorizacion IS NOT NULL AND btrim(NEW.cuf_autorizacion) NOT IN ('', '0')
+                    AND NEW.fiscal_ambito = btrim(NEW.fiscal_ambito)
+                    AND NEW.nro_factura = btrim(NEW.nro_factura)
+                    AND NEW.cuf_autorizacion = btrim(NEW.cuf_autorizacion)
+                    AND (OLD.fiscal_ambito, OLD.nro_factura, OLD.cuf_autorizacion)
+                        IS DISTINCT FROM (NEW.fiscal_ambito, NEW.nro_factura, NEW.cuf_autorizacion)
+                    AND (to_jsonb(NEW) - 'fiscal_ambito' - 'nro_factura' - 'cuf_autorizacion')
+                        = (to_jsonb(OLD) - 'fiscal_ambito' - 'nro_factura' - 'cuf_autorizacion') THEN
+                    INSERT INTO eventos_auditoria (entidad, entidad_id, evento, antes, despues, actor_id, motivo)
+                    VALUES ('movimientos', OLD.id, 'confirmacion_fiscal', to_jsonb(OLD), to_jsonb(NEW),
+                        NULLIF(current_setting('app.actor_id', true), '')::BIGINT,
+                        NULLIF(current_setting('app.audit_reason', true), ''));
+                    RETURN NEW;
+                END IF;
+
+                -- Preserva exactamente la anulación auditada que permitía v10.
+                IF OLD.estado = 'completado' AND NEW.estado = 'anulado' THEN
+                    NEW.descripcion := OLD.descripcion;
+                END IF;
+                IF (to_jsonb(NEW) - 'estado' - 'anulado_por' - 'fecha_anulacion' - 'motivo_anulacion')
+                    IS DISTINCT FROM (to_jsonb(OLD) - 'estado' - 'anulado_por' - 'fecha_anulacion' - 'motivo_anulacion')
+                    OR OLD.estado IS DISTINCT FROM 'completado' OR NEW.estado IS DISTINCT FROM 'anulado'
+                    OR NEW.anulado_por IS NULL OR NULLIF(btrim(NEW.motivo_anulacion), '') IS NULL
+                    OR NEW.fecha_anulacion IS NULL THEN
+                    RAISE EXCEPTION 'Solo se permite la anulación auditada o confirmación fiscal de movimientos';
+                END IF;
+                INSERT INTO eventos_auditoria (entidad, entidad_id, evento, antes, despues, actor_id, motivo)
+                VALUES ('movimientos', OLD.id, 'anulacion', to_jsonb(OLD), to_jsonb(NEW),
+                    NEW.anulado_por, NEW.motivo_anulacion);
+                RETURN NEW;
+            END $audit$;
+            CREATE TRIGGER movimientos_historia_v11 BEFORE UPDATE OR DELETE ON movimientos
+                FOR EACH ROW EXECUTE FUNCTION auditar_movimiento_v11();
+        `
+    },
+    {
+        version: 12,
+        sql: `
+            -- La integración se habilita por negocio; las bases sin facturación no generan trabajo fiscal.
+            ALTER TABLE configuracion_negocio
+                ADD COLUMN iva_modo TEXT NOT NULL DEFAULT 'incluido'
+                    CHECK (iva_modo IN ('incluido', 'separado')),
+                ADD COLUMN proveedor_fiscal TEXT,
+                ADD COLUMN proveedor_fiscal_habilitado BOOLEAN NOT NULL DEFAULT FALSE,
+                ADD COLUMN modalidad_fiscal_autorizada BOOLEAN NOT NULL DEFAULT FALSE,
+                ADD COLUMN actividad_economica_sin TEXT,
+                ADD COLUMN sucursal_fiscal INTEGER NOT NULL DEFAULT 0,
+                ADD COLUMN punto_venta_fiscal INTEGER NOT NULL DEFAULT 0;
+            ALTER TABLE movimientos ADD COLUMN iva_modo TEXT NOT NULL DEFAULT 'incluido'
+                CHECK (iva_modo IN ('incluido', 'separado'));
+            ALTER TABLE movimientos ADD COLUMN clave_venta UUID;
+            CREATE UNIQUE INDEX movimientos_clave_venta_uq ON movimientos (clave_venta)
+                WHERE clave_venta IS NOT NULL;
+            ALTER TABLE productos
+                ADD COLUMN codigo_producto_fiscal TEXT,
+                ADD COLUMN codigo_sin INTEGER,
+                ADD COLUMN unidad_medida_sin INTEGER;
+
+            CREATE TABLE solicitudes_fiscales (
+                id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                movimiento_id BIGINT NOT NULL UNIQUE REFERENCES movimientos(id) ON DELETE RESTRICT,
+                proveedor TEXT NOT NULL,
+                idempotencia TEXT NOT NULL UNIQUE,
+                estado TEXT NOT NULL DEFAULT 'pendiente'
+                    CHECK (estado IN ('pendiente', 'incierta', 'rechazada', 'emitida', 'anulada',
+                        'simulada', 'simulada_anulada')),
+                proveedor_documento_id TEXT,
+                estado_proveedor TEXT,
+                cuf TEXT,
+                numero_fiscal TEXT,
+                fiscal_ambito TEXT,
+                fecha_emision TIMESTAMPTZ,
+                url_comprobante TEXT,
+                monto_proveedor NUMERIC(14, 2),
+                iva_proveedor NUMERIC(14, 2),
+                iva_diferencia NUMERIC(14, 2),
+                ultimo_error TEXT,
+                ultimo_intento TIMESTAMPTZ,
+                bloqueo_hasta TIMESTAMPTZ,
+                creado_en TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                actualizado_en TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE UNIQUE INDEX solicitudes_fiscales_cuf_uq ON solicitudes_fiscales (btrim(cuf))
+                WHERE cuf IS NOT NULL AND btrim(cuf) <> '';
+            CREATE UNIQUE INDEX solicitudes_fiscales_numero_uq
+                ON solicitudes_fiscales (btrim(fiscal_ambito), btrim(numero_fiscal))
+                WHERE fiscal_ambito IS NOT NULL AND numero_fiscal IS NOT NULL;
+            CREATE INDEX solicitudes_fiscales_estado_idx ON solicitudes_fiscales (estado, id)
+                WHERE estado IN ('pendiente', 'incierta', 'rechazada');
+
+            CREATE TABLE intentos_fiscales (
+                id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                solicitud_id BIGINT NOT NULL REFERENCES solicitudes_fiscales(id) ON DELETE RESTRICT,
+                operacion TEXT NOT NULL,
+                idempotencia TEXT NOT NULL,
+                resultado TEXT NOT NULL CHECK (resultado IN ('iniciado', 'incierto', 'rechazado', 'confirmado')),
+                codigo_http INTEGER,
+                detalle TEXT,
+                creado_en TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                terminado_en TIMESTAMPTZ
+            );
+            CREATE INDEX intentos_fiscales_solicitud_idx ON intentos_fiscales (solicitud_id, id);
+
+            CREATE TABLE ajustes_fiscales (
+                id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                solicitud_id BIGINT NOT NULL REFERENCES solicitudes_fiscales(id) ON DELETE RESTRICT,
+                tipo TEXT NOT NULL CHECK (tipo IN ('anulacion', 'nota_credito', 'nota_debito')),
+                idempotencia TEXT NOT NULL UNIQUE,
+                estado TEXT NOT NULL DEFAULT 'pendiente'
+                    CHECK (estado IN ('pendiente', 'incierta', 'rechazada', 'emitida', 'simulada')),
+                cuf TEXT,
+                numero_fiscal TEXT,
+                proveedor_documento_id TEXT,
+                motivo TEXT,
+                monto NUMERIC(14, 2),
+                respuesta JSONB,
+                creado_en TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                actualizado_en TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE INDEX ajustes_fiscales_solicitud_idx ON ajustes_fiscales (solicitud_id, id);
+
+            -- Los documentos anteriores se conservan. La identidad v11 señala los confirmados.
+            INSERT INTO solicitudes_fiscales (movimiento_id, proveedor, idempotencia, estado,
+                cuf, numero_fiscal, fiscal_ambito)
+            SELECT id, 'historico', 'historico-' || id,
+                CASE WHEN fiscal_ambito IS NOT NULL AND btrim(fiscal_ambito) NOT IN ('', '0')
+                    AND nro_factura IS NOT NULL AND btrim(nro_factura) NOT IN ('', '0')
+                    AND cuf_autorizacion IS NOT NULL AND btrim(cuf_autorizacion) NOT IN ('', '0')
+                    THEN 'emitida' ELSE 'pendiente' END,
+                CASE WHEN fiscal_ambito IS NOT NULL AND btrim(fiscal_ambito) NOT IN ('', '0')
+                    AND nro_factura IS NOT NULL AND btrim(nro_factura) NOT IN ('', '0')
+                    AND cuf_autorizacion IS NOT NULL AND btrim(cuf_autorizacion) NOT IN ('', '0')
+                    THEN btrim(cuf_autorizacion) END,
+                CASE WHEN fiscal_ambito IS NOT NULL AND btrim(fiscal_ambito) NOT IN ('', '0')
+                    AND nro_factura IS NOT NULL AND btrim(nro_factura) NOT IN ('', '0')
+                    AND cuf_autorizacion IS NOT NULL AND btrim(cuf_autorizacion) NOT IN ('', '0')
+                    THEN btrim(nro_factura) END,
+                CASE WHEN fiscal_ambito IS NOT NULL AND btrim(fiscal_ambito) NOT IN ('', '0')
+                    AND nro_factura IS NOT NULL AND btrim(nro_factura) NOT IN ('', '0')
+                    AND cuf_autorizacion IS NOT NULL AND btrim(cuf_autorizacion) NOT IN ('', '0')
+                    THEN btrim(fiscal_ambito) END
+            FROM movimientos WHERE tipo = 'ingreso' AND tipo_comprobante = 'factura'
+                AND EXISTS (SELECT 1 FROM configuracion_negocio WHERE id = 1 AND emite_factura = 1);
+        `
+    }
+];
+
+async function ejecutarMigracionesEnPool(pool, inicializar) {
+    return enTransaccionPostgres(pool, async (client) => {
+        // Serializa tanto la creación del historial como su lectura y actualización.
+        await client.query("SELECT pg_advisory_xact_lock(hashtextextended(current_schema() || ':migraciones-tenant', 0))");
+        await client.query(`
+            SET LOCAL TIME ZONE 'UTC';
+            CREATE TABLE IF NOT EXISTS schema_migrations (
+                version INTEGER PRIMARY KEY CHECK (version > 0),
+                applied_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+        `);
+        const { rows: aplicadas } = await client.query('SELECT version FROM schema_migrations ORDER BY version');
+        if (aplicadas.some(({ version }, indice) => version !== migraciones[indice]?.version)) {
+            throw new Error('El historial de migraciones del tenant no coincide con esta versión de la aplicación.');
+        }
+
+        for (const { version, sql } of migraciones.slice(aplicadas.length)) {
+            const migracion = migraciones.find((item) => item.version === version);
+            await client.query(sql);
+            if (migracion.aplicar) await migracion.aplicar(client);
+            await client.query('INSERT INTO schema_migrations (version) VALUES ($1)', [version]);
+        }
+        if (inicializar) await inicializar(client);
+        return migraciones.at(-1).version;
+    });
+}
+
+async function ejecutarMigracionesTenant(databaseUrl = process.env.TENANT_DATABASE_URL) {
+    return ejecutarMigracionesEnPool(obtenerPool(databaseUrl, { max: 2 }));
+}
+
+async function ejecutarMigracionesTenantRegistrado(tenant) {
+    if (!tenant || !tenant.tenant_id) throw new Error('Tenant inválido para migración.');
+    return ejecutarMigracionesEnPool(await obtenerPoolTenant(tenant));
+}
+
+if (require.main === module) {
+    ejecutarMigracionesTenant()
+        .finally(cerrarPoolsPostgres)
+        .then((version) => console.log(`Migraciones del tenant completadas (versión ${version}).`))
+        .catch(() => {
+            console.error('No se pudieron completar las migraciones del tenant.');
+            process.exitCode = 1;
+        });
+}
+
+module.exports = {
+    ejecutarMigracionesTenant,
+    ejecutarMigracionesTenantRegistrado,
+    ejecutarMigracionesEnPool
+};

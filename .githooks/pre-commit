@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Escanea con gitleaks los cambios en staging antes de cada commit.
+set -euo pipefail
+if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
+  echo "pre-commit: Docker no está disponible; escaneo de secretos omitido." >&2
+  exit 0
+fi
+docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.30.1 git --pre-commit --staged --redact --no-banner /repo

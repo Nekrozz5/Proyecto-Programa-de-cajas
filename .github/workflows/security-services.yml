@@ -1,0 +1,54 @@
+name: Security services
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '43 7 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  sonar:
+    name: SonarQube SAST and licensed SCA
+    if: vars.SONAR_PROJECT_KEY != '' && vars.SONAR_ORGANIZATION != ''
+    runs-on: ubuntu-latest
+    env:
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+      SONAR_HOST_URL: https://sonarcloud.io
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: SonarQube scan
+        if: env.SONAR_TOKEN != ''
+        uses: SonarSource/sonarqube-scan-action@v8.3.0
+        with:
+          args: >-
+            -Dsonar.projectKey=${{ vars.SONAR_PROJECT_KEY }}
+            -Dsonar.organization=${{ vars.SONAR_ORGANIZATION }}
+            -Dsonar.sources=app,components,database,deploy,infra,scripts,server
+            -Dsonar.exclusions=**/node_modules/**,**/.next/**,**/cdk.out/**
+            -Dsonar.qualitygate.wait=true
+
+  snyk:
+    name: Snyk SCA
+    runs-on: ubuntu-latest
+    env:
+      SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Configure Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Scan dependencies
+        if: env.SNYK_TOKEN != ''
+        run: |
+          npm install --global snyk
+          snyk test --file=package.json --severity-threshold=high
