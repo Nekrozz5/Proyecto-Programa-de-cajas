@@ -1,10 +1,20 @@
+<!-- Consulta el DoD y el PR de ejemplo en WORKFLOW_RULES.md. -->
+
 ## Cambio
 
-Describe brevemente el cambio y el negocio o flujo afectado.
+<!-- Describe el cambio y el negocio o flujo afectado. -->
+
+**Imports entre capas** <!-- Origen → destino según CODING_STANDARDS.md, o «sin cambios». -->
 
 ## Verificación
 
-Indica los comandos ejecutados y el resultado. Si hubo cambios de esquema, explica cómo se verificó en bases aisladas y su alcance para todos los negocios.
+**Pruebas cambiadas** <!-- Archivo y caso, o motivo si no cambiaron. -->
+
+**Evidencia** <!-- Enlace al check o comando/pasos y resultado. -->
+
+<!-- Si cambió el esquema, indica la verificación en bases aisladas y el alcance para todos los negocios. -->
+
+**Excepción** <!-- «Ninguna» o detalle según WORKFLOW_RULES.md. -->
 
 ## Datos sensibles
 

@@ -10,7 +10,11 @@ Los workflows de `.github/workflows/security.yml` y `security-services.yml` se e
 | SAST y SCA adicional | SonarQube Cloud | Definir `SONAR_PROJECT_KEY`, `SONAR_ORGANIZATION` y `SONAR_TOKEN`; SCA requiere la licencia correspondiente |
 | SCA adicional | Snyk | Definir `SNYK_TOKEN` |
 
-Los tokens se guardan en **GitHub Actions → Secrets**. `SONAR_PROJECT_KEY` y `SONAR_ORGANIZATION` se guardan en **Variables**. Para SonarQube Server se debe cambiar `SONAR_HOST_URL` y ajustar la identificación del proyecto. La ausencia de credenciales omite los análisis de los servicios opcionales; no cuenta como un resultado limpio.
+Los tokens se guardan en **GitHub Actions → Secrets**. `SONAR_PROJECT_KEY` y `SONAR_ORGANIZATION` se guardan en **Variables**. Para SonarQube Server se debe cambiar `SONAR_HOST_URL` y ajustar la identificación del proyecto.
+
+Si falta una variable requerida o el token del servicio no está disponible en esa ejecución, el resumen de **Security services** muestra **omitido** y GitHub Actions omite el job de escaneo correspondiente. Cuando la configuración está disponible, el resultado se consulta en el job de ese escáner.
+
+El hook `.githooks/pre-commit` está activo en el clon verificado con `core.hooksPath=.githooks`. Escanea el contenido en staging con Gitleaks cuando Docker está disponible. Si Docker no está disponible, el hook indica **omitido** y permite continuar el commit.
 
 Los análisis de secretos ocultan los valores detectados en la salida. Si aparece un secreto real, revocarlo o rotarlo y revisar su uso antes de tratar el hallazgo. Un secreto borrado del archivo actual puede seguir presente en el historial de Git. Los reportes de OWASP se conservan 7 días como artefactos de Actions; revisar el acceso a ellos si revelan detalles internos. Su imagen contiene datos NVD precargados y se actualiza periódicamente; el escaneo usa esa base sin descargarla de nuevo.
 

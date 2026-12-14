@@ -8,6 +8,7 @@ const {
     ejecutarConContextoTenant
 } = require('../tenancy/tenant-context');
 const { redondear2 } = require('../domain/costos');
+const { numeroPositivo } = require('../domain/numeros');
 
 const tiposPos = {
     getTypeParser(oid, formato = 'text') {
@@ -44,15 +45,6 @@ async function getQuery(sqlTexto, params = []) {
 async function allQuery(sqlTexto, params = []) {
     const { rows } = await consultaPostgres(sqlTexto, params);
     return rows;
-}
-
-function numeroPositivo(valor, nombreCampo = 'El valor') {
-    if (valor === null || valor === undefined || valor === '' || typeof valor === 'boolean') {
-        throw new Error(`${nombreCampo} debe ser un número finito mayor a 0.`);
-    }
-    const num = Number(valor);
-    if (!Number.isFinite(num) || num <= 0) throw new Error(`${nombreCampo} debe ser un número finito mayor a 0.`);
-    return num;
 }
 
 function numeroNoNegativo(valor, nombreCampo = 'El valor') {

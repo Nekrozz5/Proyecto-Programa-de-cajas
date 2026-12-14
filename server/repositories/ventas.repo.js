@@ -33,6 +33,561 @@ const fechaLocal = (columna) => `TO_CHAR(${columna} AT TIME ZONE 'America/La_Paz
 // valores por defecto sin abrir otra transacción mientras tiene bloqueado el turno.
 const obtenerConfiguracionParaMovimiento = () => getQuery('SELECT * FROM configuracion_negocio WHERE id = 1');
 
+async function validarDisponibilidadVenta(consumoAcumuladoInsumos, itemsProcesados) {
+    // Validar stock total requerido antes de descontar nada
+    for (const iId in consumoAcumuladoInsumos) {
+        const req = consumoAcumuladoInsumos[iId];
+        const insActual = await getQuery(`SELECT stock_actual, nombre, unidad_medida FROM insumos WHERE id = $1`, [req.insumoId]);
+        if (!insActual || Number(insActual.stock_actual) < req.cantidadTotalRequerida) {
+            const disponible = insActual ? insActual.stock_actual : 0;
+            const unidad = insActual ? insActual.unidad_medida : req.unidad;
+            throw new Error(
+                `Stock insuficiente de insumo "${req.nombre}": se requieren ${req.cantidadTotalRequerida} ${unidad} pero solo hay ${disponible} ${unidad} en inventario.`
+            );
+        }
+    }
+
+    // Validar límite restante de combos si corresponde
+    for (const it of itemsProcesados) {
+        if (it.tipoInventario === 'combo' && it.limiteMaximoActivo) {
+            const pCombo = await getQuery(`SELECT limite_unidades_restante, nombre FROM productos WHERE id = $1`, [it.productoId]);
+            const restante = Math.max(0, Math.floor(pCombo?.limite_unidades_restante ?? 0));
+            if (restante < it.cantidad) {
+                throw new Error(`Límite de venta alcanzado para la promoción "${pCombo.nombre}". Quedan solo ${restante} combos disponibles.`);
+            }
+        }
+    }
+}
+
+function calcularCobroVenta({ subtotalBruto, opcionesExtra, operador, metodoPago, montoRecibido, cambioEntregado, canalVenta }) {
+    // Calcular descuentos y total a pagar
+    const descuentoTotal = opcionesExtra?.descuentoTotal !== undefined
+        ? redondear2(numeroNoNegativo(opcionesExtra.descuentoTotal, 'El descuento total'))
+        : (opcionesExtra?.descuento !== undefined
+            ? redondear2(numeroNoNegativo(opcionesExtra.descuento, 'El descuento'))
+            : 0);
+    if (descuentoTotal > subtotalBruto) {
+        throw new Error(`El descuento (Bs ${descuentoTotal}) no puede superar el subtotal de la venta (Bs ${subtotalBruto}).`);
+    }
+    if (!esRolAdministrativo(operador.rol) && descuentoTotal > 0) {
+        const maxPermitido = redondear2(subtotalBruto * 0.15);
+        if (descuentoTotal > maxPermitido) {
+            throw new Error(`Permiso denegado: como cajero no puedes aplicar más del 15% de descuento (Bs ${maxPermitido.toFixed(2)} máximo) sin autorización administrativa.`);
+        }
+    }
+    const montoNeto = redondear2(subtotalBruto - descuentoTotal);
+
+    // Validar método de pago y montos según desglose
+    let montoEfectivo = 0;
+    let montoQr = 0;
+    let referenciaQr = opcionesExtra?.referenciaQr && String(opcionesExtra.referenciaQr).trim() !== ''
+        ? String(opcionesExtra.referenciaQr).trim()
+        : null;
+    let recibidoEfectivo = null;
+    let cambioCalculado = 0;
+
+    if (metodoPago === 'efectivo') {
+        montoEfectivo = montoNeto;
+        recibidoEfectivo = montoRecibido !== null && montoRecibido !== undefined && montoRecibido !== ''
+            ? redondear2(numeroNoNegativo(montoRecibido, 'El monto recibido en efectivo'))
+            : montoNeto;
+        if (recibidoEfectivo < montoNeto) {
+            throw new Error(`El efectivo recibido (Bs ${recibidoEfectivo.toFixed(2)}) es menor al total a cobrar (Bs ${montoNeto.toFixed(2)}).`);
+        }
+        cambioCalculado = redondear2(recibidoEfectivo - montoNeto);
+        if (cambioEntregado !== null && cambioEntregado !== undefined && cambioEntregado !== '') {
+            const cambioFront = redondear2(Number(cambioEntregado));
+            if (Math.abs(cambioFront - cambioCalculado) > 0.05) {
+                console.warn(`[Venta] Diferencia en cálculo de cambio. Esperado: ${cambioCalculado}, Recibido front: ${cambioFront}`);
+            }
+        }
+    } else if (metodoPago === 'qr') {
+        montoQr = montoNeto;
+        recibidoEfectivo = null;
+        cambioCalculado = 0;
+    } else if (metodoPago === 'pedidos_ya' || metodoPago === 'yango') {
+        montoEfectivo = 0;
+        montoQr = 0;
+        recibidoEfectivo = null;
+        cambioCalculado = 0;
+        if (!canalVenta || canalVenta === 'local') {
+            canalVenta = metodoPago;
+        }
+    } else if (metodoPago === 'mixto') {
+        let desgloses = Array.isArray(opcionesExtra?.pagos) ? opcionesExtra.pagos : [];
+        if (desgloses.length === 0 && (opcionesExtra?.montoEfectivo !== undefined || opcionesExtra?.montoQr !== undefined)) {
+            desgloses = [
+                {
+                    metodo: 'efectivo',
+                    monto: opcionesExtra?.montoEfectivo !== undefined ? Number(opcionesExtra.montoEfectivo) : 0,
+                    recibido: montoRecibido !== null && montoRecibido !== undefined ? Number(montoRecibido) : (opcionesExtra?.montoEfectivo || 0)
+                },
+                {
+                    metodo: 'qr',
+                    monto: opcionesExtra?.montoQr !== undefined ? Number(opcionesExtra.montoQr) : 0,
+                    referencia: opcionesExtra?.referenciaQr || null
+                }
+            ];
+        }
+
+        const pagoEf = desgloses.find((p) => p && p.metodo === 'efectivo');
+        const pagoQr = desgloses.find((p) => p && p.metodo === 'qr');
+
+        montoEfectivo = pagoEf ? redondear2(numeroNoNegativo(pagoEf.monto, 'La porción en efectivo')) : 0;
+        montoQr = pagoQr ? redondear2(numeroNoNegativo(pagoQr.monto, 'La porción en QR')) : 0;
+        if (pagoQr?.referencia) {
+            referenciaQr = String(pagoQr.referencia).trim();
+        }
+
+        const sumaPartes = redondear2(montoEfectivo + montoQr);
+        if (Math.abs(sumaPartes - montoNeto) > 0.0001) {
+            throw new Error(`En pago mixto, la suma de Efectivo (Bs ${montoEfectivo.toFixed(2)}) y QR (Bs ${montoQr.toFixed(2)}) debe ser exactamente igual al monto neto a cobrar (Bs ${montoNeto.toFixed(2)}). Suma actual: Bs ${sumaPartes.toFixed(2)}`);
+        }
+
+        if (pagoEf && pagoEf.recibido !== undefined && pagoEf.recibido !== null && pagoEf.recibido !== '') {
+            recibidoEfectivo = redondear2(numeroNoNegativo(pagoEf.recibido, 'El efectivo recibido en pago mixto'));
+            if (recibidoEfectivo < montoEfectivo) {
+                throw new Error(`El efectivo recibido (Bs ${recibidoEfectivo.toFixed(2)}) es menor a la porción de efectivo acordada (Bs ${montoEfectivo.toFixed(2)}).`);
+            }
+            cambioCalculado = redondear2(recibidoEfectivo - montoEfectivo);
+        } else {
+            recibidoEfectivo = montoEfectivo;
+            cambioCalculado = 0;
+        }
+    }
+
+    return { descuentoTotal, montoNeto, montoEfectivo, montoQr, referenciaQr, recibidoEfectivo, cambioCalculado, canalVenta };
+}
+
+async function prepararDatosFiscalesVenta({ opcionesExtra, montoNeto, operador, caja }) {
+    // Validaciones fiscales y snapshot congelado
+    const configNegocio = await obtenerConfiguracionParaMovimiento();
+    const regimenConfig = configNegocio?.regimen_tributario || 'simplificado_control_interno';
+
+    const tipoComprobante = opcionesExtra?.tipoComprobante === 'factura' ? 'factura' : 'recibo';
+    const conFactura = tipoComprobante === 'factura';
+
+    validarRegimenYPermisosVenta({
+        conFactura,
+        regimen: regimenConfig,
+        emiteFacturaConfig: configNegocio?.emite_factura,
+        operador,
+        caja
+    });
+
+    const clienteNitCi = opcionesExtra?.clienteNitCi && String(opcionesExtra.clienteNitCi).trim() !== ''
+        ? String(opcionesExtra.clienteNitCi).trim()
+        : null;
+    const clienteRazonSocial = opcionesExtra?.clienteRazonSocial && String(opcionesExtra.clienteRazonSocial).trim() !== ''
+        ? String(opcionesExtra.clienteRazonSocial).trim()
+        : null;
+    const nroFactura = null; // Solo el proveedor puede asignar el número fiscal.
+    const tipoDocumento = conFactura ? (opcionesExtra?.clienteTipoDocumento || null) : null;
+    if (conFactura && tipoDocumento && !['NIT', 'CI', 'EXCEPCION'].includes(tipoDocumento)) {
+        throw new Error('Tipo de documento del comprador inválido.');
+    }
+    const motivoExcepcion = opcionesExtra?.clienteExcepcionIdentificacion?.trim() || null;
+    if (conFactura && tipoDocumento === 'EXCEPCION' &&
+        (!clienteNitCi || !motivoExcepcion || montoNeto > 1000 || clienteNitCi === '0' || clienteNitCi.toUpperCase() === 'S/N')) {
+        throw new Error('La excepción requiere código individualizador y motivo, y solo puede solicitarse hasta Bs 1.000 sujeto a validación del proveedor.');
+    }
+    if (conFactura && tipoDocumento !== 'EXCEPCION' && (!clienteNitCi || clienteNitCi === '0' || clienteNitCi.toUpperCase() === 'S/N')) {
+        throw new Error('Para solicitar factura ingresa un NIT o CI real del comprador.');
+    }
+
+    const snapshotFiscal = calcularSnapshotFiscalVenta({
+        montoTotal: montoNeto,
+        conFactura,
+        regimen: regimenConfig,
+        ivaPorcentaje: configNegocio?.iva_porcentaje,
+        itPorcentaje: configNegocio?.it_porcentaje,
+        itBase: configNegocio?.it_base
+    });
+
+    return { configNegocio, tipoComprobante, conFactura, clienteNitCi, clienteRazonSocial, nroFactura, tipoDocumento, motivoExcepcion, snapshotFiscal };
+}
+
+async function persistirCabeceraVenta({ cajaId, operador, subtotalBruto, descuentoTotal, montoNeto, metodoPago, montoEfectivo, montoQr, referenciaQr, recibidoEfectivo, cambioCalculado, snapshotFiscal, nroFactura, clienteNitCi, clienteRazonSocial, tipoDocumento, opcionesExtra, motivoExcepcion, configNegocio, descripcion, canalVenta, datosEntrega, referenciaExterna, claveVenta, conFactura }) {
+    // Insertar cabecera de movimiento
+    const metodoPagoCabecera = (metodoPago === 'pedidos_ya' || metodoPago === 'yango') ? 'qr' : metodoPago;
+    const resMov = await runQuery(
+        `INSERT INTO movimientos (
+            caja_id, usuario_id, tipo, categoria_contable,
+            subtotal_bruto, descuento_total, monto,
+            metodo_pago, monto_efectivo, monto_qr, referencia_qr,
+            monto_recibido, cambio,
+            tipo_comprobante, nro_factura, cliente_nit_ci, cliente_razon_social,
+            cliente_tipo_documento, cliente_complemento, cliente_correo, cliente_excepcion_identificacion, motivo_descuento,
+            regimen_tributario, iva_porcentaje, it_porcentaje, iva_monto, it_monto, iva_modo,
+            descripcion, estado,
+            canal_venta, datos_entrega, referencia_externa, clave_venta
+         )
+         VALUES ($1, $2, 'ingreso', 'venta', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, 'completado', $28, $29, $30, $31) RETURNING id`,
+        [
+            cajaId,
+            operador.id,
+            subtotalBruto,
+            descuentoTotal,
+            montoNeto,
+            metodoPagoCabecera,
+            montoEfectivo,
+            montoQr,
+            referenciaQr,
+            recibidoEfectivo,
+            cambioCalculado,
+            snapshotFiscal.tipoComprobante,
+            nroFactura,
+            clienteNitCi,
+            clienteRazonSocial,
+            tipoDocumento,
+            opcionesExtra?.clienteComplemento?.trim() || null,
+            opcionesExtra?.clienteCorreo?.trim() || null,
+            motivoExcepcion,
+            descuentoTotal > 0 ? (opcionesExtra?.motivoDescuento?.trim() || null) : null,
+            snapshotFiscal.regimenTributario,
+            snapshotFiscal.ivaPorcentaje,
+            snapshotFiscal.itPorcentaje,
+            snapshotFiscal.ivaMonto,
+            snapshotFiscal.itMonto,
+            configNegocio?.iva_modo || 'incluido',
+            descripcion.trim(),
+            canalVenta,
+            datosEntrega,
+            referenciaExterna,
+            claveVenta
+        ]
+    );
+    const movimientoId = resMov.lastID;
+    if (conFactura) {
+        await runQuery(
+            `INSERT INTO solicitudes_fiscales (movimiento_id, proveedor, idempotencia)
+             VALUES ($1, $2, $3)`,
+            [movimientoId, configNegocio?.proveedor_fiscal || 'pendiente_configuracion', randomUUID()]
+        );
+    }
+    return movimientoId;
+}
+
+async function persistirPagosVenta({ movimientoId, metodoPago, montoEfectivo, montoQr, referenciaQr, canalVenta, montoNeto, referenciaExterna }) {
+    // Insertar fuente de verdad del dinero: movimientos_pagos
+    if (metodoPago === 'efectivo') {
+        await runQuery(
+            `INSERT INTO movimientos_pagos (movimiento_id, metodo_pago, monto, referencia) VALUES ($1, 'efectivo', $2, NULL)`,
+            [movimientoId, montoEfectivo]
+        );
+    } else if (metodoPago === 'qr') {
+        await runQuery(
+            `INSERT INTO movimientos_pagos (movimiento_id, metodo_pago, monto, referencia) VALUES ($1, 'qr', $2, $3)`,
+            [movimientoId, montoQr, referenciaQr]
+        );
+    } else if (metodoPago === 'pedidos_ya' || metodoPago === 'yango') {
+        await runQuery(
+            `INSERT INTO movimientos_pagos (movimiento_id, metodo_pago, monto, referencia) VALUES ($1, $2, $3, $4)`,
+            [movimientoId, canalVenta, montoNeto, referenciaExterna]
+        );
+    } else if (metodoPago === 'mixto') {
+        if (montoEfectivo > 0) {
+            await runQuery(
+                `INSERT INTO movimientos_pagos (movimiento_id, metodo_pago, monto, referencia) VALUES ($1, 'efectivo', $2, NULL)`,
+                [movimientoId, montoEfectivo]
+            );
+        }
+        if (montoQr > 0) {
+            await runQuery(
+                `INSERT INTO movimientos_pagos (movimiento_id, metodo_pago, monto, referencia) VALUES ($1, 'qr', $2, $3)`,
+                [movimientoId, montoQr, referenciaQr]
+            );
+        }
+        if (montoEfectivo === 0 && montoQr === 0) {
+            await runQuery(
+                `INSERT INTO movimientos_pagos (movimiento_id, metodo_pago, monto, referencia) VALUES ($1, 'efectivo', 0, NULL)`,
+                [movimientoId]
+            );
+        }
+    }
+}
+
+async function persistirDetalleVenta(movimientoId, itemsProcesados) {
+    // Insertar líneas de venta (detalle_movimientos), modificadores y componentes de combo
+    for (const it of itemsProcesados) {
+        const resDet = await runQuery(
+            `INSERT INTO detalle_movimientos (movimiento_id, producto_id, cantidad, precio_unitario, costo_unitario, subtotal)
+             VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
+            [movimientoId, it.productoId, it.cantidad, it.precioUnitario, it.costoUnitario, it.subtotal]
+        );
+        const detalleMovimientoId = resDet.lastID;
+
+        // Modificadores congelados para auditoría y anulación
+        for (const mod of it.modificadoresDetalle) {
+            await runQuery(
+                `INSERT INTO detalle_movimientos_modificadores (
+                    detalle_movimiento_id, modificador_opcion_id, nombre, precio_adicional, costo_adicional,
+                    insumo_id, cantidad_insumo, insumo_reemplazado_id
+                 ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+                [
+                    detalleMovimientoId,
+                    mod.modificadorOpcionId,
+                    mod.nombre,
+                    mod.precioAdicional,
+                    mod.costoAdicional,
+                    mod.insumoId,
+                    mod.cantidadInsumo,
+                    mod.insumoReemplazadoId
+                ]
+            );
+        }
+
+        // Componentes de combo congelados
+        for (const comp of it.componentesDetalleCombo) {
+            await runQuery(
+                `INSERT INTO detalle_movimientos_combos (
+                    detalle_movimiento_id, componente_producto_id, cantidad_unitaria, cantidad_total, costo_unitario_congelado
+                 ) VALUES ($1, $2, $3, $4, $5)`,
+                [
+                    detalleMovimientoId,
+                    comp.componenteProductoId,
+                    comp.cantidadUnitaria,
+                    comp.cantidadTotal,
+                    comp.costoUnitario
+                ]
+            );
+        }
+
+        // Si es combo con límite activo, decrementar el contador restante de combos
+        if (it.tipoInventario === 'combo' && it.limiteMaximoActivo) {
+            const rCombo = await runQuery(
+                `UPDATE productos
+                 SET limite_unidades_restante = ${redondearStock('limite_unidades_restante - $1')}
+                 WHERE id = $2 AND limite_unidades_restante >= $3`,
+                [it.cantidad, it.productoId, it.cantidad]
+            );
+            if (rCombo.changes === 0) {
+                throw new Error(`Error de concurrencia: Límite de venta alcanzado o insuficiente para la promoción "${it.nombre}".`);
+            }
+        }
+    }
+}
+
+async function descontarStockYRegistrarConsumo(movimientoId, operador, consumoAcumuladoInsumos) {
+    // Descontar inventario atómicamente y asentar en Kardex
+    // Insumos
+    for (const iId in consumoAcumuladoInsumos) {
+        const req = consumoAcumuladoInsumos[iId];
+        const r = await runQuery(
+            `UPDATE insumos SET stock_actual = ${redondearStock('stock_actual - $1')} WHERE id = $2 AND stock_actual >= $3`,
+            [req.cantidadTotalRequerida, req.insumoId, req.cantidadTotalRequerida]
+        );
+        if (r.changes === 0) {
+            throw new Error(`Error de concurrencia: Stock insuficiente de ${req.nombre} durante la venta.`);
+        }
+
+        const insActualizado = await getQuery(`SELECT stock_actual, costo_por_unidad FROM insumos WHERE id = $1`, [req.insumoId]);
+        const stockResult = Number(insActualizado?.stock_actual || 0);
+        const cppResult = Number(insActualizado?.costo_por_unidad || req.costoUnitario);
+
+        await runQuery(
+            `INSERT INTO movimientos_insumos (
+                insumo_id, movimiento_id, usuario_id, tipo, cantidad, stock_resultante,
+                costo_unitario, costo_promedio_resultante, monto_total_compra, motivo
+             ) VALUES ($1, $2, $3, 'consumo_venta', $4, $5, $6, $7, $8, $9)`,
+            [
+                req.insumoId,
+                movimientoId,
+                operador.id,
+                req.cantidadTotalRequerida,
+                stockResult,
+                req.costoUnitario,
+                cppResult,
+                redondear2(req.cantidadTotalRequerida * req.costoUnitario),
+                `Consumo Venta Ticket #${movimientoId}`
+            ]
+        );
+    }
+}
+
+async function prepararLineasVenta(mapaItemsAgrupados) {
+    let subtotalBruto = 0;
+    const itemsProcesados = [];
+    let consumoAcumuladoInsumos = {};
+
+    for (const itemAgrupado of mapaItemsAgrupados.values()) {
+        const { productoId: prodId, modificadoresIds } = itemAgrupado;
+        const prod = await getQuery(`SELECT * FROM productos WHERE id = $1 AND activo = 1`, [prodId]);
+        if (!prod) throw new Error(`Producto con ID ${prodId} no existe.`);
+
+        // Validar vigencia temporal en caso de combos
+        if (prod.tipo_inventario === 'combo') validarVigenciaCombo(prod, new Date());
+
+        // Cargar componentes si es combo
+        let componentesCombo = [];
+        if (prod.tipo_inventario === 'combo') {
+            componentesCombo = await allQuery(
+                `SELECT cc.componente_producto_id, cc.cantidad,
+                        p.nombre as componente_nombre, p.tipo_inventario as componente_tipo,
+                        p.costo as componente_costo
+                  FROM combo_componentes cc
+                  INNER JOIN productos p ON cc.componente_producto_id = p.id
+                  WHERE cc.combo_producto_id = $1 AND p.activo = 1`,
+                [prod.id]
+            );
+            if (componentesCombo.length === 0) {
+                throw new Error(`El combo "${prod.nombre}" no tiene componentes válidos configurados.`);
+            }
+        }
+
+        // Cargar receta base si corresponde
+        let recetaBase = [];
+        if (prod.tipo_inventario === 'receta') {
+            recetaBase = await allQuery(
+                `SELECT r.insumo_id, r.cantidad_requerida, i.nombre, i.stock_actual, i.unidad_medida, i.costo_por_unidad
+                 FROM recetas r
+                 INNER JOIN insumos i ON r.insumo_id = i.id
+                 WHERE r.producto_id = $1`,
+                [prod.id]
+            );
+            if (recetaBase.length === 0) {
+                throw new Error(`El producto "${prod.nombre}" no tiene ingredientes en su receta.`);
+            }
+        }
+
+        // Validar y cargar modificadores
+        let opcionesModificadores = [];
+        if (modificadoresIds.length > 0) {
+            opcionesModificadores = await allQuery(
+                `SELECT o.*, g.nombre as grupo_nombre, g.tipo_seleccion, g.es_obligatorio,
+                        i.nombre as insumo_nombre, i.stock_actual as insumo_stock, i.costo_por_unidad as insumo_costo, i.unidad_medida as insumo_unidad,
+                        ir.costo_por_unidad as insumo_reemplazado_costo, ir.nombre as insumo_reemplazado_nombre
+                 FROM modificadores_opciones o
+                 INNER JOIN grupos_modificadores g ON o.grupo_id = g.id
+                 LEFT JOIN insumos i ON o.insumo_id = i.id
+                 LEFT JOIN insumos ir ON o.insumo_reemplazado_id = ir.id
+                 WHERE o.id = ANY($1::bigint[]) AND o.activo = 1 AND g.activo = 1`,
+                [modificadoresIds]
+            );
+        }
+
+        // Cargar recetas de componentes en el mismo orden que el recorrido del combo.
+        const recetasComponentes = new Map();
+        if (prod.tipo_inventario === 'combo') {
+            for (const comp of componentesCombo) {
+                if (comp.componente_tipo === 'receta') {
+                    const recComp = await allQuery(
+                        `SELECT r.insumo_id, r.cantidad_requerida, i.nombre, i.unidad_medida, i.costo_por_unidad
+                         FROM recetas r
+                         INNER JOIN insumos i ON r.insumo_id = i.id
+                         WHERE r.producto_id = $1`,
+                        [comp.componente_producto_id]
+                    );
+                    if (recComp.length === 0) {
+                        throw new Error(`El componente "${comp.componente_nombre}" del combo "${prod.nombre}" no tiene ingredientes en su receta.`);
+                    }
+                    recetasComponentes.set(comp.componente_producto_id, recComp);
+                }
+            }
+        }
+
+        const plan = planificarLineaConsumo({
+            itemAgrupado, prod, recetaBase, opcionesModificadores, componentesCombo, recetasComponentes
+        }, { consumoAcumuladoInsumos });
+        consumoAcumuladoInsumos = plan.consumoAcumuladoInsumos;
+        subtotalBruto = redondear2(subtotalBruto + plan.lineaProcesada.subtotal);
+        itemsProcesados.push(plan.lineaProcesada);
+    }
+
+    return { subtotalBruto, itemsProcesados, consumoAcumuladoInsumos };
+}
+
+function validarYPrepararEntradaVenta({ items, usuarioId, metodoPago, opcionesExtra, canalVentaParam, datosEntregaParam, referenciaExternaParam }) {
+    if (!items || !Array.isArray(items) || items.length === 0) {
+        throw new Error('La venta debe incluir al menos un producto.');
+    }
+
+    if (usuarioId === null || usuarioId === undefined || usuarioId === '') {
+        throw new Error('El usuario que registra la venta es obligatorio.');
+    }
+
+    const METODOS_PAGO_VALIDOS = ['efectivo', 'qr', 'mixto', 'pedidos_ya', 'yango'];
+    if (!METODOS_PAGO_VALIDOS.includes(metodoPago)) {
+        throw new Error("Método de pago inválido. Debe ser 'efectivo', 'qr', 'mixto', 'pedidos_ya' o 'yango'.");
+    }
+
+    const CANALES_VENTA_VALIDOS = ['local', 'mototaxi', 'pedidos_ya', 'yango'];
+    const canalVenta = canalVentaParam
+        || opcionesExtra?.canalVenta
+        || opcionesExtra?.canal_venta
+        || (metodoPago === 'pedidos_ya' ? 'pedidos_ya' : (metodoPago === 'yango' ? 'yango' : 'local'));
+
+    if (!CANALES_VENTA_VALIDOS.includes(canalVenta)) {
+        throw new Error(`Canal de venta inválido: "${canalVenta}". Debe ser 'local', 'mototaxi', 'pedidos_ya' o 'yango'.`);
+    }
+
+    const datosEntregaRaw = datosEntregaParam !== null && datosEntregaParam !== undefined
+        ? datosEntregaParam
+        : (opcionesExtra?.datosEntrega ?? opcionesExtra?.datos_entrega ?? null);
+    const datosEntrega = typeof datosEntregaRaw === 'object' && datosEntregaRaw !== null
+        ? JSON.stringify(datosEntregaRaw)
+        : (datosEntregaRaw ? String(datosEntregaRaw).trim() : null);
+
+    const refExtRaw = referenciaExternaParam !== null && referenciaExternaParam !== undefined
+        ? referenciaExternaParam
+        : (opcionesExtra?.referenciaExterna ?? opcionesExtra?.referencia_externa ?? null);
+    const referenciaExterna = refExtRaw ? String(refExtRaw).trim() : null;
+
+    // Validar ítems y agrupar por (productoId + modificadores) sumando cantidades
+    const mapaItemsAgrupados = agruparItemsVenta(items);
+    const claveVenta = opcionesExtra?.claveVenta || null;
+    if (claveVenta && !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(claveVenta)) {
+        throw new Error('Clave de venta inválida.');
+    }
+
+    return { canalVenta, datosEntrega, referenciaExterna, mapaItemsAgrupados, claveVenta };
+}
+
+async function buscarVentaRepetida(claveVenta) {
+    if (claveVenta) {
+        await runQuery('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [claveVenta]);
+        const existente = await getQuery(`SELECT id, monto, metodo_pago, monto_efectivo, monto_qr,
+            cambio, tipo_comprobante, nro_factura FROM movimientos WHERE clave_venta = $1`, [claveVenta]);
+        if (existente) return {
+            movimientoId: existente.id, montoTotal: existente.monto,
+            metodoPago: existente.metodo_pago, montoEfectivo: existente.monto_efectivo,
+            montoQr: existente.monto_qr, cambio: existente.cambio,
+            tipoComprobante: existente.tipo_comprobante, nroFactura: existente.nro_factura,
+            repetida: true
+        };
+    }
+    return null;
+}
+
+async function validarOperadorYCajaVenta(usuarioId, cajaId) {
+    const operador = await obtenerUsuarioPorId(usuarioId);
+    if (!operador) {
+        throw new Error('El usuario que intenta registrar la venta no existe o está inactivo.');
+    }
+
+    // Verificar que la caja exista, esté abierta y quien vende sea el dueño de la caja o un administrador
+    const caja = await getQuery(
+        `SELECT c.id, c.usuario_id, c.estado, c.caja_fisica_id,
+                COALESCE(cf.nombre, 'Caja Principal') as caja_fisica_nombre,
+                COALESCE(cf.habilita_respaldo_fiscal, 1) as habilita_respaldo_fiscal
+         FROM cajas c
+         LEFT JOIN cajas_fisicas cf ON c.caja_fisica_id = cf.id
+         WHERE c.id = $1 FOR NO KEY UPDATE OF c`,
+        [cajaId]
+    );
+    if (!caja) {
+        throw new Error('La caja indicada no existe.');
+    }
+    if (caja.estado !== 'abierta') {
+        throw new Error('No se puede registrar una venta porque la caja no está abierta.');
+    }
+    if (Number(caja.usuario_id) !== Number(operador.id) && !esRolAdministrativo(operador.rol)) {
+        throw new Error('Permiso denegado: solo el cajero titular de la caja abierta o un Administrador puede registrar ventas en este turno.');
+    }
+
+    return { operador, caja };
+}
+
 async function registrarVentaCompleta(
     cajaId,
     items,
@@ -64,526 +619,49 @@ async function registrarVentaCompleta(
         );
     }
 
-    if (!items || !Array.isArray(items) || items.length === 0) {
-        throw new Error('La venta debe incluir al menos un producto.');
-    }
-
-    if (usuarioId === null || usuarioId === undefined || usuarioId === '') {
-        throw new Error('El usuario que registra la venta es obligatorio.');
-    }
-
-    const METODOS_PAGO_VALIDOS = ['efectivo', 'qr', 'mixto', 'pedidos_ya', 'yango'];
-    if (!METODOS_PAGO_VALIDOS.includes(metodoPago)) {
-        throw new Error("Método de pago inválido. Debe ser 'efectivo', 'qr', 'mixto', 'pedidos_ya' o 'yango'.");
-    }
-
-    const CANALES_VENTA_VALIDOS = ['local', 'mototaxi', 'pedidos_ya', 'yango'];
-    let canalVenta = canalVentaParam
-        || opcionesExtra?.canalVenta
-        || opcionesExtra?.canal_venta
-        || (metodoPago === 'pedidos_ya' ? 'pedidos_ya' : (metodoPago === 'yango' ? 'yango' : 'local'));
-
-    if (!CANALES_VENTA_VALIDOS.includes(canalVenta)) {
-        throw new Error(`Canal de venta inválido: "${canalVenta}". Debe ser 'local', 'mototaxi', 'pedidos_ya' o 'yango'.`);
-    }
-
-    const datosEntregaRaw = datosEntregaParam !== null && datosEntregaParam !== undefined
-        ? datosEntregaParam
-        : (opcionesExtra?.datosEntrega ?? opcionesExtra?.datos_entrega ?? null);
-    const datosEntrega = typeof datosEntregaRaw === 'object' && datosEntregaRaw !== null
-        ? JSON.stringify(datosEntregaRaw)
-        : (datosEntregaRaw ? String(datosEntregaRaw).trim() : null);
-
-    const refExtRaw = referenciaExternaParam !== null && referenciaExternaParam !== undefined
-        ? referenciaExternaParam
-        : (opcionesExtra?.referenciaExterna ?? opcionesExtra?.referencia_externa ?? null);
-    const referenciaExterna = refExtRaw ? String(refExtRaw).trim() : null;
-
-    // 1. Validar ítems y agrupar por (productoId + modificadores) sumando cantidades
-    const mapaItemsAgrupados = agruparItemsVenta(items);
-    const claveVenta = opcionesExtra?.claveVenta || null;
-    if (claveVenta && !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(claveVenta)) {
-        throw new Error('Clave de venta inválida.');
-    }
+    const { canalVenta: canalVentaInicial, datosEntrega, referenciaExterna, mapaItemsAgrupados, claveVenta } = validarYPrepararEntradaVenta({
+        items, usuarioId, metodoPago, opcionesExtra, canalVentaParam, datosEntregaParam, referenciaExternaParam
+    });
 
     return await enTransaccion(async () => {
-        if (claveVenta) {
-            await runQuery('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [claveVenta]);
-            const existente = await getQuery(`SELECT id, monto, metodo_pago, monto_efectivo, monto_qr,
-                cambio, tipo_comprobante, nro_factura FROM movimientos WHERE clave_venta = $1`, [claveVenta]);
-            if (existente) return {
-                movimientoId: existente.id, montoTotal: existente.monto,
-                metodoPago: existente.metodo_pago, montoEfectivo: existente.monto_efectivo,
-                montoQr: existente.monto_qr, cambio: existente.cambio,
-                tipoComprobante: existente.tipo_comprobante, nroFactura: existente.nro_factura,
-                repetida: true
-            };
-        }
-        const operador = await obtenerUsuarioPorId(usuarioId);
-        if (!operador) {
-            throw new Error('El usuario que intenta registrar la venta no existe o está inactivo.');
-        }
+        const ventaRepetida = await buscarVentaRepetida(claveVenta);
+        if (ventaRepetida) return ventaRepetida;
 
-        // 2. Verificar que la caja exista, esté abierta y quien vende sea el dueño de la caja o un administrador
-        const caja = await getQuery(
-            `SELECT c.id, c.usuario_id, c.estado, c.caja_fisica_id,
-                    COALESCE(cf.nombre, 'Caja Principal') as caja_fisica_nombre,
-                    COALESCE(cf.habilita_respaldo_fiscal, 1) as habilita_respaldo_fiscal
-             FROM cajas c
-             LEFT JOIN cajas_fisicas cf ON c.caja_fisica_id = cf.id
-             WHERE c.id = $1 FOR NO KEY UPDATE OF c`,
-            [cajaId]
-        );
-        if (!caja) {
-            throw new Error('La caja indicada no existe.');
-        }
-        if (caja.estado !== 'abierta') {
-            throw new Error('No se puede registrar una venta porque la caja no está abierta.');
-        }
-        if (Number(caja.usuario_id) !== Number(operador.id) && !esRolAdministrativo(operador.rol)) {
-            throw new Error('Permiso denegado: solo el cajero titular de la caja abierta o un Administrador puede registrar ventas en este turno.');
-        }
+        const { operador, caja } = await validarOperadorYCajaVenta(usuarioId, cajaId);
 
-        let subtotalBruto = 0;
-        const itemsProcesados = [];
-        let consumoAcumuladoInsumos = {};
+        const { subtotalBruto, itemsProcesados, consumoAcumuladoInsumos } = await prepararLineasVenta(mapaItemsAgrupados);
 
-        for (const itemAgrupado of mapaItemsAgrupados.values()) {
-            const { productoId: prodId, modificadoresIds } = itemAgrupado;
-            const prod = await getQuery(`SELECT * FROM productos WHERE id = $1 AND activo = 1`, [prodId]);
-            if (!prod) throw new Error(`Producto con ID ${prodId} no existe.`);
+        await validarDisponibilidadVenta(consumoAcumuladoInsumos, itemsProcesados);
 
-            // Validar vigencia temporal en caso de combos
-            if (prod.tipo_inventario === 'combo') validarVigenciaCombo(prod, new Date());
+        const {
+            descuentoTotal, montoNeto, montoEfectivo, montoQr, referenciaQr,
+            recibidoEfectivo, cambioCalculado, canalVenta: canalVentaCobro
+        } = calcularCobroVenta({
+            subtotalBruto, opcionesExtra, operador, metodoPago, montoRecibido, cambioEntregado, canalVenta: canalVentaInicial
+        });
+        const canalVenta = canalVentaCobro;
 
-            // Cargar componentes si es combo
-            let componentesCombo = [];
-            if (prod.tipo_inventario === 'combo') {
-                componentesCombo = await allQuery(
-                    `SELECT cc.componente_producto_id, cc.cantidad,
-                            p.nombre as componente_nombre, p.tipo_inventario as componente_tipo,
-                            p.costo as componente_costo
-                      FROM combo_componentes cc
-                      INNER JOIN productos p ON cc.componente_producto_id = p.id
-                      WHERE cc.combo_producto_id = $1 AND p.activo = 1`,
-                    [prod.id]
-                );
-                if (componentesCombo.length === 0) {
-                    throw new Error(`El combo "${prod.nombre}" no tiene componentes válidos configurados.`);
-                }
-            }
+        const {
+            configNegocio, tipoComprobante, conFactura, clienteNitCi, clienteRazonSocial,
+            nroFactura, tipoDocumento, motivoExcepcion, snapshotFiscal
+        } = await prepararDatosFiscalesVenta({ opcionesExtra, montoNeto, operador, caja });
 
-            // Cargar receta base si corresponde
-            let recetaBase = [];
-            if (prod.tipo_inventario === 'receta') {
-                recetaBase = await allQuery(
-                    `SELECT r.insumo_id, r.cantidad_requerida, i.nombre, i.stock_actual, i.unidad_medida, i.costo_por_unidad
-                     FROM recetas r
-                     INNER JOIN insumos i ON r.insumo_id = i.id
-                     WHERE r.producto_id = $1`,
-                    [prod.id]
-                );
-                if (recetaBase.length === 0) {
-                    throw new Error(`El producto "${prod.nombre}" no tiene ingredientes en su receta.`);
-                }
-            }
-
-            // Validar y cargar modificadores
-            let opcionesModificadores = [];
-            if (modificadoresIds.length > 0) {
-                opcionesModificadores = await allQuery(
-                    `SELECT o.*, g.nombre as grupo_nombre, g.tipo_seleccion, g.es_obligatorio,
-                            i.nombre as insumo_nombre, i.stock_actual as insumo_stock, i.costo_por_unidad as insumo_costo, i.unidad_medida as insumo_unidad,
-                            ir.costo_por_unidad as insumo_reemplazado_costo, ir.nombre as insumo_reemplazado_nombre
-                     FROM modificadores_opciones o
-                     INNER JOIN grupos_modificadores g ON o.grupo_id = g.id
-                     LEFT JOIN insumos i ON o.insumo_id = i.id
-                     LEFT JOIN insumos ir ON o.insumo_reemplazado_id = ir.id
-                     WHERE o.id = ANY($1::bigint[]) AND o.activo = 1 AND g.activo = 1`,
-                    [modificadoresIds]
-                );
-            }
-
-            // Cargar recetas de componentes en el mismo orden que el recorrido del combo.
-            const recetasComponentes = new Map();
-            if (prod.tipo_inventario === 'combo') {
-                for (const comp of componentesCombo) {
-                    if (comp.componente_tipo === 'receta') {
-                        const recComp = await allQuery(
-                            `SELECT r.insumo_id, r.cantidad_requerida, i.nombre, i.unidad_medida, i.costo_por_unidad
-                             FROM recetas r
-                             INNER JOIN insumos i ON r.insumo_id = i.id
-                             WHERE r.producto_id = $1`,
-                            [comp.componente_producto_id]
-                        );
-                        if (recComp.length === 0) {
-                            throw new Error(`El componente "${comp.componente_nombre}" del combo "${prod.nombre}" no tiene ingredientes en su receta.`);
-                        }
-                        recetasComponentes.set(comp.componente_producto_id, recComp);
-                    }
-                }
-            }
-
-            const plan = planificarLineaConsumo({
-                itemAgrupado, prod, recetaBase, opcionesModificadores, componentesCombo, recetasComponentes
-            }, { consumoAcumuladoInsumos });
-            consumoAcumuladoInsumos = plan.consumoAcumuladoInsumos;
-            subtotalBruto = redondear2(subtotalBruto + plan.lineaProcesada.subtotal);
-            itemsProcesados.push(plan.lineaProcesada);
-        }
-
-        // 3. Validar stock total requerido antes de descontar nada
-        for (const iId in consumoAcumuladoInsumos) {
-            const req = consumoAcumuladoInsumos[iId];
-            const insActual = await getQuery(`SELECT stock_actual, nombre, unidad_medida FROM insumos WHERE id = $1`, [req.insumoId]);
-            if (!insActual || Number(insActual.stock_actual) < req.cantidadTotalRequerida) {
-                const disponible = insActual ? insActual.stock_actual : 0;
-                const unidad = insActual ? insActual.unidad_medida : req.unidad;
-                throw new Error(
-                    `Stock insuficiente de insumo "${req.nombre}": se requieren ${req.cantidadTotalRequerida} ${unidad} pero solo hay ${disponible} ${unidad} en inventario.`
-                );
-            }
-        }
-
-        // Validar límite restante de combos si corresponde
-        for (const it of itemsProcesados) {
-            if (it.tipoInventario === 'combo' && it.limiteMaximoActivo) {
-                const pCombo = await getQuery(`SELECT limite_unidades_restante, nombre FROM productos WHERE id = $1`, [it.productoId]);
-                const restante = Math.max(0, Math.floor(pCombo?.limite_unidades_restante ?? 0));
-                if (restante < it.cantidad) {
-                    throw new Error(`Límite de venta alcanzado para la promoción "${pCombo.nombre}". Quedan solo ${restante} combos disponibles.`);
-                }
-            }
-        }
-
-        // 4. Calcular descuentos y total a pagar
-        const descuentoTotal = opcionesExtra?.descuentoTotal !== undefined
-            ? redondear2(numeroNoNegativo(opcionesExtra.descuentoTotal, 'El descuento total'))
-            : (opcionesExtra?.descuento !== undefined
-                ? redondear2(numeroNoNegativo(opcionesExtra.descuento, 'El descuento'))
-                : 0);
-        if (descuentoTotal > subtotalBruto) {
-            throw new Error(`El descuento (Bs ${descuentoTotal}) no puede superar el subtotal de la venta (Bs ${subtotalBruto}).`);
-        }
-        if (!esRolAdministrativo(operador.rol) && descuentoTotal > 0) {
-            const maxPermitido = redondear2(subtotalBruto * 0.15);
-            if (descuentoTotal > maxPermitido) {
-                throw new Error(`Permiso denegado: como cajero no puedes aplicar más del 15% de descuento (Bs ${maxPermitido.toFixed(2)} máximo) sin autorización administrativa.`);
-            }
-        }
-        const montoNeto = redondear2(subtotalBruto - descuentoTotal);
-
-        // 5. Validar método de pago y montos según desglose
-        let montoEfectivo = 0;
-        let montoQr = 0;
-        let referenciaQr = opcionesExtra?.referenciaQr && String(opcionesExtra.referenciaQr).trim() !== ''
-            ? String(opcionesExtra.referenciaQr).trim()
-            : null;
-        let recibidoEfectivo = null;
-        let cambioCalculado = 0;
-
-        if (metodoPago === 'efectivo') {
-            montoEfectivo = montoNeto;
-            recibidoEfectivo = montoRecibido !== null && montoRecibido !== undefined && montoRecibido !== ''
-                ? redondear2(numeroNoNegativo(montoRecibido, 'El monto recibido en efectivo'))
-                : montoNeto;
-            if (recibidoEfectivo < montoNeto) {
-                throw new Error(`El efectivo recibido (Bs ${recibidoEfectivo.toFixed(2)}) es menor al total a cobrar (Bs ${montoNeto.toFixed(2)}).`);
-            }
-            cambioCalculado = redondear2(recibidoEfectivo - montoNeto);
-            if (cambioEntregado !== null && cambioEntregado !== undefined && cambioEntregado !== '') {
-                const cambioFront = redondear2(Number(cambioEntregado));
-                if (Math.abs(cambioFront - cambioCalculado) > 0.05) {
-                    console.warn(`[Venta] Diferencia en cálculo de cambio. Esperado: ${cambioCalculado}, Recibido front: ${cambioFront}`);
-                }
-            }
-        } else if (metodoPago === 'qr') {
-            montoQr = montoNeto;
-            recibidoEfectivo = null;
-            cambioCalculado = 0;
-        } else if (metodoPago === 'pedidos_ya' || metodoPago === 'yango') {
-            montoEfectivo = 0;
-            montoQr = 0;
-            recibidoEfectivo = null;
-            cambioCalculado = 0;
-            if (!canalVenta || canalVenta === 'local') {
-                canalVenta = metodoPago;
-            }
-        } else if (metodoPago === 'mixto') {
-            let desgloses = Array.isArray(opcionesExtra?.pagos) ? opcionesExtra.pagos : [];
-            if (desgloses.length === 0 && (opcionesExtra?.montoEfectivo !== undefined || opcionesExtra?.montoQr !== undefined)) {
-                desgloses = [
-                    {
-                        metodo: 'efectivo',
-                        monto: opcionesExtra?.montoEfectivo !== undefined ? Number(opcionesExtra.montoEfectivo) : 0,
-                        recibido: montoRecibido !== null && montoRecibido !== undefined ? Number(montoRecibido) : (opcionesExtra?.montoEfectivo || 0)
-                    },
-                    {
-                        metodo: 'qr',
-                        monto: opcionesExtra?.montoQr !== undefined ? Number(opcionesExtra.montoQr) : 0,
-                        referencia: opcionesExtra?.referenciaQr || null
-                    }
-                ];
-            }
-
-            const pagoEf = desgloses.find((p) => p && p.metodo === 'efectivo');
-            const pagoQr = desgloses.find((p) => p && p.metodo === 'qr');
-
-            montoEfectivo = pagoEf ? redondear2(numeroNoNegativo(pagoEf.monto, 'La porción en efectivo')) : 0;
-            montoQr = pagoQr ? redondear2(numeroNoNegativo(pagoQr.monto, 'La porción en QR')) : 0;
-            if (pagoQr?.referencia) {
-                referenciaQr = String(pagoQr.referencia).trim();
-            }
-
-            const sumaPartes = redondear2(montoEfectivo + montoQr);
-            if (Math.abs(sumaPartes - montoNeto) > 0.0001) {
-                throw new Error(`En pago mixto, la suma de Efectivo (Bs ${montoEfectivo.toFixed(2)}) y QR (Bs ${montoQr.toFixed(2)}) debe ser exactamente igual al monto neto a cobrar (Bs ${montoNeto.toFixed(2)}). Suma actual: Bs ${sumaPartes.toFixed(2)}`);
-            }
-
-            if (pagoEf && pagoEf.recibido !== undefined && pagoEf.recibido !== null && pagoEf.recibido !== '') {
-                recibidoEfectivo = redondear2(numeroNoNegativo(pagoEf.recibido, 'El efectivo recibido en pago mixto'));
-                if (recibidoEfectivo < montoEfectivo) {
-                    throw new Error(`El efectivo recibido (Bs ${recibidoEfectivo.toFixed(2)}) es menor a la porción de efectivo acordada (Bs ${montoEfectivo.toFixed(2)}).`);
-                }
-                cambioCalculado = redondear2(recibidoEfectivo - montoEfectivo);
-            } else {
-                recibidoEfectivo = montoEfectivo;
-                cambioCalculado = 0;
-            }
-        }
-
-        // 6. Validaciones fiscales y snapshot congelado
-        const configNegocio = await obtenerConfiguracionParaMovimiento();
-        const regimenConfig = configNegocio?.regimen_tributario || 'simplificado_control_interno';
-
-        const tipoComprobante = opcionesExtra?.tipoComprobante === 'factura' ? 'factura' : 'recibo';
-        const conFactura = tipoComprobante === 'factura';
-
-        validarRegimenYPermisosVenta({
-            conFactura,
-            regimen: regimenConfig,
-            emiteFacturaConfig: configNegocio?.emite_factura,
-            operador,
-            caja
+        const movimientoId = await persistirCabeceraVenta({
+            cajaId, operador, subtotalBruto, descuentoTotal, montoNeto, metodoPago,
+            montoEfectivo, montoQr, referenciaQr, recibidoEfectivo, cambioCalculado,
+            snapshotFiscal, nroFactura, clienteNitCi, clienteRazonSocial, tipoDocumento,
+            opcionesExtra, motivoExcepcion, configNegocio, descripcion, canalVenta,
+            datosEntrega, referenciaExterna, claveVenta, conFactura
         });
 
-        const clienteNitCi = opcionesExtra?.clienteNitCi && String(opcionesExtra.clienteNitCi).trim() !== ''
-            ? String(opcionesExtra.clienteNitCi).trim()
-            : null;
-        const clienteRazonSocial = opcionesExtra?.clienteRazonSocial && String(opcionesExtra.clienteRazonSocial).trim() !== ''
-            ? String(opcionesExtra.clienteRazonSocial).trim()
-            : null;
-        const nroFactura = null; // Solo el proveedor puede asignar el número fiscal.
-        const tipoDocumento = conFactura ? (opcionesExtra?.clienteTipoDocumento || null) : null;
-        if (conFactura && tipoDocumento && !['NIT', 'CI', 'EXCEPCION'].includes(tipoDocumento)) {
-            throw new Error('Tipo de documento del comprador inválido.');
-        }
-        const motivoExcepcion = opcionesExtra?.clienteExcepcionIdentificacion?.trim() || null;
-        if (conFactura && tipoDocumento === 'EXCEPCION' &&
-            (!clienteNitCi || !motivoExcepcion || montoNeto > 1000 || clienteNitCi === '0' || clienteNitCi.toUpperCase() === 'S/N')) {
-            throw new Error('La excepción requiere código individualizador y motivo, y solo puede solicitarse hasta Bs 1.000 sujeto a validación del proveedor.');
-        }
-        if (conFactura && tipoDocumento !== 'EXCEPCION' && (!clienteNitCi || clienteNitCi === '0' || clienteNitCi.toUpperCase() === 'S/N')) {
-            throw new Error('Para solicitar factura ingresa un NIT o CI real del comprador.');
-        }
-
-        const snapshotFiscal = calcularSnapshotFiscalVenta({
-            montoTotal: montoNeto,
-            conFactura,
-            regimen: regimenConfig,
-            ivaPorcentaje: configNegocio?.iva_porcentaje,
-            itPorcentaje: configNegocio?.it_porcentaje,
-            itBase: configNegocio?.it_base
+        await persistirPagosVenta({
+            movimientoId, metodoPago, montoEfectivo, montoQr, referenciaQr,
+            canalVenta, montoNeto, referenciaExterna
         });
 
-        // 7. Insertar cabecera de movimiento
-        const metodoPagoCabecera = (metodoPago === 'pedidos_ya' || metodoPago === 'yango') ? 'qr' : metodoPago;
-        const resMov = await runQuery(
-            `INSERT INTO movimientos (
-                caja_id, usuario_id, tipo, categoria_contable,
-                subtotal_bruto, descuento_total, monto,
-                metodo_pago, monto_efectivo, monto_qr, referencia_qr,
-                monto_recibido, cambio,
-                tipo_comprobante, nro_factura, cliente_nit_ci, cliente_razon_social,
-                cliente_tipo_documento, cliente_complemento, cliente_correo, cliente_excepcion_identificacion, motivo_descuento,
-                regimen_tributario, iva_porcentaje, it_porcentaje, iva_monto, it_monto, iva_modo,
-                descripcion, estado,
-                canal_venta, datos_entrega, referencia_externa, clave_venta
-             )
-             VALUES ($1, $2, 'ingreso', 'venta', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, 'completado', $28, $29, $30, $31) RETURNING id`,
-            [
-                cajaId,
-                operador.id,
-                subtotalBruto,
-                descuentoTotal,
-                montoNeto,
-                metodoPagoCabecera,
-                montoEfectivo,
-                montoQr,
-                referenciaQr,
-                recibidoEfectivo,
-                cambioCalculado,
-                snapshotFiscal.tipoComprobante,
-                nroFactura,
-                clienteNitCi,
-                clienteRazonSocial,
-                tipoDocumento,
-                opcionesExtra?.clienteComplemento?.trim() || null,
-                opcionesExtra?.clienteCorreo?.trim() || null,
-                motivoExcepcion,
-                descuentoTotal > 0 ? (opcionesExtra?.motivoDescuento?.trim() || null) : null,
-                snapshotFiscal.regimenTributario,
-                snapshotFiscal.ivaPorcentaje,
-                snapshotFiscal.itPorcentaje,
-                snapshotFiscal.ivaMonto,
-                snapshotFiscal.itMonto,
-                configNegocio?.iva_modo || 'incluido',
-                descripcion.trim(),
-                canalVenta,
-                datosEntrega,
-                referenciaExterna,
-                claveVenta
-            ]
-        );
-        const movimientoId = resMov.lastID;
-        if (conFactura) {
-            await runQuery(
-                `INSERT INTO solicitudes_fiscales (movimiento_id, proveedor, idempotencia)
-                 VALUES ($1, $2, $3)`,
-                [movimientoId, configNegocio?.proveedor_fiscal || 'pendiente_configuracion', randomUUID()]
-            );
-        }
+        await persistirDetalleVenta(movimientoId, itemsProcesados);
 
-        // 8. Insertar fuente de verdad del dinero: movimientos_pagos
-        if (metodoPago === 'efectivo') {
-            await runQuery(
-                `INSERT INTO movimientos_pagos (movimiento_id, metodo_pago, monto, referencia) VALUES ($1, 'efectivo', $2, NULL)`,
-                [movimientoId, montoEfectivo]
-            );
-        } else if (metodoPago === 'qr') {
-            await runQuery(
-                `INSERT INTO movimientos_pagos (movimiento_id, metodo_pago, monto, referencia) VALUES ($1, 'qr', $2, $3)`,
-                [movimientoId, montoQr, referenciaQr]
-            );
-        } else if (metodoPago === 'pedidos_ya' || metodoPago === 'yango') {
-            await runQuery(
-                `INSERT INTO movimientos_pagos (movimiento_id, metodo_pago, monto, referencia) VALUES ($1, $2, $3, $4)`,
-                [movimientoId, canalVenta, montoNeto, referenciaExterna]
-            );
-        } else if (metodoPago === 'mixto') {
-            if (montoEfectivo > 0) {
-                await runQuery(
-                    `INSERT INTO movimientos_pagos (movimiento_id, metodo_pago, monto, referencia) VALUES ($1, 'efectivo', $2, NULL)`,
-                    [movimientoId, montoEfectivo]
-                );
-            }
-            if (montoQr > 0) {
-                await runQuery(
-                    `INSERT INTO movimientos_pagos (movimiento_id, metodo_pago, monto, referencia) VALUES ($1, 'qr', $2, $3)`,
-                    [movimientoId, montoQr, referenciaQr]
-                );
-            }
-            if (montoEfectivo === 0 && montoQr === 0) {
-                await runQuery(
-                    `INSERT INTO movimientos_pagos (movimiento_id, metodo_pago, monto, referencia) VALUES ($1, 'efectivo', 0, NULL)`,
-                    [movimientoId]
-                );
-            }
-        }
-
-        // 9. Insertar líneas de venta (detalle_movimientos), modificadores y componentes de combo
-        for (const it of itemsProcesados) {
-            const resDet = await runQuery(
-                `INSERT INTO detalle_movimientos (movimiento_id, producto_id, cantidad, precio_unitario, costo_unitario, subtotal)
-                 VALUES ($1, $2, $3, $4, $5, $6) RETURNING id`,
-                [movimientoId, it.productoId, it.cantidad, it.precioUnitario, it.costoUnitario, it.subtotal]
-            );
-            const detalleMovimientoId = resDet.lastID;
-
-            // Modificadores congelados para auditoría y anulación
-            for (const mod of it.modificadoresDetalle) {
-                await runQuery(
-                    `INSERT INTO detalle_movimientos_modificadores (
-                        detalle_movimiento_id, modificador_opcion_id, nombre, precio_adicional, costo_adicional,
-                        insumo_id, cantidad_insumo, insumo_reemplazado_id
-                     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-                    [
-                        detalleMovimientoId,
-                        mod.modificadorOpcionId,
-                        mod.nombre,
-                        mod.precioAdicional,
-                        mod.costoAdicional,
-                        mod.insumoId,
-                        mod.cantidadInsumo,
-                        mod.insumoReemplazadoId
-                    ]
-                );
-            }
-
-            // Componentes de combo congelados
-            for (const comp of it.componentesDetalleCombo) {
-                await runQuery(
-                    `INSERT INTO detalle_movimientos_combos (
-                        detalle_movimiento_id, componente_producto_id, cantidad_unitaria, cantidad_total, costo_unitario_congelado
-                     ) VALUES ($1, $2, $3, $4, $5)`,
-                    [
-                        detalleMovimientoId,
-                        comp.componenteProductoId,
-                        comp.cantidadUnitaria,
-                        comp.cantidadTotal,
-                        comp.costoUnitario
-                    ]
-                );
-            }
-
-            // Si es combo con límite activo, decrementar el contador restante de combos
-            if (it.tipoInventario === 'combo' && it.limiteMaximoActivo) {
-                const rCombo = await runQuery(
-                    `UPDATE productos
-                     SET limite_unidades_restante = ${redondearStock('limite_unidades_restante - $1')}
-                     WHERE id = $2 AND limite_unidades_restante >= $3`,
-                    [it.cantidad, it.productoId, it.cantidad]
-                );
-                if (rCombo.changes === 0) {
-                    throw new Error(`Error de concurrencia: Límite de venta alcanzado o insuficiente para la promoción "${it.nombre}".`);
-                }
-            }
-        }
-
-        // 10. Descontar inventario atómicamente y asentar en Kardex
-        // Insumos
-        for (const iId in consumoAcumuladoInsumos) {
-            const req = consumoAcumuladoInsumos[iId];
-            const r = await runQuery(
-                `UPDATE insumos SET stock_actual = ${redondearStock('stock_actual - $1')} WHERE id = $2 AND stock_actual >= $3`,
-                [req.cantidadTotalRequerida, req.insumoId, req.cantidadTotalRequerida]
-            );
-            if (r.changes === 0) {
-                throw new Error(`Error de concurrencia: Stock insuficiente de ${req.nombre} durante la venta.`);
-            }
-
-            const insActualizado = await getQuery(`SELECT stock_actual, costo_por_unidad FROM insumos WHERE id = $1`, [req.insumoId]);
-            const stockResult = Number(insActualizado?.stock_actual || 0);
-            const cppResult = Number(insActualizado?.costo_por_unidad || req.costoUnitario);
-
-            await runQuery(
-                `INSERT INTO movimientos_insumos (
-                    insumo_id, movimiento_id, usuario_id, tipo, cantidad, stock_resultante,
-                    costo_unitario, costo_promedio_resultante, monto_total_compra, motivo
-                 ) VALUES ($1, $2, $3, 'consumo_venta', $4, $5, $6, $7, $8, $9)`,
-                [
-                    req.insumoId,
-                    movimientoId,
-                    operador.id,
-                    req.cantidadTotalRequerida,
-                    stockResult,
-                    req.costoUnitario,
-                    cppResult,
-                    redondear2(req.cantidadTotalRequerida * req.costoUnitario),
-                    `Consumo Venta Ticket #${movimientoId}`
-                ]
-            );
-        }
+        await descontarStockYRegistrarConsumo(movimientoId, operador, consumoAcumuladoInsumos);
 
         return {
             movimientoId,

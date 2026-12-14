@@ -795,16 +795,17 @@ async function ejecutarSimulador(base) {
         })
     });
 
-    await simularPaso('REPORTES', 'Generación de Libro Contable Excel (9 hojas) en Memoria', async () => {
+    await simularPaso('REPORTES', 'Generación de Libro Contable Excel (10 hojas) en Memoria', async () => {
         return await q.generarReporteExcel(ctx.cajaId);
     }, {
         validar: async (buffer) => {
             const libro = new ExcelJS.Workbook();
             await libro.xlsx.load(buffer);
             const tamanioKb = buffer ? (buffer.byteLength / 1024).toFixed(1) : 0;
+            const numeroHojas = libro.worksheets.length;
             return {
-                ok: libro.worksheets.length === 9 && buffer.byteLength > 5000,
-                motivo: `Libro Excel .xlsx binario compilado exitosamente (${tamanioKb} KB con 9 hojas contables completas).`
+                ok: numeroHojas === 10 && buffer.byteLength > 5000,
+                motivo: `Libro Excel .xlsx generado (${tamanioKb} KB, ${numeroHojas} hojas; se esperan 10).`
             };
         }
     });

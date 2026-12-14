@@ -17,7 +17,9 @@ La migración v12 y el adaptador Factura.bo están en el checkout; su simulació
 
 Configura `POSTGRES_TEST_URL` en `.env.local` con una base de mantenimiento
 separada, por ejemplo `postgres`, y un rol con permiso `CREATEDB`. Las pruebas
-crean y eliminan bases propias. Para E2E, instala Chromium con
+crean y eliminan bases propias. `npm run test:postgres` falla antes de ejecutar
+la suite si `POSTGRES_TEST_URL` falta, está vacía o contiene solo espacios.
+Para E2E, instala Chromium con
 `npx playwright install chromium`.
 
 ```bash
@@ -30,6 +32,26 @@ operación, reportes y aislamiento), `simular` (flujo comercial y auditoría) y
 La v10 contable se prueba en dos bases operativas temporales. Es una corrección
 general del POS: cada negocio existente debe recibir la misma migración y los
 negocios nuevos deben recibirla al aprovisionarse.
+
+## Verificaciones de calidad en GitHub Actions
+
+El workflow [Quality](../.github/workflows/quality.yml) corre en pull requests,
+pushes a `main` y ejecuciones manuales. Publica cuatro checks independientes.
+
+| Check | Comando |
+| --- | --- |
+| Build | `npm run build` |
+| PostgreSQL | `npm run test:postgres` |
+| Simulación | `npm run simular` |
+| E2E Chromium | `npm run test:e2e` |
+
+Cada job de pruebas recibe su propio servicio PostgreSQL 16 desechable en el
+runner. `POSTGRES_TEST_URL` apunta a la base de mantenimiento `postgres` en
+`127.0.0.1`, con un puerto asignado al job y credenciales exclusivas del
+contenedor de CI. Las suites crean bases temporales a partir de esa conexión.
+E2E instala Chromium y sus dependencias antes de iniciar el fixture. Consulta el
+resultado de cada check y su log para ver el resultado del comando o el fallo
+de preparación. Los cuatro checks se pueden exigir en la protección de `main`.
 
 ---
 

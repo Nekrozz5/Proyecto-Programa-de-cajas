@@ -4,15 +4,7 @@
  */
 
 const { redondear2 } = require('./costos');
-
-function numeroPositivo(valor, nombreCampo = 'El valor') {
-    if (valor === null || valor === undefined || valor === '' || typeof valor === 'boolean') {
-        throw new Error(`${nombreCampo} debe ser un número finito mayor a 0.`);
-    }
-    const num = Number(valor);
-    if (!Number.isFinite(num) || num <= 0) throw new Error(`${nombreCampo} debe ser un número finito mayor a 0.`);
-    return num;
-}
+const { numeroPositivo } = require('./numeros');
 
 function agruparItemsVenta(items) {
     const mapaItemsAgrupados = new Map();

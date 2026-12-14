@@ -11,21 +11,52 @@ permissions:
   contents: read
 
 jobs:
+  configuration:
+    name: Check SonarQube and Snyk configuration
+    runs-on: ubuntu-latest
+    outputs:
+      sonar_configured: ${{ steps.check.outputs.sonar_configured }}
+      snyk_configured: ${{ steps.check.outputs.snyk_configured }}
+    steps:
+      - name: Report available scan configuration
+        id: check
+        env:
+          SONAR_PROJECT_KEY: ${{ vars.SONAR_PROJECT_KEY }}
+          SONAR_ORGANIZATION: ${{ vars.SONAR_ORGANIZATION }}
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+        run: |
+          echo '### Configuración de los escaneos opcionales' >> "$GITHUB_STEP_SUMMARY"
+
+          if [[ -n "$SONAR_PROJECT_KEY" && -n "$SONAR_ORGANIZATION" && -n "$SONAR_TOKEN" ]]; then
+            echo 'sonar_configured=true' >> "$GITHUB_OUTPUT"
+            echo '- SonarQube Cloud: configuración disponible. Consulta el resultado del job de escaneo.' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo '- SonarQube Cloud: **omitido**. Se requieren `SONAR_PROJECT_KEY`, `SONAR_ORGANIZATION` y `SONAR_TOKEN`.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+          if [[ -n "$SNYK_TOKEN" ]]; then
+            echo 'snyk_configured=true' >> "$GITHUB_OUTPUT"
+            echo '- Snyk: configuración disponible. Consulta el resultado del job de escaneo.' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo '- Snyk: **omitido**. Se requiere `SNYK_TOKEN`.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   sonar:
     name: SonarQube SAST and licensed SCA
-    if: vars.SONAR_PROJECT_KEY != '' && vars.SONAR_ORGANIZATION != ''
+    needs: configuration
+    if: needs.configuration.outputs.sonar_configured == 'true'
     runs-on: ubuntu-latest
-    env:
-      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
-      SONAR_HOST_URL: https://sonarcloud.io
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
           persist-credentials: false
       - name: SonarQube scan
-        if: env.SONAR_TOKEN != ''
         uses: SonarSource/sonarqube-scan-action@v8.3.0
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: https://sonarcloud.io
         with:
           args: >-
             -Dsonar.projectKey=${{ vars.SONAR_PROJECT_KEY }}
@@ -36,9 +67,9 @@ jobs:
 
   snyk:
     name: Snyk SCA
+    needs: configuration
+    if: needs.configuration.outputs.snyk_configured == 'true'
     runs-on: ubuntu-latest
-    env:
-      SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -48,7 +79,8 @@ jobs:
         with:
           node-version: '22'
       - name: Scan dependencies
-        if: env.SNYK_TOKEN != ''
+        env:
+          SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
         run: |
           npm install --global snyk
           snyk test --file=package.json --severity-threshold=high

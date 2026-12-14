@@ -15,7 +15,6 @@ import {
     CheckCircle2, 
     AlertTriangle, 
     AlertCircle, 
-    Save, 
     BarChart3,
     Clock,
     ChevronLeft,
@@ -24,15 +23,15 @@ import {
 } from 'lucide-react';
 import {
     crearInsumoAction,
-    actualizarInsumoAction,
-    eliminarInsumoAction,
     comprarInsumoAction,
     mermaInsumoAction,
     ajustarStockPorConteoAction,
-    corregirCompraInsumoAction,
     verificarIntegridadKardexAction
 } from '../../../server/actions/inventario.actions';
 import { OPCIONES_UNIDADES_MEDIDA } from './TabCatalogo';
+import FormularioEditarInsumo from './FormularioEditarInsumo';
+import FormularioEliminarInsumo from './FormularioEliminarInsumo';
+import FormularioCorregirCompra from './FormularioCorregirCompra';
 
 const empaqueInicial = { modo: 'base', presentacionId: '', nombre: '', factor: '', envases: '', cantidadBaseReal: '' };
 
@@ -125,21 +124,10 @@ export default function TabKardex({
     const [limitePorPaginaInsumos, setLimitePorPaginaInsumos] = useState(10);
 
     // Modal y Edición / Calibración de Insumos
-    const [modalEditarInsumoAbierto, setModalEditarInsumoAbierto] = useState(false);
     const [insumoAEditar, setInsumoAEditar] = useState(null);
-    const [editInsNombre, setEditInsNombre] = useState('');
-    const [editInsUnidad, setEditInsUnidad] = useState('unidades');
-    const [editInsStockSeg, setEditInsStockSeg] = useState('0');
-    const [editInsCostoUni, setEditInsCostoUni] = useState('0');
-    const [editInsTieneVencimiento, setEditInsTieneVencimiento] = useState(false);
-    const [editInsFechaVencimiento, setEditInsFechaVencimiento] = useState('');
-    const [guardandoEdicionInsumo, setGuardandoEdicionInsumo] = useState(false);
 
     // Modal de Eliminación con Justificación
-    const [modalEliminarInsumoAbierto, setModalEliminarInsumoAbierto] = useState(false);
     const [insumoAEliminar, setInsumoAEliminar] = useState(null);
-    const [motivoEliminarInsumo, setMotivoEliminarInsumo] = useState('');
-    const [eliminandoInsumo, setEliminandoInsumo] = useState(false);
 
     // Registro de nuevo insumo
     const [insNombre, setInsNombre] = useState('');
@@ -165,9 +153,6 @@ export default function TabKardex({
     const [compraFechaVencimiento, setCompraFechaVencimiento] = useState('');
     const [compraCostoTotal, setCompraCostoTotal] = useState('');
     const [compraACorregir, setCompraACorregir] = useState(null);
-    const [cantidadCorregida, setCantidadCorregida] = useState('');
-    const [costoCorregido, setCostoCorregido] = useState('');
-    const [motivoCorreccionCompra, setMotivoCorreccionCompra] = useState('');
     const [textoQrEscaneado, setTextoQrEscaneado] = useState('');
 
     function procesarLecturaQR(texto) {
@@ -254,98 +239,12 @@ export default function TabKardex({
 
     function abrirModalEditarInsumo(ins) {
         const id = ins.insumoId || ins.id;
-        const insumoCompleto = (datos?.insumos || []).find((i) => i.id === id) || ins;
-        setInsumoAEditar(insumoCompleto);
-        setEditInsNombre(insumoCompleto.nombre || ins.nombre || '');
-        setEditInsUnidad(insumoCompleto.unidad_medida || ins.unidad || 'unidades');
-        setEditInsStockSeg(String(insumoCompleto.stock_seguridad ?? 0));
-        setEditInsCostoUni(String(insumoCompleto.costo_por_unidad ?? 0));
-        const fv = insumoCompleto.fecha_vencimiento || insumoCompleto.fechaVencimiento || '';
-        setEditInsTieneVencimiento(Boolean(fv));
-        setEditInsFechaVencimiento(fv);
-        setModalEditarInsumoAbierto(true);
-    }
-
-    async function handleGuardarEdicionInsumo(e) {
-        e.preventDefault();
-        if (!insumoAEditar) return;
-        limpiarAlertas?.();
-        setGuardandoEdicionInsumo(true);
-        try {
-            const id = insumoAEditar.id || insumoAEditar.insumoId;
-            const nombreLimpio = editInsNombre.trim();
-            if (!nombreLimpio) throw new Error('El nombre del material o insumo no puede estar vacío.');
-
-            const costoNum = Number(editInsCostoUni);
-            if (isNaN(costoNum) || costoNum < 0) {
-                throw new Error('El costo unitario base debe ser un número mayor o igual a 0.');
-            }
-
-            const stockSegNum = Number(editInsStockSeg);
-            if (isNaN(stockSegNum) || stockSegNum < 0) {
-                throw new Error('El stock de seguridad debe ser un número mayor o igual a 0.');
-            }
-
-            const res = await actualizarInsumoAction({
-                insumoId: id,
-                nombre: nombreLimpio,
-                unidadMedida: editInsUnidad,
-                stockSeguridad: stockSegNum,
-                costoPorUnidad: costoNum,
-                fechaVencimiento: editInsTieneVencimiento && editInsFechaVencimiento ? editInsFechaVencimiento : null
-            });
-
-            if (!res.ok) throw new Error(res.error || 'Error al actualizar el insumo.');
-
-            setMensaje?.(`Material / Insumo "${nombreLimpio}" calibrado y actualizado exitosamente.`);
-            setModalEditarInsumoAbierto(false);
-            setInsumoAEditar(null);
-            await cargarTodo?.();
-        } catch (err) {
-            setError?.(err.message);
-        } finally {
-            setGuardandoEdicionInsumo(false);
-        }
+        setInsumoAEditar((datos?.insumos || []).find((i) => i.id === id) || ins);
     }
 
     function abrirModalEliminarInsumo(ins) {
         const id = ins.insumoId || ins.id;
-        const insumoCompleto = (datos?.insumos || []).find((i) => i.id === id) || ins;
-        setInsumoAEliminar(insumoCompleto);
-        setMotivoEliminarInsumo('');
-        setModalEliminarInsumoAbierto(true);
-    }
-
-    async function handleConfirmarEliminarInsumo(e) {
-        e.preventDefault();
-        if (!insumoAEliminar) return;
-        const motivo = motivoEliminarInsumo.trim();
-        if (!motivo || motivo.length < 3) {
-            setError?.('Es obligatorio ingresar una justificación o motivo para dar de baja el insumo (mínimo 3 caracteres).');
-            return;
-        }
-
-        limpiarAlertas?.();
-        setEliminandoInsumo(true);
-        try {
-            const id = insumoAEliminar.insumoId || insumoAEliminar.id;
-            const res = await eliminarInsumoAction({
-                insumoId: Number(id),
-                motivo
-            });
-
-            if (!res.ok) throw new Error(res.error || 'Error al eliminar el insumo.');
-
-            setMensaje?.(`Insumo "${insumoAEliminar.nombre}" dado de baja exitosamente. Motivo: ${motivo}`);
-            setModalEliminarInsumoAbierto(false);
-            setInsumoAEliminar(null);
-            setMotivoEliminarInsumo('');
-            await cargarTodo?.();
-        } catch (err) {
-            setError?.(err.message);
-        } finally {
-            setEliminandoInsumo(false);
-        }
+        setInsumoAEliminar((datos?.insumos || []).find((i) => i.id === id) || ins);
     }
 
     async function handleCrearInsumo(e) {
@@ -424,27 +323,6 @@ export default function TabKardex({
             setCompraNroAutorizacionCuf('');
             setCompraCodigoControl('0');
             setTextoQrEscaneado('');
-            await cargarTodo?.();
-        } catch (err) {
-            setError?.(err.message);
-        }
-    }
-
-    async function handleCorregirCompra(e) {
-        e.preventDefault();
-        if (!compraACorregir) return;
-        limpiarAlertas?.();
-        try {
-            const res = await corregirCompraInsumoAction({
-                insumoId: compraACorregir.insumo_id,
-                compraId: compraACorregir.id,
-                cantidadNueva: Number(cantidadCorregida),
-                costoNuevo: Number(costoCorregido),
-                motivo: motivoCorreccionCompra.trim()
-            });
-            if (!res.ok) throw new Error(res.error || 'No se pudo corregir la compra.');
-            setMensaje?.(`Compra corregida. Nuevo stock: ${res.data.correccion.stockFinal}; CPP: Bs ${res.data.correccion.cppFinal.toFixed(6)}.`);
-            setCompraACorregir(null);
             await cargarTodo?.();
         } catch (err) {
             setError?.(err.message);
@@ -1235,9 +1113,6 @@ export default function TabKardex({
                                                         {k.tipo === 'compra' && (
                                                             <Button type="button" size="sm" variant="outline" className="ml-2 h-7 text-[10px]" onClick={() => {
                                                                 setCompraACorregir(k);
-                                                                setCantidadCorregida(String(k.cantidad));
-                                                                setCostoCorregido(String(k.monto_total));
-                                                                setMotivoCorreccionCompra('');
                                                             }}>Corregir digitación</Button>
                                                         )}
                                                     </TableCell>
@@ -1275,265 +1150,21 @@ export default function TabKardex({
             </div>
             </div>
 
-            {/* MODAL DE EDICIÓN Y CALIBRACIÓN DE INSUMO */}
-            {modalEditarInsumoAbierto && insumoAEditar && (
-                <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-150">
-                    <div className="bg-white rounded-xl shadow-2xl border border-slate-200 max-w-lg w-full flex flex-col overflow-hidden">
-                        {/* Cabecera del Modal */}
-                        <div className="px-5 py-4 border-b border-slate-200 bg-slate-50 flex justify-between items-center shrink-0">
-                            <div>
-                                <h3 className="text-base font-bold text-slate-900 flex items-center gap-2 m-0">
-                                    <Edit2 className="w-4 h-4 text-slate-700" />
-                                    <span>Editar / Calibrar Insumo #{insumoAEditar.id || insumoAEditar.insumoId}</span>
-                                </h3>
-                                <p className="text-xs text-slate-500 m-0 mt-0.5">
-                                    Actualiza los parámetros base, unidad de medida o costos del material.
-                                </p>
-                            </div>
-                            <button
-                                type="button"
-                                onClick={() => {
-                                    setModalEditarInsumoAbierto(false);
-                                    setInsumoAEditar(null);
-                                }}
-                                className="text-slate-400 hover:text-slate-600 hover:bg-slate-200/60 rounded-md p-1.5 transition-colors cursor-pointer text-sm font-bold"
-                                title="Cerrar ventana"
-                            >
-                                <X className="w-4 h-4" />
-                            </button>
-                        </div>
-
-                        {/* Formulario de Edición */}
-                        <form onSubmit={handleGuardarEdicionInsumo} className="p-5 flex flex-col gap-4">
-                            <label className="text-xs font-semibold text-slate-700 flex flex-col gap-1">
-                                Nombre del Material / Insumo:
-                                <Input
-                                    type="text"
-                                    required
-                                    value={editInsNombre}
-                                    onChange={(e) => setEditInsNombre(e.target.value)}
-                                    placeholder="Nombre del insumo"
-                                    className="bg-white"
-                                />
-                            </label>
-
-                            <label className="text-xs font-semibold text-slate-700 flex flex-col gap-1">
-                                Unidad de Medida:
-                                <select
-                                    value={editInsUnidad}
-                                    onChange={(e) => setEditInsUnidad(e.target.value)}
-                                    className="w-full h-9 rounded-md border border-slate-300 bg-white px-3 py-1 text-sm shadow-sm focus:outline-none"
-                                >
-                                    {OPCIONES_UNIDADES_MEDIDA.map((u) => (
-                                        <option key={u.valor} value={u.valor}>
-                                            {u.etiqueta}
-                                        </option>
-                                    ))}
-                                </select>
-                            </label>
-
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                                <label className="text-xs font-semibold text-slate-700 flex flex-col gap-1">
-                                    Stock de Seguridad (Mínimo):
-                                    <Input
-                                        type="number"
-                                        step="0.01"
-                                        min="0"
-                                        value={editInsStockSeg}
-                                        onChange={(e) => setEditInsStockSeg(e.target.value)}
-                                        placeholder="0"
-                                        className="bg-white"
-                                    />
-                                    <span className="text-[10px] text-slate-400">Punto de alerta para reposición</span>
-                                </label>
-
-                                <label className="text-xs font-semibold text-slate-700 flex flex-col gap-1">
-                                    Costo Unitario Base / Ref. (Bs):
-                                    <Input
-                                        type="number"
-                                        step="0.0001"
-                                        min="0"
-                                        value={editInsCostoUni}
-                                        onChange={(e) => setEditInsCostoUni(e.target.value)}
-                                        placeholder="0"
-                                        className="bg-white"
-                                    />
-                                    <span className="text-[10px] text-slate-400">Permite 0 si aún están cotizando</span>
-                                </label>
-                            </div>
-
-                            <div className="flex items-center gap-2 py-0.5">
-                                <input
-                                    type="checkbox"
-                                    id="checkEditInsVencimientoModal"
-                                    checked={editInsTieneVencimiento}
-                                    onChange={(e) => {
-                                        setEditInsTieneVencimiento(e.target.checked);
-                                        if (!e.target.checked) setEditInsFechaVencimiento('');
-                                    }}
-                                    className="rounded border-slate-300 text-sky-600 focus:ring-sky-500 cursor-pointer"
-                                />
-                                <label htmlFor="checkEditInsVencimientoModal" className="text-xs font-medium text-slate-700 cursor-pointer">
-                                    ¿Tiene fecha de vencimiento?
-                                </label>
-                            </div>
-                            {editInsTieneVencimiento && (
-                                <label className="text-xs font-semibold text-slate-700 flex flex-col gap-1">
-                                    Fecha de Vencimiento:
-                                    <Input
-                                        type="date"
-                                        required={editInsTieneVencimiento}
-                                        value={editInsFechaVencimiento}
-                                        onChange={(e) => setEditInsFechaVencimiento(e.target.value)}
-                                        className="bg-white"
-                                    />
-                                </label>
-                            )}
-
-                            <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 text-xs text-slate-600 flex flex-col gap-1">
-                                <div className="flex justify-between">
-                                    <span>Stock físico actual:</span>
-                                    <strong className="text-slate-800">{insumoAEditar.stock_actual ?? insumoAEditar.stockActual ?? 0} {editInsUnidad}</strong>
-                                </div>
-                                <span className="text-[11px] text-slate-500">
-                                    Nota: Si modificas el costo unitario, se recalculará automáticamente en cascada el costo de todas las recetas y combos que utilicen este insumo.
-                                </span>
-                            </div>
-
-                            <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
-                                <Button
-                                    type="button"
-                                    variant="outline"
-                                    onClick={() => {
-                                        setModalEditarInsumoAbierto(false);
-                                        setInsumoAEditar(null);
-                                    }}
-                                >
-                                    Cancelar
-                                </Button>
-                                <Button
-                                    type="submit"
-                                    disabled={guardandoEdicionInsumo}
-                                    className="bg-blue-600 hover:bg-blue-700 text-white font-bold gap-1.5"
-                                >
-                                    <Save className="w-4 h-4" />
-                                    <span>{guardandoEdicionInsumo ? 'Guardando...' : 'Guardar Cambios'}</span>
-                                </Button>
-                            </div>
-                        </form>
-                    </div>
-                </div>
+            {insumoAEditar && (
+                <FormularioEditarInsumo key={insumoAEditar.id || insumoAEditar.insumoId}
+                    insumoAEditar={insumoAEditar} onClose={() => setInsumoAEditar(null)}
+                    limpiarAlertas={limpiarAlertas} setMensaje={setMensaje} setError={setError} cargarTodo={cargarTodo}
+                    opcionesUnidades={OPCIONES_UNIDADES_MEDIDA} />
             )}
-
-            {/* MODAL DE ELIMINACIÓN DE INSUMO CON JUSTIFICATIVO OBLIGATORIO */}
-            {modalEliminarInsumoAbierto && insumoAEliminar && (
-                <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-150">
-                    <div className="bg-white rounded-xl shadow-2xl border border-red-200 max-w-md w-full flex flex-col overflow-hidden">
-                        <div className="px-5 py-4 border-b border-red-100 bg-red-50/70 flex justify-between items-center shrink-0">
-                            <div className="flex items-center gap-2">
-                                <Trash2 className="w-5 h-5 text-red-700" />
-                                <div>
-                                    <h3 className="text-base font-bold text-red-900 m-0">
-                                        Eliminar Material / Insumo
-                                    </h3>
-                                    <p className="text-xs text-red-700 m-0">
-                                        Baja justificada de #{insumoAEliminar.id || insumoAEliminar.insumoId} - {insumoAEliminar.nombre}
-                                    </p>
-                                </div>
-                            </div>
-                            <button
-                                type="button"
-                                onClick={() => {
-                                    setModalEliminarInsumoAbierto(false);
-                                    setInsumoAEliminar(null);
-                                    setMotivoEliminarInsumo('');
-                                }}
-                                className="text-slate-400 hover:text-slate-600 hover:bg-slate-200/60 rounded-md p-1.5 transition-colors cursor-pointer text-sm font-bold"
-                            >
-                                <X className="w-4 h-4" />
-                            </button>
-                        </div>
-                        <form onSubmit={handleConfirmarEliminarInsumo} className="p-5 flex flex-col gap-3.5">
-                            <div className="bg-amber-50 border border-amber-200 rounded-lg p-3 text-xs text-amber-900">
-                                <p className="m-0 font-semibold mb-1 flex items-center gap-1.5">
-                                    <AlertTriangle className="w-4 h-4 text-amber-700" />
-                                    <span>Confirmación y Justificación Obligatoria:</span>
-                                </p>
-                                <p className="m-0">
-                                    ¿Está seguro de eliminar el insumo <strong>&ldquo;{insumoAEliminar.nombre}&rdquo;</strong>?
-                                    {Number(insumoAEliminar.stock_actual ?? insumoAEliminar.stockActual ?? 0) > 0 && (
-                                        <span className="block mt-1 text-red-800 font-medium">
-                                            El insumo cuenta actualmente con {insumoAEliminar.stock_actual ?? insumoAEliminar.stockActual} {insumoAEliminar.unidad_medida || insumoAEliminar.unidad} en almacén. Se registrará la baja con este justificativo en el Kardex.
-                                        </span>
-                                    )}
-                                </p>
-                            </div>
-                            <label className="text-xs font-semibold text-slate-700 flex flex-col gap-1">
-                                <span>Motivo o Justificación de la Eliminación (Obligatorio):</span>
-                                <Input
-                                    type="text"
-                                    required
-                                    minLength={3}
-                                    placeholder="Ej. Insumo vencido descontinuado, cambio de menú, etc."
-                                    value={motivoEliminarInsumo}
-                                    onChange={(e) => setMotivoEliminarInsumo(e.target.value)}
-                                    className="bg-white text-xs h-9"
-                                    autoFocus
-                                />
-                                <span className="text-[10px] text-slate-400">
-                                    Debe ingresar una justificación válida para auditoría interna.
-                                </span>
-                            </label>
-                            <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
-                                <Button
-                                    type="button"
-                                    variant="outline"
-                                    onClick={() => {
-                                        setModalEliminarInsumoAbierto(false);
-                                        setInsumoAEliminar(null);
-                                        setMotivoEliminarInsumo('');
-                                    }}
-                                >
-                                    Cancelar
-                                </Button>
-                                <Button
-                                    type="submit"
-                                    disabled={eliminandoInsumo || !motivoEliminarInsumo || motivoEliminarInsumo.trim().length < 3}
-                                    className="bg-red-600 hover:bg-red-700 text-white font-bold gap-1.5"
-                                >
-                                    <Trash2 className="w-4 h-4" />
-                                    <span>{eliminandoInsumo ? 'Eliminando...' : 'Confirmar Eliminación'}</span>
-                                </Button>
-                            </div>
-                        </form>
-                    </div>
-                </div>
+            {insumoAEliminar && (
+                <FormularioEliminarInsumo key={insumoAEliminar.id || insumoAEliminar.insumoId}
+                    insumoAEliminar={insumoAEliminar} onClose={() => setInsumoAEliminar(null)}
+                    limpiarAlertas={limpiarAlertas} setMensaje={setMensaje} setError={setError} cargarTodo={cargarTodo} />
             )}
             {compraACorregir && (
-                <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-                    <div className="bg-white rounded-xl shadow-2xl border border-amber-200 max-w-lg w-full overflow-hidden">
-                        <div className="px-5 py-4 border-b border-amber-100 bg-amber-50">
-                            <h3 className="text-base font-bold text-amber-950 m-0">Corregir digitación de compra #{compraACorregir.id}</h3>
-                            <p className="text-xs text-amber-800 m-0 mt-1">Solo corrige el registro interno. La factura original no cambia. Ventas previas conservan su costo congelado.</p>
-                        </div>
-                        <form onSubmit={handleCorregirCompra} className="p-5 flex flex-col gap-3">
-                            <label className="text-xs font-semibold text-slate-700 flex flex-col gap-1">Cantidad base corregida ({compraACorregir.unidad_medida}):
-                                <Input type="number" min="0.0001" step="0.0001" required value={cantidadCorregida} onChange={(e) => setCantidadCorregida(e.target.value)} />
-                            </label>
-                            <label className="text-xs font-semibold text-slate-700 flex flex-col gap-1">Costo total pagado correcto (Bs):
-                                <Input type="number" min="0" step="0.01" required value={costoCorregido} onChange={(e) => setCostoCorregido(e.target.value)} />
-                            </label>
-                            <label className="text-xs font-semibold text-slate-700 flex flex-col gap-1">Motivo obligatorio:
-                                <Input required minLength={3} value={motivoCorreccionCompra} onChange={(e) => setMotivoCorreccionCompra(e.target.value)} placeholder="Ej. Se digitó 450 en vez de 45" />
-                            </label>
-                            <p className="m-0 rounded bg-slate-50 p-2 text-xs text-slate-600">La corrección se bloquea si existe otra compra o ajuste de costo posterior, o si el stock no permite reducir la cantidad.</p>
-                            <div className="flex justify-end gap-2">
-                                <Button type="button" variant="outline" onClick={() => setCompraACorregir(null)}>Cancelar</Button>
-                                <Button type="submit" className="bg-amber-700 text-white hover:bg-amber-800">Registrar corrección</Button>
-                            </div>
-                        </form>
-                    </div>
-                </div>
+                <FormularioCorregirCompra key={compraACorregir.id}
+                    compra={compraACorregir} onClose={() => setCompraACorregir(null)}
+                    limpiarAlertas={limpiarAlertas} setMensaje={setMensaje} setError={setError} cargarTodo={cargarTodo} />
             )}
         </div>
     );

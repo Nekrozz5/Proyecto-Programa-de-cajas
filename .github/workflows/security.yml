@@ -1,5 +1,6 @@
 name: Security scans
 
+# SonarQube Cloud y Snyk publican su estado en security-services.yml.
 on:
   push:
   pull_request:
@@ -13,10 +14,12 @@ permissions:
 jobs:
   gitleaks:
     name: Gitleaks Git history
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     if: github.event.deleted != true
+    env:
+      GITLEAKS_IMAGE: ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -44,18 +47,20 @@ jobs:
         env:
           REVISION_RANGE: ${{ steps.revision.outputs.range }}
         run: |
-          docker run --rm -v "$PWD:/repo:ro" ghcr.io/gitleaks/gitleaks:v8.30.1 git --redact --log-opts="$REVISION_RANGE" /repo
+          docker run --rm -v "$PWD:/repo:ro" "$GITLEAKS_IMAGE" git --redact --log-opts="$REVISION_RANGE" /repo
       - name: Gitleaks full history audit
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         run: |
-          docker run --rm -v "$PWD:/repo:ro" ghcr.io/gitleaks/gitleaks:v8.30.1 git --redact /repo
+          docker run --rm -v "$PWD:/repo:ro" "$GITLEAKS_IMAGE" git --redact /repo
 
   betterleaks:
     name: Betterleaks Git history
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     if: github.event.deleted != true
+    env:
+      BETTERLEAKS_IMAGE: ghcr.io/betterleaks/betterleaks:v2.0.0-rc.16@sha256:f75270a15a9c65bdc85c2e78c74409bee8f10d030b6e9045c09d59a3b92321f8
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -83,51 +88,57 @@ jobs:
         env:
           REVISION_RANGE: ${{ steps.revision.outputs.range }}
         run: |
-          docker run --rm -v "$PWD:/repo:ro" ghcr.io/betterleaks/betterleaks:v2.0.0-rc.16 git /repo --revision="$REVISION_RANGE" --redact
+          docker run --rm -v "$PWD:/repo:ro" "$BETTERLEAKS_IMAGE" git /repo --revision="$REVISION_RANGE" --redact
       - name: Betterleaks full history audit
         if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         run: |
-          docker run --rm -v "$PWD:/repo:ro" ghcr.io/betterleaks/betterleaks:v2.0.0-rc.16 git /repo --redact
+          docker run --rm -v "$PWD:/repo:ro" "$BETTERLEAKS_IMAGE" git /repo --redact
 
   semgrep:
     name: Semgrep SAST
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       - name: Scan source
         run: |
-          docker run --rm -v "$PWD:/src:ro" -w /src semgrep/semgrep:1.189.0 semgrep scan --config p/security-audit --error .
+          docker run --rm -v "$PWD:/src:ro" -w /src semgrep/semgrep:1.189.0@sha256:2408c330d17e5454690bb878ecbe48161ca20dca131c763128f0dc4b01e27d40 semgrep scan --config p/security-audit --error .
 
   codeql:
     name: CodeQL JavaScript
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       actions: read
       security-events: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: github/codeql-action/init@v4
+      - uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
         with:
           languages: javascript-typescript
           build-mode: none
           queries: security-extended
-      - uses: github/codeql-action/analyze@v4
+      - uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4.39.6
 
   dependency-check:
     name: OWASP Dependency-Check
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - name: Resolve Node.js version from Dockerfile
+        id: node
+        run: |
+          version=$(sed -nE 's/^FROM node:([0-9]+\.[0-9]+\.[0-9]+)-bookworm-slim@sha256:[0-9a-f]{64} AS base$/\1/p' Dockerfile)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: '22'
+          node-version: ${{ steps.node.outputs.version }}
       - name: Install dependencies without lifecycle scripts
         run: npm ci --ignore-scripts
       - name: Prepare report directory
@@ -137,7 +148,7 @@ jobs:
           docker run --rm \
             -v "$PWD:/src:ro" \
             -v "$PWD/dependency-check-report:/report" \
-            owasp/dependency-check-action:latest \
+            owasp/dependency-check-action@sha256:dda68c99698090afe2e97247e7040b043ad82b3f5b467d74e4a64c1f310cde0b \
             --project programa-cajas \
             --scan /src/package-lock.json \
             --scan /src/node_modules \
@@ -145,12 +156,43 @@ jobs:
             --format HTML \
             --out /report \
             --failOnCVSS 7 \
-            --noupdate
+            --nvdDatafeed 'https://dependency-check.github.io/DependencyCheck_Builder/nvd_cache/nvdcve-{0}.json.gz'
       - name: Upload dependency report
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: dependency-check-report
           path: dependency-check-report/
           if-no-files-found: ignore
           retention-days: 7
+
+  image-scan:
+    name: Grype container image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    if: github.event.deleted != true
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Build and identify the runtime image
+        run: |
+          grep '^FROM node:' Dockerfile
+          sha256sum package-lock.json
+          image_tag="programa-cajas:$GITHUB_SHA"
+          docker build --platform linux/amd64 --target runner --progress plain \
+            --tag "$image_tag" .
+          image_id=$(docker image inspect --format '{{.Id}}' "$image_tag")
+          docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' "$image_id"
+          docker image save --output "$RUNNER_TEMP/runner.tar" "$image_id"
+      - uses: anchore/scan-action/download-grype@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        id: grype
+      - name: Scan the local image and fail on high or critical severity
+        working-directory: ${{ runner.temp }}
+        env:
+          GRYPE_CMD: ${{ steps.grype.outputs.cmd }}
+        run: |
+          "$GRYPE_CMD" version
+          "$GRYPE_CMD" db update
+          "$GRYPE_CMD" db status
+          GRYPE_DB_AUTO_UPDATE=false "$GRYPE_CMD" docker-archive:runner.tar --fail-on high
