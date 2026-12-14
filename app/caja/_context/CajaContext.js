@@ -3,6 +3,9 @@
 import { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { useCarrito } from '../_hooks/useCarrito';
 import { useInactividad } from '../_hooks/useInactividad';
+import { useConectividad } from '../_hooks/useConectividad';
+import { useOfflineSync } from '../_hooks/useOfflineSync';
+import { guardarCatalogoCache, obtenerCatalogoCache } from '../_lib/offline-db';
 import { cambiarPasswordAction } from '@/server/actions/admin.actions';
 
 const CajaContext = createContext(null);
@@ -64,9 +67,38 @@ export function CajaProvider({ children }) {
         setError(mensajeInactividad);
     });
 
+    // Conectividad y sincronización offline
+    const { estaOffline, ultimaVerificacion } = useConectividad();
+    const tenantId = usuarioActual?.tenantId ?? null;
+    const { sincronizando, progreso, totalPendientes: ventasPendientes, ultimoError: errorSync } = useOfflineSync(tenantId, estaOffline);
+
+    // Mostrar errores de sincronización como alertas no bloqueantes
+    useEffect(() => {
+        if (errorSync) setError(`Sincronización: ${errorSync}`);
+    }, [errorSync]);
+
     const cargarDatos = useCallback(async () => {
         try {
             setCargando(true);
+
+            // Si no hay conexión, intentar cargar catálogo desde cache local
+            if (estaOffline) {
+                const tid = usuarioActual?.tenantId;
+                if (tid) {
+                    const cache = await obtenerCatalogoCache(tid).catch(() => null);
+                    if (cache) {
+                        setConfiguracionNegocio(cache.configuracionNegocio);
+                        setProductos(cache.productos || []);
+                        setCategorias(cache.categorias || []);
+                        // cajaAbierta, movimientos y usuarios no se actualizan offline
+                        return;
+                    }
+                }
+                // Sin cache y sin conexión — no hay nada que cargar
+                setError('Sin conexión. Esperando reconexión para cargar datos.');
+                return;
+            }
+
             const res = await fetch('/api/caja');
             const data = await res.json();
             if (!res.ok) throw new Error(data.error || 'Error al cargar datos de caja');
@@ -80,12 +112,24 @@ export function CajaProvider({ children }) {
             setMovimientos(data.cajaAbierta ? (data.movimientos || []) : []);
             setUsuarioActual(data.usuarioSesion || null);
             setSiguienteNumeroFactura(data.siguienteNumeroFactura || 1);
+
+            // Guardar catálogo en cache para uso offline
+            const tid = data.usuarioSesion?.tenantId;
+            if (tid) {
+                guardarCatalogoCache(tid, {
+                    configuracionNegocio: data.configuracionNegocio,
+                    productos: data.productos || [],
+                    categorias: data.categorias || []
+                }).catch(() => {
+                    // Fallo silencioso — el cache es un complemento, no bloquea
+                });
+            }
         } catch (err) {
             setError(err.message);
         } finally {
             setCargando(false);
         }
-    }, []);
+    }, [estaOffline, usuarioActual?.tenantId]);
 
     useEffect(() => {
         cargarDatos();
@@ -143,6 +187,11 @@ export function CajaProvider({ children }) {
     async function handleVentaExitosa(datosVenta) {
         setUltimoTicket({ ...datosVenta, operador: usuarioActual?.nombre || 'Cajero' });
         carritoHook.vaciarCarrito();
+        if (datosVenta.offline) {
+            setMensaje('Venta guardada localmente. Se enviará al servidor cuando vuelva la conexión.');
+            // No recargamos datos del servidor — estamos offline
+            return;
+        }
         const avisoFiscal = datosVenta.tipoComprobante === 'factura'
             ? ` Estado fiscal: ${datosVenta.estadoFiscal?.estado || 'pendiente'}. ${datosVenta.estadoFiscal?.motivo || ''}`
             : '';
@@ -214,6 +263,12 @@ export function CajaProvider({ children }) {
         error,
         setError,
         limpiarAlertas,
+        // Offline
+        estaOffline,
+        ventasPendientes,
+        sincronizando,
+        progreso,
+        ultimaVerificacion,
         // Modales y sus configuraciones
         mostrarModalCobro,
         setMostrarModalCobro,

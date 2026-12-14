@@ -12,6 +12,7 @@ import {
     Receipt,
     X
 } from 'lucide-react';
+import { useCaja } from '../_context/CajaContext';
 
 export default function ModalMovimientosEfectivo({
     isOpen = true,
@@ -27,6 +28,9 @@ export default function ModalMovimientosEfectivo({
 }) {
     const [pestaña, setPestaña] = useState(tipoInicial); // 'ingreso' | 'egreso'
     const [guardando, setGuardando] = useState(false);
+
+    let estaOffline = false;
+    try { const ctx = useCaja(); estaOffline = ctx?.estaOffline ?? false; } catch (_) {}
 
     // Campos de Ingreso de Efectivo
     const [montoIngresoEfectivo, setMontoIngresoEfectivo] = useState('');
@@ -55,6 +59,11 @@ export default function ModalMovimientosEfectivo({
     async function handleRegistrarIngreso(e) {
         e.preventDefault();
         if (typeof onLimpiarAlertas === 'function') onLimpiarAlertas();
+
+        if (estaOffline) {
+            onError?.('Sin conexión. Los ingresos de efectivo requieren conexión al servidor. Las ventas siguen disponibles.');
+            return;
+        }
 
         if (!cajaAbierta) {
             onError?.('No hay turno abierto para registrar ingreso de efectivo.');
@@ -96,6 +105,11 @@ export default function ModalMovimientosEfectivo({
     async function handleRegistrarEgreso(e) {
         e.preventDefault();
         if (typeof onLimpiarAlertas === 'function') onLimpiarAlertas();
+
+        if (estaOffline) {
+            onError?.('Sin conexión. Los egresos requieren conexión al servidor. Las ventas siguen disponibles.');
+            return;
+        }
 
         if (!cajaAbierta) {
             onError?.('No hay turno abierto para registrar egreso.');

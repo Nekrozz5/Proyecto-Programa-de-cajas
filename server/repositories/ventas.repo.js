@@ -33,17 +33,19 @@ const fechaLocal = (columna) => `TO_CHAR(${columna} AT TIME ZONE 'America/La_Paz
 // valores por defecto sin abrir otra transacción mientras tiene bloqueado el turno.
 const obtenerConfiguracionParaMovimiento = () => getQuery('SELECT * FROM configuracion_negocio WHERE id = 1');
 
-async function validarDisponibilidadVenta(consumoAcumuladoInsumos, itemsProcesados) {
+async function validarDisponibilidadVenta(consumoAcumuladoInsumos, itemsProcesados, origenOffline = false) {
     // Validar stock total requerido antes de descontar nada
-    for (const iId in consumoAcumuladoInsumos) {
-        const req = consumoAcumuladoInsumos[iId];
-        const insActual = await getQuery(`SELECT stock_actual, nombre, unidad_medida FROM insumos WHERE id = $1`, [req.insumoId]);
-        if (!insActual || Number(insActual.stock_actual) < req.cantidadTotalRequerida) {
-            const disponible = insActual ? insActual.stock_actual : 0;
-            const unidad = insActual ? insActual.unidad_medida : req.unidad;
-            throw new Error(
-                `Stock insuficiente de insumo "${req.nombre}": se requieren ${req.cantidadTotalRequerida} ${unidad} pero solo hay ${disponible} ${unidad} en inventario.`
-            );
+    if (!origenOffline) {
+        for (const iId in consumoAcumuladoInsumos) {
+            const req = consumoAcumuladoInsumos[iId];
+            const insActual = await getQuery(`SELECT stock_actual, nombre, unidad_medida FROM insumos WHERE id = $1`, [req.insumoId]);
+            if (!insActual || Number(insActual.stock_actual) < req.cantidadTotalRequerida) {
+                const disponible = insActual ? insActual.stock_actual : 0;
+                const unidad = insActual ? insActual.unidad_medida : req.unidad;
+                throw new Error(
+                    `Stock insuficiente de insumo "${req.nombre}": se requieren ${req.cantidadTotalRequerida} ${unidad} pero solo hay ${disponible} ${unidad} en inventario.`
+                );
+            }
         }
     }
 
@@ -207,7 +209,7 @@ async function prepararDatosFiscalesVenta({ opcionesExtra, montoNeto, operador, 
     return { configNegocio, tipoComprobante, conFactura, clienteNitCi, clienteRazonSocial, nroFactura, tipoDocumento, motivoExcepcion, snapshotFiscal };
 }
 
-async function persistirCabeceraVenta({ cajaId, operador, subtotalBruto, descuentoTotal, montoNeto, metodoPago, montoEfectivo, montoQr, referenciaQr, recibidoEfectivo, cambioCalculado, snapshotFiscal, nroFactura, clienteNitCi, clienteRazonSocial, tipoDocumento, opcionesExtra, motivoExcepcion, configNegocio, descripcion, canalVenta, datosEntrega, referenciaExterna, claveVenta, conFactura }) {
+async function persistirCabeceraVenta({ cajaId, operador, subtotalBruto, descuentoTotal, montoNeto, metodoPago, montoEfectivo, montoQr, referenciaQr, recibidoEfectivo, cambioCalculado, snapshotFiscal, nroFactura, clienteNitCi, clienteRazonSocial, tipoDocumento, opcionesExtra, motivoExcepcion, configNegocio, descripcion, canalVenta, datosEntrega, referenciaExterna, claveVenta, conFactura, origenOffline, fechaVenta }) {
     // Insertar cabecera de movimiento
     const metodoPagoCabecera = (metodoPago === 'pedidos_ya' || metodoPago === 'yango') ? 'qr' : metodoPago;
     const resMov = await runQuery(
@@ -220,9 +222,10 @@ async function persistirCabeceraVenta({ cajaId, operador, subtotalBruto, descuen
             cliente_tipo_documento, cliente_complemento, cliente_correo, cliente_excepcion_identificacion, motivo_descuento,
             regimen_tributario, iva_porcentaje, it_porcentaje, iva_monto, it_monto, iva_modo,
             descripcion, estado,
-            canal_venta, datos_entrega, referencia_externa, clave_venta
+            canal_venta, datos_entrega, referencia_externa, clave_venta,
+            origen_offline, sincronizado_en, fecha_hora
          )
-         VALUES ($1, $2, 'ingreso', 'venta', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, 'completado', $28, $29, $30, $31) RETURNING id`,
+         VALUES ($1, $2, 'ingreso', 'venta', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, 'completado', $28, $29, $30, $31, $32, CASE WHEN $32 THEN NOW() ELSE NULL END, COALESCE($33::timestamptz, NOW())) RETURNING id`,
         [
             cajaId,
             operador.id,
@@ -254,7 +257,9 @@ async function persistirCabeceraVenta({ cajaId, operador, subtotalBruto, descuen
             canalVenta,
             datosEntrega,
             referenciaExterna,
-            claveVenta
+            claveVenta,
+            origenOffline,
+            fechaVenta
         ]
     );
     const movimientoId = resMov.lastID;
@@ -368,17 +373,28 @@ async function persistirDetalleVenta(movimientoId, itemsProcesados) {
     }
 }
 
-async function descontarStockYRegistrarConsumo(movimientoId, operador, consumoAcumuladoInsumos) {
+async function descontarStockYRegistrarConsumo(movimientoId, operador, consumoAcumuladoInsumos, origenOffline = false) {
     // Descontar inventario atómicamente y asentar en Kardex
     // Insumos
+    let stockInsuficiente = false;
     for (const iId in consumoAcumuladoInsumos) {
         const req = consumoAcumuladoInsumos[iId];
         const r = await runQuery(
             `UPDATE insumos SET stock_actual = ${redondearStock('stock_actual - $1')} WHERE id = $2 AND stock_actual >= $3`,
             [req.cantidadTotalRequerida, req.insumoId, req.cantidadTotalRequerida]
         );
-        if (r.changes === 0) {
+        if (r.changes === 0 && !origenOffline) {
             throw new Error(`Error de concurrencia: Stock insuficiente de ${req.nombre} durante la venta.`);
+        }
+        if (r.changes === 0) {
+            const ajuste = await runQuery(
+                `UPDATE insumos SET stock_actual = ${redondearStock('stock_actual - $1')} WHERE id = $2`,
+                [req.cantidadTotalRequerida, req.insumoId]
+            );
+            if (ajuste.changes === 0) {
+                throw new Error(`El insumo ${req.nombre} ya no existe.`);
+            }
+            stockInsuficiente = true;
         }
 
         const insActualizado = await getQuery(`SELECT stock_actual, costo_por_unidad FROM insumos WHERE id = $1`, [req.insumoId]);
@@ -402,7 +418,27 @@ async function descontarStockYRegistrarConsumo(movimientoId, operador, consumoAc
                 `Consumo Venta Ticket #${movimientoId}`
             ]
         );
+        if (r.changes === 0) {
+            await runQuery(
+                `INSERT INTO movimientos_insumos (
+                    insumo_id, movimiento_id, usuario_id, tipo, cantidad, stock_resultante,
+                    costo_unitario, costo_promedio_resultante, monto_total_compra, motivo, observacion
+                 ) VALUES ($1, $2, $3, 'ajuste_offline', $4, $5, $6, $7, 0, $8, $9)`,
+                [
+                    req.insumoId,
+                    movimientoId,
+                    operador.id,
+                    -req.cantidadTotalRequerida,
+                    stockResult,
+                    req.costoUnitario,
+                    cppResult,
+                    `Conflicto offline Ticket #${movimientoId}`,
+                    `Descuento de stock por conflicto offline en Ticket #${movimientoId}`
+                ]
+            );
+        }
     }
+    return { stockInsuficiente };
 }
 
 async function prepararLineasVenta(mapaItemsAgrupados) {
@@ -622,6 +658,11 @@ async function registrarVentaCompleta(
     const { canalVenta: canalVentaInicial, datosEntrega, referenciaExterna, mapaItemsAgrupados, claveVenta } = validarYPrepararEntradaVenta({
         items, usuarioId, metodoPago, opcionesExtra, canalVentaParam, datosEntregaParam, referenciaExternaParam
     });
+    const origenOffline = opcionesExtra?.origen_offline === true;
+    const fechaVenta = origenOffline ? (opcionesExtra?.created_at || null) : null;
+    if (fechaVenta && !Number.isFinite(Date.parse(fechaVenta))) {
+        throw new Error('La fecha de creación de la venta offline no es válida.');
+    }
 
     return await enTransaccion(async () => {
         const ventaRepetida = await buscarVentaRepetida(claveVenta);
@@ -631,7 +672,7 @@ async function registrarVentaCompleta(
 
         const { subtotalBruto, itemsProcesados, consumoAcumuladoInsumos } = await prepararLineasVenta(mapaItemsAgrupados);
 
-        await validarDisponibilidadVenta(consumoAcumuladoInsumos, itemsProcesados);
+        await validarDisponibilidadVenta(consumoAcumuladoInsumos, itemsProcesados, origenOffline);
 
         const {
             descuentoTotal, montoNeto, montoEfectivo, montoQr, referenciaQr,
@@ -651,7 +692,7 @@ async function registrarVentaCompleta(
             montoEfectivo, montoQr, referenciaQr, recibidoEfectivo, cambioCalculado,
             snapshotFiscal, nroFactura, clienteNitCi, clienteRazonSocial, tipoDocumento,
             opcionesExtra, motivoExcepcion, configNegocio, descripcion, canalVenta,
-            datosEntrega, referenciaExterna, claveVenta, conFactura
+            datosEntrega, referenciaExterna, claveVenta, conFactura, origenOffline, fechaVenta
         });
 
         await persistirPagosVenta({
@@ -661,7 +702,7 @@ async function registrarVentaCompleta(
 
         await persistirDetalleVenta(movimientoId, itemsProcesados);
 
-        await descontarStockYRegistrarConsumo(movimientoId, operador, consumoAcumuladoInsumos);
+        const { stockInsuficiente } = await descontarStockYRegistrarConsumo(movimientoId, operador, consumoAcumuladoInsumos, origenOffline);
 
         return {
             movimientoId,
@@ -678,6 +719,7 @@ async function registrarVentaCompleta(
             canalVenta,
             datosEntrega,
             referenciaExterna,
+            stockInsuficiente,
             items: itemsProcesados
         };
     });
@@ -997,6 +1039,7 @@ async function obtenerMovimientosCaja(cajaId) {
         `SELECT m.*, sf.estado AS estado_emision, sf.url_comprobante,
                 sf.iva_proveedor, sf.iva_diferencia, sf.ultimo_error AS error_fiscal,
                 ${fechaLocal('m.fecha_hora')} as fecha_hora,
+                m.fecha_hora as created_at,
                 ${fechaLocal('m.fecha_anulacion')} as fecha_anulacion,
                 u.nombre as usuario_nombre,
                 ua.nombre as anulado_por_nombre

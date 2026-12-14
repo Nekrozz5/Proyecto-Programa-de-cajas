@@ -298,8 +298,15 @@ export default function TabResumen({
                                                 m.estado === 'anulado' ? 'opacity-55 bg-slate-50/50' : ''
                                             }`}
                                         >
-                                            <td className="px-3 py-2.5 font-mono text-slate-700">#{m.id}</td>
-                                            <td className="px-3 py-2.5 text-slate-600 whitespace-nowrap">{m.fecha_hora}</td>
+                                            <td className="px-3 py-2.5 font-mono text-slate-700">
+                                                <div className="flex items-center gap-1.5">
+                                                    <span>#{m.id}</span>
+                                                    {m.origen_offline === true && <Badge variant="amber" className="text-[10px]">Offline</Badge>}
+                                                </div>
+                                            </td>
+                                            <td className="px-3 py-2.5 text-slate-600 whitespace-nowrap">
+                                                {m.created_at ? new Date(m.created_at).toLocaleString('es-BO', { timeZone: 'America/La_Paz' }) : m.fecha_hora}
+                                            </td>
                                             <td className="px-3 py-2.5 font-medium text-slate-900">{m.usuario_nombre || '—'}</td>
                                             <td className="px-3 py-2.5">
                                                 <div className="flex flex-col gap-1 items-start">

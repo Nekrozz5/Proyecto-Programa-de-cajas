@@ -21,9 +21,11 @@ export default function ModalArqueoCiego({
     const [guardando, setGuardando] = useState(false);
 
     let movimientos = [];
+    let estaOffline = false;
     try {
         const cajaCtx = useCaja();
         if (cajaCtx?.movimientos) movimientos = cajaCtx.movimientos;
+        estaOffline = cajaCtx?.estaOffline ?? false;
     } catch (_) {}
 
     const totalAppsDesdeCaja = Number(cajaAbierta?.ventas_apps_total ?? 0) > 0
@@ -46,6 +48,11 @@ export default function ModalArqueoCiego({
     async function handleCerrarCaja(e) {
         e.preventDefault();
         if (typeof onLimpiarAlertas === 'function') onLimpiarAlertas();
+
+        if (estaOffline) {
+            onError?.('Sin conexión. El cierre de caja requiere conexión al servidor. Las ventas siguen disponibles.');
+            return;
+        }
 
         if (!cajaAbierta) {
             onError?.('No hay ningún turno abierto para cerrar.');

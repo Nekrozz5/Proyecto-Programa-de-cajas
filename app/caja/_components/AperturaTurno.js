@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Store, KeyRound, ArrowRight, User } from 'lucide-react';
 import { abrirTurnoAction } from '../../../server/actions/turnos.actions';
+import { useCaja } from '../_context/CajaContext';
 
 export default function AperturaTurno({
     usuarioActual,
@@ -19,11 +20,19 @@ export default function AperturaTurno({
     const [cajaFisicaSeleccionada, setCajaFisicaSeleccionada] = useState('');
     const [abriendo, setAbriendo] = useState(false);
 
+    let estaOffline = false;
+    try { const ctx = useCaja(); estaOffline = ctx?.estaOffline ?? false; } catch (_) {}
+
     const puedeAbrirCaja = Boolean(usuarioActual);
 
     async function handleAbrirCaja(e) {
         e.preventDefault();
         if (typeof onLimpiarAlertas === 'function') onLimpiarAlertas();
+
+        if (estaOffline) {
+            onError?.('Sin conexión. La apertura de turno requiere conexión al servidor. Las ventas siguen disponibles.');
+            return;
+        }
 
         const montoNum = Number(montoInicial);
         if (isNaN(montoNum) || montoNum < 0) {

@@ -8,6 +8,7 @@ import { PasswordInput } from '@/components/ui/password-input';
 import { Button } from '@/components/ui/button';
 import { Store, KeyRound, ArrowRight, User, MonitorSmartphone } from 'lucide-react';
 import { crearPruebaDispositivo, emparejarTerminal } from '../_lib/dispositivo-pos';
+import { useCaja } from '../_context/CajaContext';
 
 export default function LoginCaja({
     usuarios = [],
@@ -26,9 +27,17 @@ export default function LoginCaja({
     const [emparejando, setEmparejando] = useState(false);
     const [mensajeDispositivo, setMensajeDispositivo] = useState('');
 
+    let estaOffline = false;
+    try { const ctx = useCaja(); estaOffline = ctx?.estaOffline ?? false; } catch (_) {}
+
     async function handleLogin(e) {
         e.preventDefault();
         if (typeof onLimpiarAlertas === 'function') onLimpiarAlertas();
+
+        if (estaOffline) {
+            onError?.('Sin conexión. El inicio de sesión requiere conexión al servidor. Si ya tenés sesión abierta, podés seguir cobrando ventas.');
+            return;
+        }
 
         try {
             setProcesando(true);

@@ -254,16 +254,22 @@ export default function CarritoVenta({
 
                 {/* Notificación de último ticket emitido */}
                 {ultimoTicket && (
-                    <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-950 space-y-1.5">
+                    <div className={`p-3.5 rounded-xl text-xs space-y-1.5 ${ultimoTicket.offline ? 'bg-amber-50 border border-amber-200 text-amber-950' : 'bg-emerald-50 border border-emerald-200 text-emerald-950'}`}>
                         <div className="font-semibold flex items-center gap-1.5">
-                            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                            <span>Último Ticket #{ultimoTicket.movimientoId}: Cobrado Bs {Number(ultimoTicket.montoTotal || 0).toFixed(2)} ({String(ultimoTicket.metodoPago || '').toUpperCase()})</span>
+                            <CheckCircle2 className={`w-4 h-4 shrink-0 ${ultimoTicket.offline ? 'text-amber-500' : 'text-emerald-600'}`} />
+                            <span>Último Ticket #{ultimoTicket.movimientoId}: Cobrado Bs {Number(ultimoTicket.monto || ultimoTicket.montoTotal || 0).toFixed(2)} ({String(ultimoTicket.metodoPago || '').toUpperCase()})</span>
                             {Number(ultimoTicket.descuento || 0) > 0 && (
                                 <span className="text-rose-600 font-bold ml-1">
                                     (-Bs {Number(ultimoTicket.descuento).toFixed(2)})
                                 </span>
                             )}
                         </div>
+                        {ultimoTicket.offline && (
+                            <div className="text-amber-700 font-medium flex items-center gap-1">
+                                <span>⚠</span>
+                                <span>Guardada localmente — se sincronizará cuando vuelva la conexión</span>
+                            </div>
+                        )}
                         {ultimoTicket.metodoPago === 'mixto' && (
                             <div className="text-slate-600 flex items-center gap-2 flex-wrap text-[11px]">
                                 <span>Desglose Mixto:</span>

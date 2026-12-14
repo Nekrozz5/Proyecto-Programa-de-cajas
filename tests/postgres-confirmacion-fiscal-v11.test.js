@@ -13,7 +13,7 @@ test('la confirmación fiscal es única, auditada y posterior a la solicitud en 
 }, async () => {
     await conBasesPostgres(['a', 'b'], async (pools) => {
         for (const [slug, pool] of Object.entries(pools)) {
-            assert.equal(await ejecutarMigracionesEnPool(pool), 12);
+            assert.equal(await ejecutarMigracionesEnPool(pool), 14);
             const tenantId = randomUUID();
             await pool.query(`INSERT INTO configuracion_negocio (id, regimen_tributario, emite_factura)
                 VALUES (1, 'regimen_general', 1)`);

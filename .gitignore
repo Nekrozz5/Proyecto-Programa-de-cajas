@@ -59,6 +59,7 @@ playwright-report/
 .codex/
 .claude/
 .cursor/
+.kiro/
 .sessions/
 .auth/
 playwright/.auth/

@@ -115,14 +115,53 @@ test('caracterización del consumo observable de registrarVentaCompleta', { time
                 assert.equal((await getQuery('SELECT stock_actual FROM insumos WHERE id = $1', [insumoReventa])).stock_actual, 6);
             });
 
+            const escaso = await inventario.crearInsumo('Escaso', 'unidades', 1, 2);
+            const recetaEscasa = (await catalogo.crearProductoConInsumos({ nombre: 'Receta escasa', precio: 5, tipoComposicion: 'receta', insumosReceta: [{ insumoId: escaso, cantidad: 1 }] })).id;
             await t.test('g) stock insuficiente conserva mensajes exactos', async () => {
-                const escaso = await inventario.crearInsumo('Escaso', 'unidades', 1, 2);
-                const recetaEscasa = (await catalogo.crearProductoConInsumos({ nombre: 'Receta escasa', precio: 5, tipoComposicion: 'receta', insumosReceta: [{ insumoId: escaso, cantidad: 1 }] })).id;
                 await assert.rejects(vender([{ productoId: recetaEscasa, cantidad: 2 }]), { message: 'Stock insuficiente de insumo "Escaso": se requieren 2 unidades pero solo hay 1 unidades en inventario.' });
                 await assert.rejects(
                     runQuery("INSERT INTO productos (nombre, precio, costo, tipo_inventario) VALUES ('Directo escaso', 5, 2, 'directo') RETURNING id"),
                     { code: '23514' }
                 );
+            });
+
+            await t.test('h) conflicto offline deja stock negativo y conserva la trazabilidad', async () => {
+                const claveVenta = randomUUID();
+                const fechaVenta = new Date(Date.now() - 60_000).toISOString();
+                const datosVenta = {
+                    cajaId, usuarioId, items: [{ productoId: recetaEscasa, cantidad: 2 }], metodoPago: 'qr',
+                    opcionesExtra: { claveVenta, origen_offline: true, created_at: fechaVenta }
+                };
+                const venta = await ventas.registrarVentaCompleta(datosVenta);
+                assert.equal(venta.stockInsuficiente, true);
+                assert.equal((await getQuery('SELECT stock_actual FROM insumos WHERE id = $1', [escaso])).stock_actual, -1);
+                assert.deepEqual(await consumos(venta.movimientoId), [{ insumo_id: escaso, cantidad: 2, costo_unitario: 2 }]);
+
+                const movimiento = await getQuery(
+                    'SELECT origen_offline, sincronizado_en, fecha_hora FROM movimientos WHERE id = $1',
+                    [venta.movimientoId]
+                );
+                assert.equal(movimiento.origen_offline, true);
+                assert.ok(movimiento.sincronizado_en instanceof Date);
+                assert.equal(movimiento.fecha_hora.toISOString(), fechaVenta);
+                assert.ok(movimiento.sincronizado_en >= movimiento.fecha_hora);
+
+                const ajuste = await getQuery(
+                    "SELECT cantidad, stock_resultante, observacion FROM movimientos_insumos WHERE movimiento_id = $1 AND tipo = 'ajuste_offline'",
+                    [venta.movimientoId]
+                );
+                assert.equal(ajuste.cantidad, -2);
+                assert.equal(ajuste.stock_resultante, -1);
+                assert.match(ajuste.observacion, /conflicto offline/i);
+
+                const repetida = await ventas.registrarVentaCompleta(datosVenta);
+                assert.equal(repetida.repetida, true);
+                assert.equal(repetida.movimientoId, venta.movimientoId);
+                assert.equal((await getQuery('SELECT stock_actual FROM insumos WHERE id = $1', [escaso])).stock_actual, -1);
+                await assert.rejects(vender([{ productoId: recetaEscasa, cantidad: 1 }]), /Stock insuficiente/);
+
+                await ventas.anularMovimientoConPermiso(usuarioId, venta.movimientoId, 'Anulación de conflicto offline');
+                assert.equal((await getQuery('SELECT stock_actual FROM insumos WHERE id = $1', [escaso])).stock_actual, 1);
             });
         });
     })

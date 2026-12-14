@@ -64,7 +64,9 @@ export async function registrarVentaAction(datos) {
             clienteCorreo: datos.clienteCorreo || null,
             clienteExcepcionIdentificacion: datos.clienteExcepcionIdentificacion || null,
             motivoDescuento: datos.motivoDescuento || null,
-            claveVenta: datos.claveVenta || null
+            claveVenta: datos.claveVenta || null,
+            origen_offline: datos.origen_offline === true,
+            created_at: datos.created_at || null
         };
 
         const resultado = await registrarVentaCompleta(

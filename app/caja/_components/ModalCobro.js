@@ -296,6 +296,36 @@ export default function ModalCobro({
 
             claveVentaRef.current ||= crypto.randomUUID();
             payload.claveVenta = claveVentaRef.current;
+
+            const estaOffline = contextCaja?.estaOffline ?? false;
+
+            if (estaOffline) {
+                // Sin conexión — guardar en IndexedDB y mostrar ticket local
+                const { guardarVentaPendiente } = await import('../_lib/offline-db');
+                const tenantId = usuarioActual?.tenantId;
+                if (!tenantId) throw new Error('No se puede guardar la venta: sesión sin negocio.');
+                await guardarVentaPendiente(tenantId, {
+                    ...payload,
+                    usuarioId: usuarioActual?.id,
+                    cajaId: Number(payload.cajaId),
+                    origen_offline: true
+                });
+                resetearFormularioCobro();
+                claveVentaRef.current = null;
+                onVentaExitosa?.({
+                    movimientoId: `offline-${payload.claveVenta.slice(0, 8)}`,
+                    monto: totalCarrito,
+                    cambio: Number(cambioQueSaleDeCaja) || 0,
+                    metodoPago: payload.metodoPago,
+                    tipoComprobante: payload.tipoComprobante,
+                    offline: true,
+                    claveVenta: payload.claveVenta
+                });
+                onClose?.();
+                return;
+            }
+
+            // Con conexión — flujo normal
             const res = await registrarVentaAction(payload);
             if (!res.ok) {
                 const esErrorSesion = res.status === 401 ||

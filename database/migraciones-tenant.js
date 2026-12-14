@@ -929,6 +929,30 @@ const migraciones = [
             FROM movimientos WHERE tipo = 'ingreso' AND tipo_comprobante = 'factura'
                 AND EXISTS (SELECT 1 FROM configuracion_negocio WHERE id = 1 AND emite_factura = 1);
         `
+    },
+    {
+        version: 13,
+        sql: `
+            ALTER TABLE movimientos
+                ADD COLUMN IF NOT EXISTS origen_offline BOOLEAN NOT NULL DEFAULT FALSE;
+            ALTER TABLE movimientos
+                ADD COLUMN IF NOT EXISTS sincronizado_en TIMESTAMPTZ;
+            COMMENT ON COLUMN movimientos.origen_offline IS
+                'TRUE si la venta fue registrada sin conexión y sincronizada después.';
+        `
+    },
+    {
+        version: 14,
+        sql: `
+            ALTER TABLE movimientos_insumos
+                ADD COLUMN IF NOT EXISTS observacion TEXT DEFAULT '';
+            ALTER TABLE movimientos_insumos
+                DROP CONSTRAINT movimientos_insumos_tipo_ck,
+                ADD CONSTRAINT movimientos_insumos_tipo_ck CHECK (tipo IN (
+                    'inventario_inicial', 'compra', 'consumo_venta', 'merma',
+                    'reingreso_anulacion', 'ajuste', 'reverso_compra', 'ajuste_offline'
+                ));
+        `
     }
 ];
 
