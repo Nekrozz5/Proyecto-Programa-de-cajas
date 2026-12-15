@@ -10,6 +10,8 @@ backups
 cdk.out
 test-results
 playwright-report
+.playwright-browsers
+scratch
 tests
 *.log
 *.pem

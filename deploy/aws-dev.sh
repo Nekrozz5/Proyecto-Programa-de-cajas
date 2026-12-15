@@ -165,7 +165,7 @@ ensure_image() {
   local tag=$1 result
   if result=$(aws ecr describe-images --repository-name "$ECR_REPOSITORY" \
     --image-ids "imageTag=$tag" 2>&1); then
-    printf 'La imagen %s ya existe en ECR (los tags son inmutables); si cambiaste código, sube la versión en package.json\n' "$tag"
+    printf 'La imagen %s ya existe en ECR (los tags son inmutables); si cambiaste el código o el Dockerfile, sube la versión en package.json\n' "$tag"
   elif [[ $result == *'(ImageNotFoundException)'* ]]; then
     bash deploy/push-ecr.sh "$tag" || die "No se pudo publicar la imagen $tag en ECR."
   else

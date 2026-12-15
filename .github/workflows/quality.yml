@@ -26,7 +26,7 @@ jobs:
         name: Leer la versión de Node.js del Dockerfile
         id: node
         run: |
-          version=$(sed -nE 's/^FROM node:([0-9]+\.[0-9]+\.[0-9]+)-bookworm-slim@sha256:[0-9a-f]{64} AS base$/\1/p' Dockerfile)
+          version=$(sed -nE 's/^FROM node:([0-9]+\.[0-9]+\.[0-9]+)-alpine[0-9]+\.[0-9]+@sha256:[0-9a-f]{64} AS base$/\1/p' Dockerfile)
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - &setup-node

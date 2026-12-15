@@ -29,7 +29,7 @@ scripts abortan sin usarlas mediante `deploy/lib/aws-guard.sh`.
 3. Abre la URL de prueba que muestra el script y prueba la aplicación.
 4. Al terminar, ejecuta `bash deploy/aws-dev.sh down`.
 
-Los tags de ECR son inmutables. Si hay código nuevo para desplegar, sube la versión en `package.json` antes de ejecutar `up`.
+Los tags de ECR son inmutables. Si cambia el código o el `Dockerfile`, sube la versión en `package.json` antes de ejecutar `up`. La imagen de ejecución usa Alpine y las tareas de ECS invocan los scripts con `node` directamente. Los comandos con `npm` se ejecutan desde WSL.
 
 El servicio de desarrollo configura `PG_POOL_MAX=3` por base operativa. El
 pool de `control_plane` admite hasta cinco conexiones por proceso. El comando

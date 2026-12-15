@@ -38,13 +38,13 @@ En la revisión del 13 de diciembre, `.git/hooks/` contenía solo ejemplos. No e
 
 ## Artefactos del build y escaneo de imagen
 
-El `Dockerfile` comparte una base Node.js Bookworm fijada por versión y digest entre `builder` y `runner`. Ambas etapas usan `npm ci` con `package-lock.json`. BuildKit verifica el SHA-256 de la clave PGDG y del paquete de certificados de RDS con `ADD --checksum` (sintaxis Dockerfile 1.6 o posterior).
+El `Dockerfile` fija por digest las imágenes de Node.js y Alpine. Mantén la misma rama de Alpine en ambas para que los módulos nativos usen la misma libc. Las etapas `builder` y `production-deps` usan `npm ci` con el mismo `package-lock.json`. La segunda omite las dependencias de desarrollo. El `runner` recibe el binario de Node y las dependencias de producción sin incluir los gestores de paquetes de Node.
 
-APT usa una instantánea fechada de Debian y versiones exactas de los tres paquetes del archivo PGDG. Verifica las firmas de ambos repositorios. La excepción de caducidad se limita al índice histórico de `bookworm-security`. Para incorporar parches, actualiza la fecha de la instantánea y revisa las versiones PGDG.
+APK instala los paquetes firmados de la rama de Alpine seleccionada, incluido el cliente PostgreSQL 16. Las revisiones pueden variar al reconstruir sin caché. BuildKit verifica el SHA-256 del paquete de certificados de RDS con `ADD --checksum`. La compilación comprueba que el usuario de ejecución pueda cargar Sharp y ejecutar `pg_dump` y `pg_restore`.
 
 **Grype container image** construye `runner` para `linux/amd64` y exporta la imagen por su ID local a `runner.tar` en el directorio temporal del job. Grype actualiza su base, registra su fecha y analiza ese archivo. **El job falla por hallazgos de severidad alta o crítica, incluso sin parche**, y también ante errores del escáner. Dependency-Check aplica su propio umbral CVSS 7 y actualiza los datos NVD desde el [feed del proyecto](https://github.com/dependency-check/DependencyCheck_Builder).
 
-Dependabot revisa semanalmente npm, las acciones fijadas por SHA y la base Docker. Quality y Dependency-Check leen la versión de Node.js del `Dockerfile`. Al actualizar imágenes de servicios y comandos de CI, revisa sus digests manualmente. Si rota la clave PGDG o el paquete de certificados, verifica la nueva descarga antes de reemplazar el SHA-256.
+Dependabot revisa semanalmente npm, las acciones fijadas por SHA y la base Docker. Quality y Dependency-Check leen la versión de Node.js del `Dockerfile`. Al actualizar imágenes de servicios y comandos de CI, revisa sus digests manualmente. Si rota el paquete de certificados, verifica la nueva descarga antes de reemplazar el SHA-256.
 
 Desde la raíz del repositorio, consulta el log de **Grype container image** para el último commit local. GitHub Actions solo incluye los cambios que ya llegaron a GitHub.
 
