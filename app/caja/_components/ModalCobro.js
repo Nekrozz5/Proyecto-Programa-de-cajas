@@ -22,6 +22,7 @@ import {
 } from 'lucide-react';
 import { PasswordInput } from '@/components/ui/password-input';
 import { crearPruebaDispositivo } from '../_lib/dispositivo-pos';
+import { guardarVentaPendiente } from '../_lib/offline-db';
 
 export default function ModalCobro({
     isOpen,
@@ -297,11 +298,10 @@ export default function ModalCobro({
             claveVentaRef.current ||= crypto.randomUUID();
             payload.claveVenta = claveVentaRef.current;
 
-            const estaOffline = contextCaja?.estaOffline ?? false;
+            const estaOffline = contextCaja?.estaOffline || !navigator.onLine;
 
             if (estaOffline) {
                 // Sin conexión — guardar en IndexedDB y mostrar ticket local
-                const { guardarVentaPendiente } = await import('../_lib/offline-db');
                 const tenantId = usuarioActual?.tenantId;
                 if (!tenantId) throw new Error('No se puede guardar la venta: sesión sin negocio.');
                 await guardarVentaPendiente(tenantId, {
@@ -398,11 +398,11 @@ export default function ModalCobro({
 
     return (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-150">
-            <div className="bg-white rounded-xl shadow-2xl border border-slate-200 max-w-[580px] w-full max-h-[92vh] flex flex-col overflow-hidden">
+            <div role="dialog" aria-modal="true" aria-labelledby="titulo-modal-cobro" className="bg-white rounded-xl shadow-2xl border border-slate-200 max-w-[580px] w-full max-h-[92vh] flex flex-col overflow-hidden">
                 {/* Cabecera del Modal */}
                 <div className="px-5 py-4 border-b border-slate-200 bg-slate-50 flex justify-between items-center shrink-0">
                     <div>
-                        <h3 className="text-lg font-bold text-slate-900 flex items-center gap-2">
+                        <h3 id="titulo-modal-cobro" className="text-lg font-bold text-slate-900 flex items-center gap-2">
                             <CreditCard className="w-5 h-5 text-sky-600" />
                             <span>Cobro y Salida de Cambio</span>
                         </h3>
@@ -484,7 +484,7 @@ export default function ModalCobro({
                                 ? (faltaDineroRecibido ? 'bg-rose-50/80 border-rose-400' : 'bg-emerald-50/80 border-emerald-500')
                                 : 'bg-slate-50 border-slate-300'
                         }`}>
-                            <div className={`text-xs font-bold uppercase tracking-wide ${
+                            <div id="etiqueta-cambio-caja" className={`text-xs font-bold uppercase tracking-wide ${
                                 (metodoPago === 'efectivo' || metodoPago === 'mixto')
                                     ? (faltaDineroRecibido ? 'text-rose-700' : 'text-emerald-700')
                                     : 'text-slate-500'
@@ -496,6 +496,7 @@ export default function ModalCobro({
                             {(metodoPago === 'efectivo' || metodoPago === 'mixto') ? (
                                 <input
                                     type="number"
+                                    aria-labelledby="etiqueta-cambio-caja"
                                     step="0.01"
                                     min="0"
                                     placeholder="0.00"

@@ -28,13 +28,43 @@
 const { randomBytes, randomInt } = require('node:crypto');
 const { cerrarPoolsPostgres, obtenerPool } = require('../database/postgres');
 const { ejecutarMigracionesEnPool } = require('../database/migraciones-tenant');
-const { cifrarPasswordSmtp } = require('../server/lib/cifrado-smtp');
+const { cifrarPasswordSmtp, obtenerClaveSmtp } = require('../server/lib/cifrado-smtp');
+const { validarPoliticaPin } = require('../server/repositories/auth.repo');
 const { obtenerTenantPorSlug, obtenerPoolTenant } = require('../server/tenancy/tenant-registry');
+const { validarDatabaseUrl } = require('../server/tenancy/secrets-manager-resolver');
 const { runQuery: run, getQuery: get, allQuery: all,
     ejecutarConContextoTenant } = require('../server/repositories/db');
 const queries = require('../server/queries');
 
 class ErrorSeed extends Error {}
+
+function validarCredencialSeed(variable, valor, rol) {
+    try {
+        validarPoliticaPin(valor, rol);
+    } catch (error) {
+        throw new ErrorSeed(`Revisa ${variable}. ${error.message}`);
+    }
+}
+
+function validarConfiguracionFixture({ password, pin }, prefijo) {
+    validarCredencialSeed(`${prefijo}_SEED_PASSWORD`, password, 'propietario');
+    validarCredencialSeed(`${prefijo}_SEED_PIN`, pin, 'user');
+    try {
+        obtenerClaveSmtp();
+    } catch (error) {
+        throw new ErrorSeed(error.message);
+    }
+}
+
+function validarUrlControlSeed() {
+    try {
+        const valor = validarDatabaseUrl(process.env.CONTROL_DATABASE_URL);
+        if (new URL(valor).pathname.length > 1) return valor;
+    } catch {
+        // Usa el mismo diagnóstico para una URL ausente o inválida.
+    }
+    throw new ErrorSeed('CONTROL_DATABASE_URL debe indicar una URL PostgreSQL con el nombre de la base de control.');
+}
 
 async function cargarDatos({ tenantId, password, pin }) {
     // Las tablas del fixture se cargan desde un estado inicial, sin borrar datos.
@@ -1204,14 +1234,16 @@ async function cargarDatos({ tenantId, password, pin }) {
 async function sembrarCafeteria({
     slug = 'cafeteria',
     password = process.env.CAFETERIA_SEED_PASSWORD,
-    pin = process.env.CAFETERIA_SEED_PIN
+    pin = process.env.CAFETERIA_SEED_PIN,
+    prefijo = 'CAFETERIA'
 } = {}) {
-    if (!password || !pin) {
-        throw new ErrorSeed('Configura CAFETERIA_SEED_PASSWORD y CAFETERIA_SEED_PIN para cargar el fixture.');
-    }
+    validarConfiguracionFixture({ password, pin }, prefijo);
+    validarUrlControlSeed();
     const tenant = await obtenerTenantPorSlug(slug);
     if (!tenant) throw new ErrorSeed(`El tenant ${slug} debe estar registrado y activo.`);
-    const pool = await obtenerPoolTenant(tenant);
+    const pool = await obtenerPoolTenant(tenant).catch((error) => {
+        throw new ErrorSeed(`Comprueba la conexión operativa de ${slug} en TENANT_DATABASE_URLS_JSON.`, { cause: error });
+    });
     if (pool === obtenerPool(process.env.CONTROL_DATABASE_URL)) {
         throw new ErrorSeed('El fixture requiere una base operativa separada del registro de control.');
     }
@@ -1242,4 +1274,4 @@ if (require.main === module) {
         });
 }
 
-module.exports = { cargarDatos, sembrarCafeteria };
+module.exports = { cargarDatos, sembrarCafeteria, validarConfiguracionFixture, validarUrlControlSeed };

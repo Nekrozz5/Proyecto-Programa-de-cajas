@@ -401,7 +401,7 @@ export default function TabConfigFiscal({
                                     )}
                                 </div>
                                 <span className="text-slate-600">
-                                    Habilita la opción de entrega por mototaxi en caja, solicitando datos del cliente, teléfono y dirección con registro de respaldo fiscal e ingreso a caja física.
+                                    Habilita los cobros de pedidos por mototaxi. Puedes registrar el nombre del cliente, el teléfono y la dirección de entrega.
                                 </span>
                             </div>
                         </label>

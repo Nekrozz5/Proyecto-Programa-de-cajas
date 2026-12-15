@@ -13,7 +13,7 @@ Cuando exista el primer NIT, retomar en este orden:
 
 ## Activación
 
-La v12 es aditiva y se incorpora al historial común de cada base operativa. Todos los negocios existentes y nuevos reciben el esquema; `proveedor_fiscal_habilitado` inicia en `false`. Los negocios sin facturación mantienen sus recibos internos y no generan solicitudes ni tráfico al proveedor.
+La v12 forma parte del esquema común. El ejecutor aplica todas las migraciones pendientes hasta [v14](VENTAS_OFFLINE.md#inventario-y-migraciones). Comprueba el historial de cada base operativa para conocer su versión aplicada. El indicador `proveedor_fiscal_habilitado` inicia en `false`. Los negocios sin facturación mantienen sus recibos internos y no generan solicitudes ni tráfico al proveedor.
 
 La clave de Factura.bo se guarda exclusivamente como secreto de servidor en `FACTURABO_TENANTS_JSON`, un objeto indexado por el UUID de cada tenant. Ejemplo de estructura **sin claves reales**:
 
@@ -29,7 +29,19 @@ Para rehacer exclusivamente esa base local, el script `scripts/recrear-cafeteria
 
 CI se envía como tipo 1 y NIT como tipo 5. El flujo no envía `0`, `S/N` ni `99001` como sustitutos. Las solicitudes con excepción permanecen pendientes: falta confirmación escrita del mapeo permitido y prueba conectada al SIAT piloto, en particular para Bs1.000 o menos. Un importe mayor sin identidad válida jamás se envía. El entorno `mock` del proveedor no valida esta regla fiscal.
 
-La venta y la solicitud fiscal nacen en una sola transacción. La llamada HTTP ocurre después del commit. Cada venta del formulario lleva una clave UUID reutilizada si el cliente repite el envío; la base serializa esa clave y retorna la venta existente. La solicitud conserva otra clave de idempotencia para el proveedor. Ante timeout, 409 o error 5xx queda `incierta`. Antes de reemitir se consulta el historial; se usa la misma clave solo dentro de la ventana conservadora de 29 días. Después se exige conciliación manual. La respuesta incompleta o con monto distinto no confirma la factura. El número y CUF de la venta solo se escriben mediante la transición auditada de v11, junto con el estado de la solicitud. La anulación fiscal se registra aparte de la anulación interna.
+## Emisión, conciliación y anulación
+
+La venta y la solicitud fiscal nacen en una sola transacción. La llamada HTTP ocurre después del commit. Cada venta del formulario lleva una clave UUID reutilizada si el cliente repite el envío. La base serializa esa clave y retorna la venta existente. La solicitud conserva otra clave de idempotencia para el proveedor. Después de consultar la cuenta se vuelve a leer el estado de la solicitud bajo bloqueo, antes de registrar el intento. Así se detecta si otra emisión terminó mientras se esperaba la cuenta.
+
+- Ante timeout, HTTP 409, 5xx o una respuesta ilegible, la solicitud queda `incierta`. Un rechazo explícito del proveedor fuera de esos casos queda `rechazada`.
+- Para reintentar se consulta el CUF conocido o se busca la clave en el historial. Una coincidencia única con CUF permite consultar el detalle. Si la consulta falla, el CUF se conserva en la solicitud. Un historial fallido, ambiguo o sin datos suficientes para descartar una coincidencia requiere conciliación.
+- Solo se repite el POST con la misma clave si la búsqueda válida no encontró coincidencias y han pasado como máximo 29 días desde `intentos_fiscales.creado_en` del primer intento de emisión. El tiempo en `pendiente` anterior al primer intento queda fuera del cálculo. `ultimo_intento` registra actividad y no reinicia la ventana. Superado el límite se exige conciliación manual antes de reemitir. Sigue siendo posible recuperar una emisión existente por consulta.
+- Los subtotales y el total se comparan en centavos, sin tolerar diferencias de un centavo. La cantidad y el precio unitario mantienen su precisión admitida. Para confirmar se exige estado `EMITIDA`, CUF, número, fecha válida, importe coincidente y ámbito del emisor acorde al negocio. El NIT de la cuenta no suple el de la factura. La transición auditada de v11 escribe la identidad del movimiento junto con la confirmación de la solicitud.
+- La anulación fiscal tiene su propio ajuste y clave. Si queda incierta, el reintento consulta el CUF sin repetir la anulación. El estado de la venta interna y el de la factura se modifican de forma independiente.
+
+## Alcance de las pruebas del 15 de diciembre de 2026
+
+Las [unitarias y la integración PostgreSQL](PRUEBAS.md#facturación-v12-sin-conexión-al-proveedor) usan dobles HTTP y documentos sintéticos. Se comprobaron las transiciones locales y el aislamiento de bases temporales, incluidos los recorridos `simulada` y `emitida`. El sandbox remoto `mock`, el SIAT piloto y producción quedaron fuera de la ejecución. Estas pruebas no acreditan cumplimiento tributario ni homologación.
 
 ## Antes de aplicar la v12
 
@@ -41,9 +53,10 @@ La venta y la solicitud fiscal nacen en una sola transacción. La llamada HTTP o
 ## Validación pendiente para cerrar la tarjeta
 
 - Obtener de Factura.bo prueba conectada al SIAT piloto y confirmación escrita para CI, falta excepcional de datos y rechazo de `0`/`99001` improcedentes. El `mock` ya aceptó valores incompatibles con las reglas fiscales, así que no sirve como evidencia.
-- Confirmar en respuestas reales de emisión y consulta el ámbito del emisor, fecha, monto e IVA. Si faltan datos, la solicitud permanece incierta y el IVA externo queda sin comparar; el administrador ve el estado y el paquete mensual lo expone.
-- Homologar el contrato de pago mixto y líneas con modificadores/descuentos. Se mantienen pendientes hasta que el total enviado concilie con la venta.
+- Confirmar en respuestas reales de emisión y consulta el ámbito del emisor, fecha, monto e IVA. Si falta el ámbito, la fecha o el monto, la solicitud queda `incierta`. Si solo faltan el IVA y su base imponible, se puede confirmar la emisión y los campos `iva_proveedor` e `iva_diferencia` quedan nulos.
+- Homologar el contrato de pago mixto y las líneas con modificadores o descuentos. El pago mixto queda pendiente incluso si el total concilia. En efectivo y QR se admite un descuento adicional cuando los subtotales y el total neto concilian en centavos.
 - Completar y validar notas de crédito/débito contra la factura original y el sector fiscal aplicable antes de habilitarlas en la UI. La v12 ya reserva una tabla enlazada para estos ajustes.
-- Ejecutar las pruebas PostgreSQL, compilación y verificación en dos tenants cuando el usuario lo solicite. Solo se reconstruyó y verificó `cafeteria` en PostgreSQL local; no se ejecutaron las suites ni la compilación.
+- Verificar con el proveedor qué claves devuelve el historial, su paginación y la vigencia real de la idempotencia. El adaptador consulta hasta 100 entradas y los 29 días son un límite conservador local.
+- El 15 de diciembre de 2026 pasó `npm run build` en local. Siguen pendientes las pruebas de despliegue y restauración en copias de dos negocios. Las pruebas locales usaron bases temporales creadas desde cero.
 
 Referencias del proveedor: [guía de Factura.bo](https://api.factura.bo/guia), [contrato OpenAPI del sandbox](https://apisandbox.factura.bo/openapi.json).

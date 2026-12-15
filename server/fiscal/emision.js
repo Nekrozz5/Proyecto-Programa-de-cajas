@@ -27,6 +27,29 @@ function permiteMockLocal(credenciales) {
     } catch { return false; }
 }
 
+// Solo importes finales. Un valor ausente o con fracciones de centavo nunca concilia.
+function centavos(valor) {
+    if (typeof valor !== 'string' && !Number.isFinite(valor)) return NaN;
+    const partes = /^([+-]?\d+)(?:\.(\d{1,2})0*)?$/.exec(String(valor).trim());
+    if (!partes) return NaN;
+    const entero = Number(partes[1] + (partes[2] || '').padEnd(2, '0'));
+    return Number.isSafeInteger(entero) ? entero : NaN;
+}
+
+function identificadorFiscal(valor) {
+    if (typeof valor !== 'string' && !Number.isSafeInteger(valor)) return '';
+    const texto = String(valor).trim();
+    return texto === '0' ? '' : texto;
+}
+
+// La emisión y la consulta pueden aportar campos distintos. Ninguna debe contradecir al negocio.
+function contradiceEmisor(dato, config) {
+    const distinto = (valor, esperado) => valor != null && String(valor).trim() !== String(esperado).trim();
+    return distinto(dato.nit_emisor, config.nit_negocio) || distinto(dato.emisor?.nit, config.nit_negocio)
+        || distinto(dato.sucursal, config.sucursal_fiscal) || distinto(dato.emisor?.sucursal, config.sucursal_fiscal)
+        || distinto(dato.punto_venta, config.punto_venta_fiscal) || distinto(dato.emisor?.punto_venta, config.punto_venta_fiscal);
+}
+
 function construirFactura(venta, lineas, config) {
     if (!['NIT', 'CI'].includes(venta.cliente_tipo_documento)) {
         throw new Error('La identificación excepcional exige validación escrita del proveedor y SIAT piloto.');
@@ -38,14 +61,15 @@ function construirFactura(venta, lineas, config) {
     if (!lineas.length || lineas.some((linea) => !linea.codigo_sin || !linea.unidad_medida_sin || !linea.codigo_producto_fiscal
         || !Number.isFinite(Number(linea.cantidad)) || Number(linea.cantidad) <= 0
         || Math.abs(Number(linea.cantidad) - redondear2(Number(linea.cantidad))) > 0.00001
-        || Math.abs(Number(linea.subtotal) - redondear2(Number(linea.cantidad) * Number(linea.precio_unitario))) > 0.01)) {
+        || !Number.isFinite(Number(linea.precio_unitario))
+        || centavos(linea.subtotal) !== centavos(redondear2(Number(linea.cantidad) * Number(linea.precio_unitario))))) {
         throw new Error('Configure código de producto, código SIN y unidad SIN de cada producto vendido.');
     }
     if (!['efectivo', 'qr'].includes(venta.metodo_pago)) {
         throw new Error('El método de pago fiscal de esta venta requiere homologación con el proveedor.');
     }
-    const suma = redondear2(lineas.reduce((total, linea) => total + Number(linea.subtotal), 0) - Number(venta.descuento_total || 0));
-    if (Math.abs(suma - Number(venta.monto)) > 0.01) {
+    const suma = lineas.reduce((total, linea) => total + centavos(linea.subtotal), 0);
+    if (suma - centavos(venta.descuento_total ?? 0) !== centavos(venta.monto)) {
         throw new Error('El detalle fiscal no concilia con el total de la venta.');
     }
     return {
@@ -76,17 +100,18 @@ async function obtenerSolicitud(movimientoId) {
         WHERE s.movimiento_id = $1`, [movimientoId]);
 }
 
-async function registrarResultado(solicitudId, intentoId, estado, detalle, http = null) {
+async function registrarResultado(solicitudId, intentoId, estado, detalle, http = null, cuf = null) {
     await enTransaccion(async () => {
         await runQuery(`UPDATE solicitudes_fiscales SET estado = $2, ultimo_error = $3,
-            bloqueo_hasta = NULL, actualizado_en = now() WHERE id = $1`, [solicitudId, estado, detalle]);
+            cuf = COALESCE(cuf, $4), bloqueo_hasta = NULL, actualizado_en = now() WHERE id = $1`,
+        [solicitudId, estado, detalle, cuf]);
         await runQuery(`UPDATE intentos_fiscales SET resultado = $2, detalle = $3,
             codigo_http = $4, terminado_en = now() WHERE id = $1`,
         [intentoId, estado === 'rechazada' ? 'rechazado' : 'incierto', detalle, http]);
     });
 }
 
-async function procesarSolicitudFiscal(movimientoId) {
+async function procesarSolicitudFiscal(movimientoId, { fetchImpl } = {}) {
     const config = await getQuery('SELECT * FROM configuracion_negocio WHERE id = 1');
     if (!config || Number(config.emite_factura) !== 1 || config.regimen_tributario !== 'regimen_general') {
         return { estado: 'sin_facturacion' };
@@ -118,7 +143,7 @@ async function procesarSolicitudFiscal(movimientoId) {
     try { factura = construirFactura(solicitud, lineas, config); }
     catch (error) { return { estado: 'pendiente', motivo: error.message }; }
 
-    const proveedor = crearFacturaBo(credenciales);
+    const proveedor = crearFacturaBo({ ...credenciales, fetchImpl });
     const cuenta = await proveedor.cuenta().catch(() => null);
     const nitCuenta = String(cuenta?.datos?.nit || cuenta?.datos?.nit_empresa || '').trim();
     if (!cuenta?.ok || !nitCuenta || nitCuenta !== String(config.nit_negocio).trim()) {
@@ -130,48 +155,68 @@ async function procesarSolicitudFiscal(movimientoId) {
         return { estado: 'pendiente', motivo: 'La cuenta del proveedor no está conectada al SIAT piloto o real.' };
     }
 
-    const intento = await enTransaccion(async () => {
-        const reclamo = await getQuery(`UPDATE solicitudes_fiscales SET estado = 'incierta',
-            bloqueo_hasta = now() + interval '60 seconds', ultimo_intento = now(), actualizado_en = now()
+    const reclamo = await enTransaccion(async () => {
+        // La cuenta se consultó fuera de la transacción. Otro proceso pudo terminar en ese lapso.
+        const previa = await getQuery(`SELECT estado, cuf FROM solicitudes_fiscales
             WHERE id = $1 AND estado IN ('pendiente', 'incierta', 'rechazada')
-              AND (bloqueo_hasta IS NULL OR bloqueo_hasta < now())
-            RETURNING id, estado, idempotencia, cuf, ultimo_intento`, [solicitud.id]);
-        if (!reclamo) return null;
+              AND (bloqueo_hasta IS NULL OR bloqueo_hasta < now()) FOR UPDATE`, [solicitud.id]);
+        if (!previa) return null;
+        await runQuery(`UPDATE solicitudes_fiscales SET estado = 'incierta',
+            bloqueo_hasta = now() + interval '60 seconds', ultimo_intento = now(), actualizado_en = now()
+            WHERE id = $1`, [solicitud.id]);
         const creado = await getQuery(`INSERT INTO intentos_fiscales
             (solicitud_id, operacion, idempotencia, resultado)
             VALUES ($1, 'emitir', $2, 'iniciado') RETURNING id`, [solicitud.id, solicitud.idempotencia]);
-        return creado.id;
+        return { ...previa, intento: creado.id };
     });
-    if (!intento) return { estado: 'incierta', motivo: 'Otra emisión está en curso.' };
+    if (!reclamo) return { estado: 'incierta', motivo: 'Otra emisión está en curso.' };
+    const { intento } = reclamo;
 
-    // Un timeout previo puede haber emitido la factura. Consultar antes de repetir.
-    if (solicitud.estado === 'incierta' || solicitud.estado === 'rechazada') {
-        if (solicitud.cuf) {
-            const consultaCuf = await proveedor.consultar(solicitud.cuf).catch(() => null);
-            if (consultaCuf?.ok) return simulacion
-                ? guardarSimulacion(solicitud, intento, consultaCuf)
-                : guardarEmision(solicitud, intento, consultaCuf, nitCuenta);
+    const guardar = (respuesta) => simulacion
+        ? guardarSimulacion(solicitud, intento, respuesta)
+        : guardarEmision(solicitud, intento, respuesta, config);
+
+    async function requerirConciliacion(cuf = null, http = null) {
+        const motivo = 'Conciliación requerida antes de reemitir.';
+        await registrarResultado(solicitud.id, intento, 'incierta', motivo, http, cuf);
+        return { estado: 'incierta', motivo };
+    }
+
+    // Solo un historial válido sin coincidencias permite volver a enviar.
+    if (reclamo.estado === 'incierta' || reclamo.estado === 'rechazada') {
+        let cuf = reclamo.cuf;
+        if (!cuf) {
+            const historial = await proveedor.historial().catch(() => null);
+            const lista = Array.isArray(historial?.datos) ? historial.datos : historial?.datos?.facturas;
+            if (!historial?.ok || !Array.isArray(lista)) return requerirConciliacion();
+
+            const coincidencias = lista.filter((item) => item?.idempotency_key === solicitud.idempotencia ||
+                item?.idempotencia === solicitud.idempotencia);
+            if (coincidencias.length) {
+                cuf = identificadorFiscal(coincidencias[0].cuf);
+                if (!cuf || coincidencias.length > 1) return requerirConciliacion();
+            } else if (lista.some((item) => !item?.idempotency_key && !item?.idempotencia)) {
+                return requerirConciliacion();
+            }
         }
-        const historial = await proveedor.historial().catch(() => null);
-        const lista = Array.isArray(historial?.datos) ? historial.datos : historial?.datos?.facturas || [];
-        const encontrada = lista.find((item) => item.idempotency_key === solicitud.idempotencia ||
-            item.idempotencia === solicitud.idempotencia);
-        if (encontrada?.cuf) {
-            const consulta = await proveedor.consultar(encontrada.cuf).catch(() => null);
-            if (consulta?.ok) return simulacion
-                ? guardarSimulacion(solicitud, intento, consulta)
-                : guardarEmision(solicitud, intento, consulta, nitCuenta);
+        if (cuf) {
+            const consulta = await proveedor.consultar(cuf).catch(() => null);
+            if (!consulta?.ok || identificadorFiscal(consulta.datos?.cuf) !== cuf) {
+                return requerirConciliacion(cuf, consulta?.http);
+            }
+            return guardar(consulta);
         }
-        if (!historial?.ok || Date.now() - new Date(solicitud.ultimo_intento).getTime() > 29 * 86400000) {
-            await registrarResultado(solicitud.id, intento, 'incierta', 'Conciliación requerida antes de reemitir.');
-            return { estado: 'incierta', motivo: 'Conciliación requerida antes de reemitir.' };
-        }
+        // ultimo_intento cambia incluso al conciliar. La clave conserva la fecha del primer envío.
+        const primero = await getQuery(`SELECT creado_en FROM intentos_fiscales
+            WHERE solicitud_id = $1 AND operacion = 'emitir' ORDER BY id LIMIT 1`, [solicitud.id]);
+        if (Date.now() - primero.creado_en.getTime() > 29 * 86400000) return requerirConciliacion();
     }
 
     let respuesta;
     try { respuesta = await proveedor.emitir(factura, solicitud.idempotencia); }
     catch { respuesta = null; }
-    if (!respuesta || respuesta.http === 409 || respuesta.http >= 500) {
+    if (!respuesta || respuesta.http === 409 || respuesta.http >= 500 ||
+        (!respuesta.ok && !respuesta.rechazoExplicito)) {
         await registrarResultado(solicitud.id, intento, 'incierta', 'Resultado externo incierto; consultar antes de reintentar.', respuesta?.http);
         return { estado: 'incierta' };
     }
@@ -179,21 +224,27 @@ async function procesarSolicitudFiscal(movimientoId) {
         await registrarResultado(solicitud.id, intento, 'rechazada', respuesta.error, respuesta.http);
         return { estado: 'rechazada', motivo: respuesta.error };
     }
-    const detalle = await proveedor.consultar(respuesta.datos?.cuf).catch(() => null);
-    const completa = detalle?.ok ? { ...respuesta, datos: { ...respuesta.datos, ...detalle.datos } } : respuesta;
-    return simulacion
-        ? guardarSimulacion(solicitud, intento, completa)
-        : guardarEmision(solicitud, intento, completa, nitCuenta);
+    const cuf = identificadorFiscal(respuesta.datos?.cuf);
+    const detalle = cuf && await proveedor.consultar(cuf).catch(() => null);
+    if (!detalle?.ok) return guardar(respuesta);
+    if (detalle.datos?.cuf != null && identificadorFiscal(detalle.datos.cuf) !== cuf) {
+        return requerirConciliacion(cuf, detalle.http);
+    }
+    const datos = respuesta.datos;
+    if ((datos.monto_total != null && centavos(datos.monto_total) !== centavos(solicitud.monto)) ||
+        (!simulacion && contradiceEmisor(datos, config))) {
+        return requerirConciliacion(cuf, respuesta.http);
+    }
+    return guardar({ ...respuesta, datos: { ...datos, ...detalle.datos } });
 }
 
 async function guardarSimulacion(solicitud, intentoId, respuesta) {
     const dato = respuesta.datos || {};
-    const cuf = String(dato.cuf || '').trim();
-    const numero = String(dato.numero_factura || '').trim();
-    const monto = Number(dato.monto_total);
-    if (dato.estado !== 'EMITIDA' || !cuf || !numero || !Number.isFinite(monto) ||
-        Math.abs(monto - Number(solicitud.monto)) > 0.01) {
-        await registrarResultado(solicitud.id, intentoId, 'incierta', 'Respuesta mock incompleta o importe distinto.', respuesta.http);
+    const cuf = identificadorFiscal(dato.cuf);
+    const numero = identificadorFiscal(dato.numero_factura);
+    const monto = centavos(dato.monto_total);
+    if (dato.estado !== 'EMITIDA' || !cuf || !numero || monto !== centavos(solicitud.monto)) {
+        await registrarResultado(solicitud.id, intentoId, 'incierta', 'Respuesta mock incompleta o importe distinto.', respuesta.http, cuf || null);
         return { estado: 'incierta', motivo: 'La simulación requiere conciliación.' };
     }
     const ivaDato = dato.iva_monto ?? dato.monto_iva;
@@ -207,7 +258,7 @@ async function guardarSimulacion(solicitud, intentoId, respuesta) {
             actualizado_en = now() WHERE id = $1`,
         [solicitud.id, dato.id == null ? null : String(dato.id), cuf, numero,
             dato.fecha_emision || null, dato.url_publica || dato.url_pdf || null,
-            monto, Number.isFinite(iva) ? iva : null,
+            monto / 100, Number.isFinite(iva) ? iva : null,
             Number.isFinite(iva) ? redondear2(iva - Number(solicitud.iva_monto)) : null]);
         await runQuery(`UPDATE intentos_fiscales SET resultado = 'confirmado', codigo_http = $2,
             detalle = 'Simulación mock; sin valor fiscal', terminado_en = now() WHERE id = $1`,
@@ -217,21 +268,23 @@ async function guardarSimulacion(solicitud, intentoId, respuesta) {
         motivo: 'Documento de prueba del sandbox; no es factura fiscal.' };
 }
 
-async function guardarEmision(solicitud, intentoId, respuesta, nitCuenta) {
+async function guardarEmision(solicitud, intentoId, respuesta, config) {
     const dato = respuesta.datos || {};
-    const cuf = String(dato.cuf || '').trim();
-    const numero = String(dato.numero_factura || '').trim();
+    const cuf = identificadorFiscal(dato.cuf);
+    const numero = identificadorFiscal(dato.numero_factura);
     const fecha = dato.fecha_emision;
-    const nit = String(dato.nit_emisor || dato.emisor?.nit || nitCuenta || '').trim();
+    const nit = identificadorFiscal(dato.nit_emisor ?? dato.emisor?.nit);
     const sucursal = dato.emisor?.sucursal ?? dato.sucursal;
     const punto = dato.emisor?.punto_venta ?? dato.punto_venta;
-    const ambito = nit && sucursal != null && punto != null ? `${nit}:${sucursal}:${punto}` : '';
-    const monto = Number(dato.monto_total);
+    const ambito = nit && sucursal != null && punto != null && !contradiceEmisor(dato, config)
+        ? `${nit}:${config.sucursal_fiscal}:${config.punto_venta_fiscal}` : '';
+    const monto = centavos(dato.monto_total);
     const ivaDato = dato.iva_monto ?? dato.monto_iva ??
         (dato.monto_total_sujeto_iva != null ? redondear2(Number(dato.monto_total_sujeto_iva) * 0.13) : null);
     const iva = ivaDato == null ? null : Number(ivaDato);
-    if (dato.estado !== 'EMITIDA' || !cuf || !numero || !ambito || !fecha ||
-        !Number.isFinite(monto) || Math.abs(monto - Number(solicitud.monto)) > 0.01 ||
+    if (dato.estado !== 'EMITIDA' || !cuf || !numero || !ambito ||
+        typeof fecha !== 'string' || !Number.isFinite(Date.parse(fecha)) ||
+        monto !== centavos(solicitud.monto) ||
         (iva !== null && !Number.isFinite(iva))) {
         await enTransaccion(async () => {
             await runQuery(`UPDATE solicitudes_fiscales SET cuf = COALESCE(NULLIF($2, ''), cuf),
@@ -240,7 +293,7 @@ async function guardarEmision(solicitud, intentoId, respuesta, nitCuenta) {
                 estado_proveedor = $5, url_comprobante = COALESCE($6, url_comprobante),
                 monto_proveedor = $7, iva_proveedor = $8, actualizado_en = now()
                 WHERE id = $1`, [solicitud.id, cuf, numero, ambito, dato.estado || null,
-                dato.url_publica || dato.url_pdf || null, Number.isFinite(monto) ? monto : null,
+                dato.url_publica || dato.url_pdf || null, Number.isFinite(monto) ? monto / 100 : null,
                 Number.isFinite(iva) ? iva : null]);
         });
         await registrarResultado(solicitud.id, intentoId, 'incierta', 'Respuesta incompleta o importe distinto: requiere conciliación.', respuesta.http);
@@ -255,7 +308,7 @@ async function guardarEmision(solicitud, intentoId, respuesta, nitCuenta) {
             iva_proveedor = $10, iva_diferencia = $11, ultimo_error = NULL,
             bloqueo_hasta = NULL, actualizado_en = now() WHERE id = $1`,
         [solicitud.id, String(dato.id || ''), dato.estado, cuf, numero, ambito, fecha,
-            dato.url_publica || dato.url_pdf || null, monto, iva,
+            dato.url_publica || dato.url_pdf || null, monto / 100, iva,
             iva == null ? null : redondear2(iva - Number(solicitud.iva_monto))]);
         await runQuery(`UPDATE intentos_fiscales SET resultado = 'confirmado', codigo_http = $2,
             terminado_en = now() WHERE id = $1`, [intentoId, respuesta.http]);
@@ -263,7 +316,7 @@ async function guardarEmision(solicitud, intentoId, respuesta, nitCuenta) {
     return { estado: 'emitida', cuf, numeroFiscal: numero, urlComprobante: dato.url_publica || dato.url_pdf || null };
 }
 
-async function anularFacturaFiscal(movimientoId, motivo) {
+async function anularFacturaFiscal(movimientoId, motivo, { fetchImpl } = {}) {
     const codigo = Number(motivo);
     if (![1, 2, 3, 4].includes(codigo)) throw new Error('Motivo de anulación fiscal inválido.');
     const config = await getQuery('SELECT * FROM configuracion_negocio WHERE id = 1');
@@ -276,8 +329,12 @@ async function anularFacturaFiscal(movimientoId, motivo) {
     }
     const credenciales = credencialesTenant();
     if (!credenciales) throw new Error('Falta la clave fiscal propia del negocio.');
-    const proveedor = crearFacturaBo(credenciales);
+    const proveedor = crearFacturaBo({ ...credenciales, fetchImpl });
     const ajuste = await enTransaccion(async () => {
+        // Antes del primer ajuste no hay ninguna fila de ajustes_fiscales que se pueda bloquear.
+        const reserva = await getQuery(`SELECT id FROM solicitudes_fiscales
+            WHERE id = $1 FOR UPDATE SKIP LOCKED`, [solicitud.id]);
+        if (!reserva) return null;
         const existente = await getQuery(`SELECT * FROM ajustes_fiscales
             WHERE solicitud_id = $1 AND tipo = 'anulacion' AND estado IN ('pendiente', 'incierta', 'emitida')
             ORDER BY id DESC LIMIT 1 FOR UPDATE`, [solicitud.id]);
@@ -285,29 +342,22 @@ async function anularFacturaFiscal(movimientoId, motivo) {
         return getQuery(`INSERT INTO ajustes_fiscales (solicitud_id, tipo, idempotencia, motivo)
             VALUES ($1, 'anulacion', $2, $3) RETURNING *`, [solicitud.id, randomUUID(), String(codigo)]);
     });
+    if (!ajuste) return { estado: 'incierta', motivo: 'Otra anulación está en curso.' };
     if (ajuste.estado === 'emitida') return { estado: 'anulada' };
-    if (ajuste.estado === 'incierta') {
-        const consulta = await proveedor.consultar(solicitud.cuf).catch(() => null);
-        if (consulta?.ok && consulta.datos?.estado === 'ANULADA') {
-            await enTransaccion(async () => {
-                await runQuery(`UPDATE ajustes_fiscales SET estado = 'emitida', actualizado_en = now()
-                    WHERE id = $1`, [ajuste.id]);
-                await runQuery(`UPDATE solicitudes_fiscales SET estado = 'anulada', estado_proveedor = 'ANULADA',
-                    actualizado_en = now() WHERE id = $1`, [solicitud.id]);
-            });
-            return { estado: 'anulada' };
-        }
-        return { estado: 'incierta', motivo: 'La anulación requiere conciliación con el proveedor.' };
+    if (ajuste.estado === 'pendiente') {
+        const reclamo = await enTransaccion(() => getQuery(`UPDATE ajustes_fiscales
+            SET estado = 'incierta', actualizado_en = now()
+            WHERE id = $1 AND estado = 'pendiente' RETURNING id`, [ajuste.id]));
+        if (!reclamo) return { estado: 'incierta', motivo: 'Otra anulación está en curso.' };
+        const respuesta = await proveedor.anular(solicitud.cuf, codigo, ajuste.idempotencia).catch(() => null);
+        if (!respuesta?.ok) return { estado: 'incierta', motivo: 'Consultar la anulación antes de reintentar.' };
     }
-    const reclamo = await enTransaccion(() => getQuery(`UPDATE ajustes_fiscales
-        SET estado = 'incierta', actualizado_en = now()
-        WHERE id = $1 AND estado = 'pendiente' RETURNING id`, [ajuste.id]));
-    if (!reclamo) return { estado: 'incierta', motivo: 'Otra anulación está en curso.' };
-    const respuesta = await proveedor.anular(solicitud.cuf, codigo, ajuste.idempotencia).catch(() => null);
-    if (!respuesta?.ok) return { estado: 'incierta', motivo: 'Consultar la anulación antes de reintentar.' };
     const consulta = await proveedor.consultar(solicitud.cuf).catch(() => null);
-    if (!consulta?.ok || consulta.datos?.estado !== 'ANULADA') {
-        return { estado: 'incierta', motivo: 'Anulación enviada; confirmación pendiente.' };
+    if (!consulta?.ok || consulta.datos?.estado !== 'ANULADA' ||
+        (consulta.datos.cuf != null && identificadorFiscal(consulta.datos.cuf) !== solicitud.cuf)) {
+        return { estado: 'incierta', motivo: ajuste.estado === 'incierta'
+            ? 'La anulación requiere conciliación con el proveedor.'
+            : 'Anulación enviada; confirmación pendiente.' };
     }
     await enTransaccion(async () => {
         await runQuery(`UPDATE ajustes_fiscales SET estado = 'emitida', actualizado_en = now()

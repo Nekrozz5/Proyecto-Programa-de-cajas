@@ -1,8 +1,8 @@
 /**
  * server/repositories/reportes.repo.js
  * Repositorio para la agregación de estadísticas financieras, análisis de tendencias horarias,
- * desglose de métodos de pago, exportación en CSV sanitizado y generación del libro contable Excel (.xlsx)
- * con 9 hojas de auditoría mediante ExcelJS.
+ * desglose de métodos de pago y exportación en CSV sanitizado. El Excel general tiene 10 hojas,
+ * incluida Pendientes Fiscales. El RCV Compras y el paquete mensual se exportan por separado.
  */
 
 const { generarReporteExcelDesdeDatos, construirRCVComprasExcel, construirPaqueteMensualExcel } = require('../reportes/excel-workbook');

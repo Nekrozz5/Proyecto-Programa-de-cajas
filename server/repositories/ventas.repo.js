@@ -379,27 +379,18 @@ async function descontarStockYRegistrarConsumo(movimientoId, operador, consumoAc
     let stockInsuficiente = false;
     for (const iId in consumoAcumuladoInsumos) {
         const req = consumoAcumuladoInsumos[iId];
-        const r = await runQuery(
-            `UPDATE insumos SET stock_actual = ${redondearStock('stock_actual - $1')} WHERE id = $2 AND stock_actual >= $3`,
-            [req.cantidadTotalRequerida, req.insumoId, req.cantidadTotalRequerida]
+        const insActualizado = await getQuery(
+            `UPDATE insumos SET stock_actual = ${redondearStock('stock_actual - $1')}
+             WHERE id = $2 AND ($3::boolean OR stock_actual >= $1)
+             RETURNING stock_actual, costo_por_unidad`,
+            [req.cantidadTotalRequerida, req.insumoId, origenOffline]
         );
-        if (r.changes === 0 && !origenOffline) {
+        if (!insActualizado) {
+            if (origenOffline) throw new Error(`El insumo ${req.nombre} ya no existe.`);
             throw new Error(`Error de concurrencia: Stock insuficiente de ${req.nombre} durante la venta.`);
         }
-        if (r.changes === 0) {
-            const ajuste = await runQuery(
-                `UPDATE insumos SET stock_actual = ${redondearStock('stock_actual - $1')} WHERE id = $2`,
-                [req.cantidadTotalRequerida, req.insumoId]
-            );
-            if (ajuste.changes === 0) {
-                throw new Error(`El insumo ${req.nombre} ya no existe.`);
-            }
-            stockInsuficiente = true;
-        }
-
-        const insActualizado = await getQuery(`SELECT stock_actual, costo_por_unidad FROM insumos WHERE id = $1`, [req.insumoId]);
-        const stockResult = Number(insActualizado?.stock_actual || 0);
-        const cppResult = Number(insActualizado?.costo_por_unidad || req.costoUnitario);
+        const stockResult = Number(insActualizado.stock_actual);
+        const cppResult = Number(insActualizado.costo_por_unidad ?? req.costoUnitario);
 
         await runQuery(
             `INSERT INTO movimientos_insumos (
@@ -418,7 +409,9 @@ async function descontarStockYRegistrarConsumo(movimientoId, operador, consumoAc
                 `Consumo Venta Ticket #${movimientoId}`
             ]
         );
-        if (r.changes === 0) {
+        if (origenOffline && stockResult < 0) {
+            stockInsuficiente = true;
+            // Solo consumo_venta mueve unidades. La segunda fila documenta el conflicto.
             await runQuery(
                 `INSERT INTO movimientos_insumos (
                     insumo_id, movimiento_id, usuario_id, tipo, cantidad, stock_resultante,
@@ -428,12 +421,12 @@ async function descontarStockYRegistrarConsumo(movimientoId, operador, consumoAc
                     req.insumoId,
                     movimientoId,
                     operador.id,
-                    -req.cantidadTotalRequerida,
+                    0,
                     stockResult,
                     req.costoUnitario,
                     cppResult,
                     `Conflicto offline Ticket #${movimientoId}`,
-                    `Descuento de stock por conflicto offline en Ticket #${movimientoId}`
+                    `Conflicto offline en Ticket #${movimientoId}. Consumo de ${req.cantidadTotalRequerida} ya registrado en consumo_venta.`
                 ]
             );
         }
@@ -533,7 +526,37 @@ async function prepararLineasVenta(mapaItemsAgrupados) {
     return { subtotalBruto, itemsProcesados, consumoAcumuladoInsumos };
 }
 
-function validarYPrepararEntradaVenta({ items, usuarioId, metodoPago, opcionesExtra, canalVentaParam, datosEntregaParam, referenciaExternaParam }) {
+function normalizarDatosEntregaMototaxi(datos) {
+    if (datos == null) return null;
+    if (Object.prototype.toString.call(datos) !== '[object Object]') {
+        throw new Error('Los datos de entrega de mototaxi deben ser un objeto.');
+    }
+
+    const entrega = {};
+    for (const campo of ['cliente', 'direccion', 'telefono']) {
+        const valor = datos[campo];
+        if (valor == null) continue;
+        if (typeof valor !== 'string') {
+            throw new Error('El nombre, la dirección y el teléfono en los datos de entrega deben ser texto.');
+        }
+        const texto = valor.trim();
+        if (texto) entrega[campo] = texto;
+    }
+    return Object.keys(entrega).length ? entrega : null;
+}
+
+function prepararDatosCanalVenta(canalVenta, datosEntregaRaw, referenciaExternaRaw) {
+    if (canalVenta === 'local') return { datosEntrega: null, referenciaExterna: null };
+
+    const datos = canalVenta === 'mototaxi' ? normalizarDatosEntregaMototaxi(datosEntregaRaw) : datosEntregaRaw;
+    const datosEntrega = typeof datos === 'object' && datos !== null
+        ? JSON.stringify(datos)
+        : (datos ? String(datos).trim() : null);
+    const referenciaExterna = referenciaExternaRaw ? String(referenciaExternaRaw).trim() : null;
+    return { datosEntrega, referenciaExterna };
+}
+
+function validarYPrepararEntradaVenta({ items, usuarioId, metodoPago, opcionesExtra, canalVentaParam }) {
     if (!items || !Array.isArray(items) || items.length === 0) {
         throw new Error('La venta debe incluir al menos un producto.');
     }
@@ -557,34 +580,27 @@ function validarYPrepararEntradaVenta({ items, usuarioId, metodoPago, opcionesEx
         throw new Error(`Canal de venta inválido: "${canalVenta}". Debe ser 'local', 'mototaxi', 'pedidos_ya' o 'yango'.`);
     }
 
-    const datosEntregaRaw = datosEntregaParam !== null && datosEntregaParam !== undefined
-        ? datosEntregaParam
-        : (opcionesExtra?.datosEntrega ?? opcionesExtra?.datos_entrega ?? null);
-    const datosEntrega = typeof datosEntregaRaw === 'object' && datosEntregaRaw !== null
-        ? JSON.stringify(datosEntregaRaw)
-        : (datosEntregaRaw ? String(datosEntregaRaw).trim() : null);
-
-    const refExtRaw = referenciaExternaParam !== null && referenciaExternaParam !== undefined
-        ? referenciaExternaParam
-        : (opcionesExtra?.referenciaExterna ?? opcionesExtra?.referencia_externa ?? null);
-    const referenciaExterna = refExtRaw ? String(refExtRaw).trim() : null;
-
     // Validar ítems y agrupar por (productoId + modificadores) sumando cantidades
     const mapaItemsAgrupados = agruparItemsVenta(items);
     const claveVenta = opcionesExtra?.claveVenta || null;
-    if (claveVenta && !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(claveVenta)) {
+    if (claveVenta && (typeof claveVenta !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(claveVenta))) {
         throw new Error('Clave de venta inválida.');
     }
 
-    return { canalVenta, datosEntrega, referenciaExterna, mapaItemsAgrupados, claveVenta };
+    // El bloqueo debe tener la misma igualdad que la columna UUID.
+    return { canalVenta, mapaItemsAgrupados, claveVenta: claveVenta?.toLowerCase() ?? null };
 }
 
-async function buscarVentaRepetida(claveVenta) {
+async function buscarVentaRepetida(claveVenta, usuarioId, cajaId) {
     if (claveVenta) {
         await runQuery('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [claveVenta]);
-        const existente = await getQuery(`SELECT id, monto, metodo_pago, monto_efectivo, monto_qr,
+        const existente = await getQuery(`SELECT id, usuario_id, caja_id, monto, metodo_pago, monto_efectivo, monto_qr,
             cambio, tipo_comprobante, nro_factura FROM movimientos WHERE clave_venta = $1`, [claveVenta]);
+        if (existente && (String(existente.usuario_id) !== String(usuarioId) || String(existente.caja_id) !== String(cajaId))) {
+            throw new Error('La clave de venta no corresponde al operador y turno indicados.');
+        }
         if (existente) return {
+            claveVenta,
             movimientoId: existente.id, montoTotal: existente.monto,
             metodoPago: existente.metodo_pago, montoEfectivo: existente.monto_efectivo,
             montoQr: existente.monto_qr, cambio: existente.cambio,
@@ -655,17 +671,18 @@ async function registrarVentaCompleta(
         );
     }
 
-    const { canalVenta: canalVentaInicial, datosEntrega, referenciaExterna, mapaItemsAgrupados, claveVenta } = validarYPrepararEntradaVenta({
-        items, usuarioId, metodoPago, opcionesExtra, canalVentaParam, datosEntregaParam, referenciaExternaParam
+    const { canalVenta: canalVentaInicial, mapaItemsAgrupados, claveVenta } = validarYPrepararEntradaVenta({
+        items, usuarioId, metodoPago, opcionesExtra, canalVentaParam
     });
     const origenOffline = opcionesExtra?.origen_offline === true;
     const fechaVenta = origenOffline ? (opcionesExtra?.created_at || null) : null;
-    if (fechaVenta && !Number.isFinite(Date.parse(fechaVenta))) {
+    if (origenOffline && !claveVenta) throw new Error('La venta offline requiere una clave de venta.');
+    if (origenOffline && (typeof fechaVenta !== 'string' || !Number.isFinite(Date.parse(fechaVenta)))) {
         throw new Error('La fecha de creación de la venta offline no es válida.');
     }
 
     return await enTransaccion(async () => {
-        const ventaRepetida = await buscarVentaRepetida(claveVenta);
+        const ventaRepetida = await buscarVentaRepetida(claveVenta, usuarioId, cajaId);
         if (ventaRepetida) return ventaRepetida;
 
         const { operador, caja } = await validarOperadorYCajaVenta(usuarioId, cajaId);
@@ -680,7 +697,18 @@ async function registrarVentaCompleta(
         } = calcularCobroVenta({
             subtotalBruto, opcionesExtra, operador, metodoPago, montoRecibido, cambioEntregado, canalVenta: canalVentaInicial
         });
+        if (origenOffline && (
+            (opcionesExtra.montoQr != null && redondear2(Number(opcionesExtra.montoQr)) !== montoQr) ||
+            (opcionesExtra.montoEfectivo != null && redondear2(Number(opcionesExtra.montoEfectivo)) !== montoEfectivo)
+        )) {
+            throw new Error('El importe cobrado sin conexión difiere del catálogo vigente. Revisa el ticket original.');
+        }
         const canalVenta = canalVentaCobro;
+        const { datosEntrega, referenciaExterna } = prepararDatosCanalVenta(
+            canalVenta,
+            datosEntregaParam ?? opcionesExtra?.datosEntrega ?? opcionesExtra?.datos_entrega ?? null,
+            referenciaExternaParam ?? opcionesExtra?.referenciaExterna ?? opcionesExtra?.referencia_externa ?? null
+        );
 
         const {
             configNegocio, tipoComprobante, conFactura, clienteNitCi, clienteRazonSocial,
@@ -706,6 +734,7 @@ async function registrarVentaCompleta(
 
         return {
             movimientoId,
+            claveVenta,
             subtotalBruto,
             descuentoTotal,
             montoTotal: montoNeto,

@@ -9,44 +9,49 @@ const { ejecutarMigracionesEnPool } = require('../database/migraciones-tenant');
 const { crearTenant } = require('../server/tenancy/tenant-registry');
 const { ejecutarConContextoTenant } = require('../server/repositories/db');
 const { crearUsuario } = require('../server/repositories/auth.repo');
+const { escenarios, prepararDatosComerciales } = require('./e2e/helpers/datos-comerciales');
 
-function urlPruebas() {
-    if (!process.env.POSTGRES_TEST_URL) {
+function urlPruebas(valor = process.env.POSTGRES_TEST_URL) {
+    if (!valor) {
         throw new Error('Configura POSTGRES_TEST_URL con una base de mantenimiento y permiso CREATEDB.');
     }
     let url;
-    let base;
     try {
-        url = new URL(process.env.POSTGRES_TEST_URL);
-        base = decodeURIComponent(url.pathname.slice(1)).toLowerCase();
+        url = new URL(valor);
     } catch {
         throw new Error('POSTGRES_TEST_URL no es una URL PostgreSQL válida.');
     }
-    if (!['postgres:', 'postgresql:'].includes(url.protocol) || !base || url.searchParams.has('database') || url.searchParams.has('dbname')) {
-        throw new Error('POSTGRES_TEST_URL debe indicar la base PostgreSQL en la ruta.');
+    if (!['postgres:', 'postgresql:'].includes(url.protocol) || url.pathname !== '/postgres') {
+        throw new Error('POSTGRES_TEST_URL debe apuntar a la base de mantenimiento postgres.');
     }
-    if (['control_plane', 'negocio_001'].includes(base)) {
-        throw new Error('POSTGRES_TEST_URL debe apuntar a una base de mantenimiento separada.');
+    const parametros = ['host', 'port', 'user', 'sslmode', 'ssl', 'sslrootcert', 'sslcert', 'sslkey', 'application_name'];
+    if ([...url.searchParams.keys()].some((clave) => !parametros.includes(clave))) {
+        throw new Error('POSTGRES_TEST_URL contiene parámetros de conexión no admitidos.');
+    }
+    const hosts = url.searchParams.getAll('host');
+    if (url.hostname ? hosts.length : hosts.length !== 1 || !hosts[0].startsWith('/')) {
+        throw new Error('POSTGRES_TEST_URL requiere un servidor explícito o un único socket local.');
     }
     return url;
 }
 
-function planificarBases(...nombres) {
-    const mantenimiento = urlPruebas();
+function planificarBases(mantenimiento, nombres) {
     const prefijo = `pos_f3_${randomBytes(10).toString('hex')}`;
     return Object.fromEntries(nombres.map((nombre, indice) => {
         const url = new URL(mantenimiento);
         const base = `${prefijo}_${indice}`;
         url.pathname = `/${base}`;
-        for (const clave of ['database', 'dbname', 'options']) url.searchParams.delete(clave);
         return [nombre, { base, url: url.toString() }];
     }));
 }
 
 async function conBasesPostgres(nombres, ejecutar, opcionesPool = {}) {
-    const plan = planificarBases(...nombres);
+    const mantenimiento = urlPruebas();
+    const plan = planificarBases(mantenimiento, nombres);
     const ssl = process.env.PG_SSL === 'true' ? { rejectUnauthorized: false } : undefined;
-    const admin = new Pool({ connectionString: urlPruebas().toString(), ssl, connectionTimeoutMillis: 5000 });
+    const admin = new Pool({ connectionString: mantenimiento.toString(), ssl, connectionTimeoutMillis: 5000 });
+    const conexiones = ['CONTROL_DATABASE_URL', 'TENANT_DATABASE_URL', 'TENANT_DATABASE_URLS_JSON'];
+    const anteriores = conexiones.map((clave) => [clave, process.env[clave]]);
     const creadas = [];
     const pools = {};
     const erroresOperacion = [];
@@ -62,6 +67,14 @@ async function conBasesPostgres(nombres, ejecutar, opcionesPool = {}) {
     }
 
     try {
+        // Ningún resolver de la aplicación debe heredar destinos del entorno local.
+        for (const clave of conexiones) delete process.env[clave];
+        const { rows: [destino] } = await admin.query(`
+            SELECT current_database() = 'postgres'
+                AND to_regclass('public.control_tenants') IS NULL
+                AND to_regclass('public.schema_migrations') IS NULL AS mantenimiento
+        `);
+        if (!destino.mantenimiento) throw new Error('Se requiere una base de mantenimiento separada del POS.');
         for (const [nombre, { base, url }] of Object.entries(plan)) {
             // Solo se eliminan nombres generados por el fixture y creados por esta ejecución.
             if (!/^pos_f3_[a-f0-9]{20}_\d+$/.test(base) || new URL(url).pathname !== `/${base}`) {
@@ -70,6 +83,8 @@ async function conBasesPostgres(nombres, ejecutar, opcionesPool = {}) {
             await admin.query(`CREATE DATABASE ${base} TEMPLATE template0`);
             creadas.push(base);
             pools[nombre] = new Pool({ ...opcionesPool, connectionString: url, ssl, connectionTimeoutMillis: 5000 });
+            const { rows: [actual] } = await pools[nombre].query('SELECT current_database() AS base');
+            if (actual.base !== base) throw new Error('La conexión no corresponde a la base temporal creada.');
         }
         return await ejecutar(pools, plan);
     } catch (error) {
@@ -91,6 +106,10 @@ async function conBasesPostgres(nombres, ejecutar, opcionesPool = {}) {
             });
         }
         await limpiar('No se pudo cerrar el pool de mantenimiento', () => admin.end());
+        for (const [clave, valor] of anteriores) {
+            if (valor === undefined) delete process.env[clave];
+            else process.env[clave] = valor;
+        }
         if (erroresLimpieza.length) {
             const detalle = erroresLimpieza.map(({ message }) => message).join(' ');
             throw new AggregateError([...erroresOperacion, ...erroresLimpieza], `Falló la limpieza de PostgreSQL. ${detalle}`);
@@ -144,24 +163,38 @@ async function iniciarServidorE2E() {
     process.send(port);
 }
 
+const escenariosOffline = {
+    L: 'e2e-offline-pestanas',
+    M: 'e2e-offline-respuesta',
+    N: 'e2e-offline-sesion',
+    O: 'e2e-offline-cierre',
+    P: 'e2e-offline-negocio',
+    Q: 'e2e-offline-espera',
+    R: 'e2e-offline-respuesta-tardia',
+};
+
 function prepararPlaywright(args) {
-    return conBasesPostgres(['control', 'cafeteria', 'otro-negocio'], async (pools, plan) => {
+    const negocios = ['cafeteria', 'otro-negocio', ...Object.values(escenarios), ...Object.values(escenariosOffline)];
+    return conBasesPostgres(['control', ...negocios], async (pools, plan) => {
         process.env.CONTROL_DATABASE_URL = plan.control.url;
         await ejecutarMigracionesControl();
         const env = {
             ...process.env,
             TENANCY_MODE: 'AWS_MULTI_TENANT',
             TENANT_HOST_SUFFIX: 'localhost',
+            // Next conserva un pool por negocio mientras recorre la suite.
+            PG_POOL_MAX: '3',
             TENANT_DATABASE_URL: plan.cafeteria.url,
-            TENANT_DATABASE_URLS_JSON: JSON.stringify({
-                cafeteria: plan.cafeteria.url,
-                'otro-negocio': plan['otro-negocio'].url,
-            }),
+            TENANT_DATABASE_URLS_JSON: JSON.stringify(Object.fromEntries(
+                negocios.map((slug) => [slug, plan[slug].url])
+            )),
             SESSION_SECRET: randomBytes(32).toString('hex'),
             POS_E2E_CLAVE: `A1${randomBytes(16).toString('hex')}`,
             POS_E2E_PIN: String(randomInt(1000, 10000)),
+            SMTP_USER: '',
+            SMTP_PASS: '',
         };
-        for (const slug of ['cafeteria', 'otro-negocio']) {
+        for (const slug of negocios) {
             const tenant = await crearTenant({ nombre: slug, slug, databaseName: plan[slug].base });
             await ejecutarMigracionesEnPool(pools[slug]);
             if (slug === 'cafeteria') {
@@ -171,8 +204,15 @@ function prepararPlaywright(args) {
                     await crearUsuario('Propietario E2E', env.POS_E2E_CLAVE, 'propietario');
                     await crearUsuario('Cajero E2E', env.POS_E2E_PIN, 'user');
                 });
-            } else {
+            } else if (slug === 'otro-negocio') {
                 env.POS_E2E_OTRO_TENANT_ID = tenant.tenant_id;
+            } else {
+                await ejecutarConContextoTenant(contextoOperativo(pools[slug], slug, tenant.tenant_id), async () => {
+                    await crearUsuario('Propietario E2E', env.POS_E2E_CLAVE, 'propietario');
+                    await crearUsuario('Administrador E2E', env.POS_E2E_CLAVE, 'admin');
+                    await crearUsuario('Cajero E2E', env.POS_E2E_PIN, 'user');
+                });
+                await prepararDatosComerciales(pools[slug]);
             }
         }
         return conServidorE2E(env, (entorno) => correrPlaywright(entorno, args));
@@ -194,4 +234,4 @@ if (require.main === module) {
     }
 }
 
-module.exports = { urlPruebas, conBasesPostgres, contextoOperativo };
+module.exports = { urlPruebas, conBasesPostgres, contextoOperativo, escenariosOffline };

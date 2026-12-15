@@ -216,6 +216,7 @@ export default function HistorialTurno({
                                                             <div className="flex flex-col gap-1.5 min-w-[200px]">
                                                                 <Input
                                                                     type="text"
+                                                                    aria-label="Motivo de anulación"
                                                                     placeholder="Motivo de anulación..."
                                                                     value={motivoAnulacionCaja}
                                                                     onChange={(e) => setMotivoAnulacionCaja(e.target.value)}

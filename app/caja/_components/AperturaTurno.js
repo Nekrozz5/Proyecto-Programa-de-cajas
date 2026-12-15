@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Store, KeyRound, ArrowRight, User } from 'lucide-react';
 import { abrirTurnoAction } from '../../../server/actions/turnos.actions';
+import IndicadorConectividad from './IndicadorConectividad';
 import { useCaja } from '../_context/CajaContext';
 
 export default function AperturaTurno({
@@ -20,8 +21,7 @@ export default function AperturaTurno({
     const [cajaFisicaSeleccionada, setCajaFisicaSeleccionada] = useState('');
     const [abriendo, setAbriendo] = useState(false);
 
-    let estaOffline = false;
-    try { const ctx = useCaja(); estaOffline = ctx?.estaOffline ?? false; } catch (_) {}
+    const { estaOffline } = useCaja();
 
     const puedeAbrirCaja = Boolean(usuarioActual);
 
@@ -75,6 +75,7 @@ export default function AperturaTurno({
             </CardHeader>
 
             <CardContent className="p-5 pt-4">
+                <IndicadorConectividad />
                 {!puedeAbrirCaja ? (
                     <div className="bg-amber-50 border border-amber-200 text-amber-900 p-4 rounded-xl space-y-2">
                         <div className="flex items-center gap-2 font-bold text-sm">
@@ -127,10 +128,11 @@ export default function AperturaTurno({
                         )}
 
                         <div className="space-y-1.5">
-                            <label className="text-xs font-semibold text-slate-700 block">
+                            <label htmlFor="fondo-inicial-caja" className="text-xs font-semibold text-slate-700 block">
                                 Fondo Inicial en Efectivo (Bs):
                             </label>
                             <Input
+                                id="fondo-inicial-caja"
                                 type="number"
                                 step="0.01"
                                 min="0"

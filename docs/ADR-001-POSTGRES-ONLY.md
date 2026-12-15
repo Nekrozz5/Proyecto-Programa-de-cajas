@@ -33,8 +33,11 @@ calendario de vencimiento conservan el formato textual `YYYY-MM-DD`.
 2. Crear la base PostgreSQL operativa vacía, registrar el tenant activo en
    `control_tenants` y asociar su UUID o slug a su conexión mediante el
    resolver de tenants. El resolver actual usa `TENANT_DATABASE_URLS_JSON`.
-3. Configurar `DEVELOPER_PASSWORD` en el entorno y ejecutar
-   `npm run provision:tenant -- <slug>`.
+3. Ejecutar `npm run provision:tenant -- <slug>` con las conexiones exportadas.
+   En instalaciones nuevas, dejar `DEVELOPER_PASSWORD` sin definir y guardar
+   la credencial que muestra el comando al crear la cuenta técnica. La
+   [variable heredada](DEUDA_TECNICA.md#variable-developer_password-heredada)
+   sigue admitida para instalaciones existentes.
 
 El aprovisionador migra la base y asegura la configuración inicial con
 `configurado = 0` y la cuenta técnica `developer`. Repetir el comando conserva
@@ -54,11 +57,6 @@ importarse y conciliarse antes de poner en producción el tenant correspondiente
 
 ## Verificación
 
-Con `POSTGRES_TEST_URL` apuntando a PostgreSQL de pruebas y un rol con permiso
-`CREATEDB`, ejecutar:
-
-```powershell
-node --test tests/postgres-migrations.test.js tests/postgres-provisioning.test.js
-```
-
-Las pruebas crean bases temporales y las eliminan al finalizar.
+Las pruebas crean bases temporales y las eliminan al finalizar. Consulta el
+[procedimiento de pruebas de migración y aprovisionamiento](PRUEBAS.md#migraciones-y-aprovisionamiento)
+para las rutas, comandos y requisitos del entorno aislado.

@@ -66,61 +66,93 @@ export async function guardarVentaPendiente(tenantId, payload) {
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
         throw new Error('Se requiere el payload completo de la venta.');
     }
+    if (!esId(payload.usuarioId) || !esId(payload.cajaId)) {
+        throw new Error('Se requiere el operador y el turno de origen para guardar la venta.');
+    }
     const claveVenta = payload.claveVenta || crypto.randomUUID();
     const venta = {
         claveVenta,
         tenantId,
-        usuarioId: payload.usuarioId ?? null,
-        cajaId: payload.cajaId ?? null,
+        usuarioId: payload.usuarioId,
+        cajaId: payload.cajaId,
         timestamp: new Date().toISOString(),
         payload: { ...payload, claveVenta, origen_offline: true },
         estado: 'pendiente',
         errorMensaje: null
     };
     await operar(VENTAS, 'readwrite', (store) => store.add(venta));
-    window.dispatchEvent(new CustomEvent('pos:ventas-pendientes', { detail: { tenantId } }));
+    avisarCambio(tenantId);
     return claveVenta;
 }
 
-export async function listarVentasPendientes(tenantId) {
-    exigirTenant(tenantId);
-    const registros = await operar(VENTAS, 'readonly', (store) => store.index('tenantId').getAll(tenantId));
-    return registros.filter((venta) => venta.estado === 'pendiente');
+export function esId(valor) {
+    return (typeof valor === 'string' || typeof valor === 'number') && /^[1-9]\d*$/.test(String(valor));
 }
 
-async function actualizarVenta(claveVenta, estado, errorMensaje) {
+const EVENTO = 'pos:ventas-pendientes';
+
+function avisarCambio(tenantId) {
+    window.dispatchEvent(new CustomEvent(EVENTO, { detail: { tenantId } }));
+    // Una notificación fallida no invalida una escritura ya confirmada.
+    try {
+        const canal = new BroadcastChannel(EVENTO);
+        canal.postMessage(tenantId);
+        canal.close();
+    } catch { /* Otros navegadores vuelven a leer al recuperar el foco. */ }
+}
+
+export function escucharVentas(tenantId, actualizar) {
+    const local = evento => { if (evento.detail?.tenantId === tenantId) actualizar(); };
+    window.addEventListener(EVENTO, local);
+    window.addEventListener('focus', actualizar);
+    let canal;
+    try {
+        canal = new BroadcastChannel(EVENTO);
+        canal.onmessage = evento => { if (evento.data === tenantId) actualizar(); };
+    } catch { /* Sin canal entre pestañas. */ }
+    return () => {
+        window.removeEventListener(EVENTO, local);
+        window.removeEventListener('focus', actualizar);
+        canal?.close();
+    };
+}
+
+export async function listarVentas(tenantId) {
+    exigirTenant(tenantId);
+    return operar(VENTAS, 'readonly', store => store.index('tenantId').getAll(tenantId));
+}
+
+export async function contarVentasPendientes(tenantId, cajaId) {
+    const ventas = await listarVentas(tenantId);
+    return ventas.filter(v => v.estado !== 'sincronizada' &&
+        (cajaId == null || String(v.cajaId) === String(cajaId))).length;
+}
+
+export async function guardarResultado(original, resultado) {
     const db = await abrirDB();
-    let tenantId;
+    let cambio = false;
     await new Promise((resolve, reject) => {
         const tx = db.transaction(VENTAS, 'readwrite');
         const store = tx.objectStore(VENTAS);
-        const solicitud = store.get(claveVenta);
+        const solicitud = store.get(original.claveVenta);
         solicitud.onsuccess = () => {
             const venta = solicitud.result;
-            if (!venta) {
+            if (!venta || venta.tenantId !== original.tenantId || venta.usuarioId !== original.usuarioId ||
+                venta.cajaId !== original.cajaId || venta.timestamp !== original.timestamp) {
                 tx.abort();
                 return;
             }
-            tenantId = venta.tenantId;
-            store.put({ ...venta, estado, errorMensaje });
+            // Una respuesta tardía nunca revierte una confirmación ni adelanta el contador.
+            if (venta.estado === 'sincronizada') return;
+            if (resultado.estado === 'con_error' && venta.intentos !== original.intentos) return;
+            store.put({ ...venta, ...resultado });
+            cambio = true;
         };
         tx.oncomplete = resolve;
         tx.onerror = () => reject(tx.error);
-        tx.onabort = () => reject(tx.error || new Error('La venta local no existe.'));
+        tx.onabort = () => reject(tx.error || new Error('La venta local no existe o cambió de origen.'));
     });
-    window.dispatchEvent(new CustomEvent('pos:ventas-pendientes', { detail: { tenantId } }));
-}
-
-export function marcarVentaSincronizada(claveVenta) {
-    return actualizarVenta(claveVenta, 'sincronizada', null);
-}
-
-export function marcarVentaConError(claveVenta, mensaje) {
-    return actualizarVenta(claveVenta, 'con_error', String(mensaje || 'Error desconocido'));
-}
-
-export async function contarVentasPendientes(tenantId) {
-    return (await listarVentasPendientes(tenantId)).length;
+    if (cambio) avisarCambio(original.tenantId);
 }
 
 export async function guardarCatalogoCache(tenantId, datos) {

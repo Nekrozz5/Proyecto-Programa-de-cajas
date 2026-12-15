@@ -34,6 +34,10 @@ export async function anularFacturaFiscalAction(datos) {
  */
 export async function registrarVentaAction(datos) {
     return ejecutarAction(ROLES_OPERADORES, async (usuario) => {
+        if (datos.origen_offline === true &&
+            (datos.tenantId !== usuario.tenantId || String(datos.usuarioId) !== String(usuario.id))) {
+            throw Object.assign(new Error('Inicia sesión con el operador y negocio originales.'), { status: 403 });
+        }
         const montoRecibido = datos.montoRecibido !== undefined && datos.montoRecibido !== null && datos.montoRecibido !== ''
             ? Number(datos.montoRecibido)
             : null;
@@ -64,6 +68,9 @@ export async function registrarVentaAction(datos) {
             clienteCorreo: datos.clienteCorreo || null,
             clienteExcepcionIdentificacion: datos.clienteExcepcionIdentificacion || null,
             motivoDescuento: datos.motivoDescuento || null,
+            canalVenta: datos.canalVenta,
+            datosEntrega: datos.datosEntrega,
+            referenciaExterna: datos.referenciaExterna,
             claveVenta: datos.claveVenta || null,
             origen_offline: datos.origen_offline === true,
             created_at: datos.created_at || null
@@ -78,9 +85,15 @@ export async function registrarVentaAction(datos) {
             usuario.id,
             cambioEntregado,
             opcionesExtra
-        );
+        ).catch(error => {
+            // Las validaciones de venta lanzan Error. Conservar los códigos de infraestructura y sesión.
+            if (opcionesExtra.origen_offline && error.constructor === Error && !error.code && !error.status) {
+                error.status = 422;
+            }
+            throw error;
+        });
 
-        if (resultado.tipoComprobante === 'factura') {
+        if (!resultado.repetida && resultado.tipoComprobante === 'factura') {
             try {
                 resultado.estadoFiscal = await procesarSolicitudFiscal(resultado.movimientoId);
             } catch {

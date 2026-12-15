@@ -18,7 +18,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - &checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
       - &node-version
@@ -28,12 +29,73 @@ jobs:
           version=$(sed -nE 's/^FROM node:([0-9]+\.[0-9]+\.[0-9]+)-bookworm-slim@sha256:[0-9a-f]{64} AS base$/\1/p' Dockerfile)
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           echo "version=$version" >> "$GITHUB_OUTPUT"
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+      - &setup-node
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: ${{ steps.node.outputs.version }}
           cache: npm
       - run: npm ci
       - run: npm run build
+
+  unitarias:
+    name: Unitarias y cobertura
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - *checkout
+      - *node-version
+      - *setup-node
+      - run: npm ci
+      - name: Ejecutar unitarias y publicar cobertura
+        shell: bash
+        run: |
+          informe=$(mktemp)
+          trap 'rm -f "$informe"' EXIT
+          estado=0
+          npm run test:coverage | tee "$informe" || estado=$?
+          {
+            echo '## Cobertura de pruebas unitarias'
+            echo
+            echo 'Archivos instrumentados que cargó la suite: `server/**/*.js`, `database/**/*.js` y `scripts/backup-postgres.js`.'
+            echo
+            if sed -n '/^# start of coverage report$/,/^# end of coverage report$/p' "$informe" | grep -q '^# end of coverage report$'; then
+              echo '```text'
+              sed -n '/^# start of coverage report$/,/^# end of coverage report$/p' "$informe"
+              echo '```'
+            else
+              echo 'El runner no generó un resumen de cobertura. Consulta el log del paso.'
+              if [[ "$estado" -eq 0 ]]; then estado=1; fi
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$estado"
+
+  documentacion:
+    name: Documentación
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - *node-version
+      - *setup-node
+      - run: npm ci
+      - run: npm run docs:check
+
+  imports:
+    name: Límites de imports
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - *node-version
+      - *setup-node
+      - run: npm ci
+      - name: Revisar dependencias nuevas o redirigidas
+        env:
+          IMPORTS_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: npm run imports:check -- --base "${IMPORTS_BASE:-HEAD^}"
 
   pruebas:
     name: ${{ matrix.nombre }}

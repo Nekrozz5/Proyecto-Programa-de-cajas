@@ -956,7 +956,11 @@ const migraciones = [
     }
 ];
 
-async function ejecutarMigracionesEnPool(pool, inicializar) {
+function ejecutarMigracionesEnPool(pool, inicializar) {
+    return ejecutarSecuencia(pool, migraciones, inicializar);
+}
+
+async function ejecutarSecuencia(pool, secuencia, inicializar) {
     return enTransaccionPostgres(pool, async (client) => {
         // Serializa tanto la creación del historial como su lectura y actualización.
         await client.query("SELECT pg_advisory_xact_lock(hashtextextended(current_schema() || ':migraciones-tenant', 0))");
@@ -968,18 +972,18 @@ async function ejecutarMigracionesEnPool(pool, inicializar) {
             );
         `);
         const { rows: aplicadas } = await client.query('SELECT version FROM schema_migrations ORDER BY version');
-        if (aplicadas.some(({ version }, indice) => version !== migraciones[indice]?.version)) {
+        if (aplicadas.some(({ version }, indice) => version !== secuencia[indice]?.version)) {
             throw new Error('El historial de migraciones del tenant no coincide con esta versión de la aplicación.');
         }
 
-        for (const { version, sql } of migraciones.slice(aplicadas.length)) {
-            const migracion = migraciones.find((item) => item.version === version);
+        for (const migracion of secuencia.slice(aplicadas.length)) {
+            const { version, sql } = migracion;
             await client.query(sql);
             if (migracion.aplicar) await migracion.aplicar(client);
             await client.query('INSERT INTO schema_migrations (version) VALUES ($1)', [version]);
         }
         if (inicializar) await inicializar(client);
-        return migraciones.at(-1).version;
+        return secuencia.at(-1).version;
     });
 }
 
@@ -1007,3 +1011,18 @@ module.exports = {
     ejecutarMigracionesTenantRegistrado,
     ejecutarMigracionesEnPool
 };
+
+// Solo los fixtures pueden iniciar un historial parcial. El CLI siempre aplica la secuencia completa.
+if (require.main !== module && process.env.NODE_ENV !== 'production' && process.env.POSTGRES_TEST_URL) {
+    module.exports.crearEsquemaDePrueba = async (pool, version) => {
+        if (![7, 11, 12, 13].includes(version)) throw new Error('Versión de prueba no admitida.');
+        const { rows: [destino] } = await pool.query(`
+            SELECT current_database() AS base,
+                   EXISTS (SELECT 1 FROM pg_tables WHERE schemaname = 'public') AS tiene_tablas
+        `);
+        if (!/^pos_f3_[a-f0-9]{20}_\d+$/.test(destino.base) || destino.tiene_tablas) {
+            throw new Error('Se requiere una base temporal vacía.');
+        }
+        return ejecutarSecuencia(pool, migraciones.slice(0, version));
+    };
+}

@@ -4,7 +4,6 @@ import { useCajaContext } from '../_context/CajaContext';
 import CatalogoProductos from '../_components/CatalogoProductos';
 import CarritoVenta from '../_components/CarritoVenta';
 import AperturaTurno from '../_components/AperturaTurno';
-import IndicadorConectividad from '../_components/IndicadorConectividad';
 
 export default function PosPage() {
     const {
@@ -28,19 +27,12 @@ export default function PosPage() {
         descuentoInvalido,
         totalCarrito,
         abrirModalCobro,
-        ultimoTicket,
-        estaOffline,
-        ventasPendientes,
-        sincronizando,
-        progreso
+        ultimoTicket
     } = useCajaContext();
 
     if (!cajaAbierta) {
         return (
             <div className="space-y-4">
-                <div className="flex items-center justify-end">
-                    <IndicadorConectividad estaOffline={estaOffline} ventasPendientes={ventasPendientes} sincronizando={sincronizando} progreso={progreso} />
-                </div>
                 <AperturaTurno
                     usuarioActual={usuarioActual}
                     cajasFisicas={cajasFisicas}
@@ -54,9 +46,6 @@ export default function PosPage() {
 
     return (
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
-            <div className="xl:col-span-12 flex items-center justify-end">
-                <IndicadorConectividad estaOffline={estaOffline} ventasPendientes={ventasPendientes} sincronizando={sincronizando} progreso={progreso} />
-            </div>
             <div className="xl:col-span-7 2xl:col-span-8">
                 <CatalogoProductos
                     productos={productos}

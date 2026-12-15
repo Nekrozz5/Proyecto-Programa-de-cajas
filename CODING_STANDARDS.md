@@ -1,7 +1,7 @@
 # Límites de imports
 
 Aplica estos límites a las dependencias que el PR añade o redirige entre las
-[capas del sistema](docs/ARQUITECTURA.md#2-arquitectura-de-capas-y-estructura-de-carpetas).
+[capas del sistema](docs/ARQUITECTURA.md#capas-y-dependencias).
 
 | Origen | Límite |
 | --- | --- |

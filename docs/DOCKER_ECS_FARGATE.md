@@ -1,7 +1,7 @@
 # Empaquetado Docker para ECS Fargate
 
-La imagen se construye en dos etapas y ejecuta `npm run start`, cuyo comando es
-`next start`, en modo producción. El build ocurre dentro del contenedor Linux
+El [Dockerfile](../Dockerfile) separa compilación y ejecución. La imagen
+final arranca `next start` con Node.js en modo producción. El build ocurre dentro del contenedor Linux
 desde el workspace WSL autorizado. La misma imagen de aplicación sirve a todos
 los negocios; cada uno mantiene su propia base PostgreSQL.
 

@@ -20,7 +20,8 @@ function crearFacturaBo({ apiKey, entorno = 'sandbox', fetchImpl = fetch }) {
                 cache: 'no-store'
             });
             const data = await response.json().catch(() => null);
-            return { http: response.status, ok: response.ok && data?.ok === true, datos: data?.datos || null,
+            return { http: response.status, ok: response.ok && data?.ok === true,
+                rechazoExplicito: data?.ok === false, datos: data?.datos || null,
                 error: String(data?.error?.message || data?.detail || data?.error || 'Respuesta fiscal inválida').slice(0, 500) };
         } finally {
             clearTimeout(timer);

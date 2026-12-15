@@ -1,6 +1,6 @@
 'use client';
 
-import { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import { useCarrito } from '../_hooks/useCarrito';
 import { useInactividad } from '../_hooks/useInactividad';
 import { useConectividad } from '../_hooks/useConectividad';
@@ -70,22 +70,33 @@ export function CajaProvider({ children }) {
     // Conectividad y sincronización offline
     const { estaOffline, ultimaVerificacion } = useConectividad();
     const tenantId = usuarioActual?.tenantId ?? null;
-    const { sincronizando, progreso, totalPendientes: ventasPendientes, ultimoError: errorSync } = useOfflineSync(tenantId, estaOffline);
+    const sincronizacion = useOfflineSync(tenantId, usuarioActual?.id, Boolean(ultimaVerificacion) && !estaOffline);
+    const cargaActual = useRef(0);
+    const sinConfirmar = useRef(new Set());
 
-    // Mostrar errores de sincronización como alertas no bloqueantes
     useEffect(() => {
-        if (errorSync) setError(`Sincronización: ${errorSync}`);
-    }, [errorSync]);
+        setUltimoTicket(null);
+    }, [tenantId, usuarioActual?.id]);
 
-    const cargarDatos = useCallback(async () => {
+    useEffect(() => {
+        if (!ultimoTicket?.offline) return;
+        const ticket = sincronizacion.tickets.find(v => v.claveVenta === ultimoTicket.claveVenta);
+        if (ticket?.estado === 'sincronizada') {
+            setUltimoTicket({ ...ultimoTicket, offline: false, movimientoId: ticket.movimientoId });
+        } else if (ticket?.estado === 'con_error') {
+            setUltimoTicket(null);
+        }
+    }, [ultimoTicket, sincronizacion.tickets]);
+
+    const cargarDatos = useCallback(async ({ enSegundoPlano = false } = {}) => {
+        const carga = ++cargaActual.current;
         try {
-            setCargando(true);
-
             // Si no hay conexión, intentar cargar catálogo desde cache local
             if (estaOffline) {
                 const tid = usuarioActual?.tenantId;
                 if (tid) {
                     const cache = await obtenerCatalogoCache(tid).catch(() => null);
+                    if (carga !== cargaActual.current) return;
                     if (cache) {
                         setConfiguracionNegocio(cache.configuracionNegocio);
                         setProductos(cache.productos || []);
@@ -99,8 +110,10 @@ export function CajaProvider({ children }) {
                 return;
             }
 
+            if (!enSegundoPlano) setCargando(true);
             const res = await fetch('/api/caja');
             const data = await res.json();
+            if (carga !== cargaActual.current) return;
             if (!res.ok) throw new Error(data.error || 'Error al cargar datos de caja');
 
             setConfiguracionNegocio(data.configuracionNegocio);
@@ -125,15 +138,25 @@ export function CajaProvider({ children }) {
                 });
             }
         } catch (err) {
-            setError(err.message);
+            if (carga === cargaActual.current) setError(err.message);
         } finally {
-            setCargando(false);
+            if (carga === cargaActual.current) setCargando(false);
         }
     }, [estaOffline, usuarioActual?.tenantId]);
 
     useEffect(() => {
         cargarDatos();
     }, [cargarDatos]);
+
+    // La consulta de reconexión puede terminar antes del commit del lote.
+    useEffect(() => {
+        const nuevas = sincronizacion.tickets.some(v =>
+            v.estado === 'sincronizada' && sinConfirmar.current.has(v.claveVenta)
+        );
+        sinConfirmar.current = new Set(sincronizacion.tickets
+            .filter(v => v.estado !== 'sincronizada').map(v => v.claveVenta));
+        if (nuevas && !estaOffline) void cargarDatos({ enSegundoPlano: true });
+    }, [sincronizacion.tickets, estaOffline, cargarDatos]);
 
     async function cerrarSesion() {
         limpiarAlertas();
@@ -265,9 +288,7 @@ export function CajaProvider({ children }) {
         limpiarAlertas,
         // Offline
         estaOffline,
-        ventasPendientes,
-        sincronizando,
-        progreso,
+        sincronizacion,
         ultimaVerificacion,
         // Modales y sus configuraciones
         mostrarModalCobro,

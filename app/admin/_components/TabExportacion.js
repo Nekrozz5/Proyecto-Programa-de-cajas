@@ -137,7 +137,7 @@ export default function TabExportacion({
                     <span>Centro de Exportación de Reportes</span>
                 </h2>
                 <p className="text-slate-600 text-sm m-0">
-                    Exporta y audita los datos operativos y financieros del negocio en los 3 formatos oficiales: <strong>Excel (.xlsx)</strong>, <strong>PDF de Auditoría de Turno</strong> y <strong>CSV Contable</strong>. Puedes aplicar filtros por rango de fechas, operador y estación física de caja.
+                    Filtra el <strong>Excel general</strong> y el <strong>CSV contable</strong> por fechas, operador y estación. El PDF de auditoría corresponde a un turno. El RCV Compras y el paquete mensual se descargan por separado.
                 </p>
             </section>
 
@@ -249,18 +249,19 @@ export default function TabExportacion({
                                 <span>Excel Contable (.xlsx)</span>
                             </h3>
                             <Badge className="bg-emerald-100 text-emerald-800 hover:bg-emerald-100 border border-emerald-300 font-bold">
-                                9 Hojas Contables
+                                10 hojas
                             </Badge>
                         </div>
                         <p className="text-slate-600 text-xs leading-relaxed">
-                            Libro contable y de auditoría integral con 9 hojas estructuradas:
+                            El Excel general reúne los siguientes datos del negocio.
                         </p>
                         <ul className="text-slate-500 text-xs pl-4 my-2 leading-relaxed list-disc">
                             <li>Movimientos y arqueos de caja auditados.</li>
                             <li>Detalle Ventas (CMV) con prorrateo exacto de descuentos.</li>
                             <li>Rentabilidad neta por producto y compras/mermas.</li>
-                            <li>Kardex cronológico único de insumos.</li>
+                            <li>Inventario valorizado y Kardex cronológico de insumos.</li>
                             <li>Historial de anulaciones y resumen contable.</li>
+                            <li>Pendientes Fiscales con los campos por completar.</li>
                         </ul>
                     </div>
                     <a

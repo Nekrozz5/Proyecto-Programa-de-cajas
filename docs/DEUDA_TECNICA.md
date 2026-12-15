@@ -1,8 +1,76 @@
 # Deuda técnica conocida
 
-- **Aritmética monetaria con `Number` — conocido, sin cambio.** `server/repositories/cajas.repo.js:402` acumula importes de arqueo; `server/repositories/ventas.repo.js:269` calcula el máximo de descuento y `server/repositories/ventas.repo.js:274` el neto; `server/repositories/reportes.repo.js:648` usa el prorrateo de `server/domain/costos.js:78`. Con fuzzing de entradas de dos decimales se midieron 0 discrepancias en 1,1 millones de casos de cierre, neto y vuelto. No se cambian esos cálculos en este encargo.
-- **Residuo del prorrateo — conocido, sin cambio.** `server/domain/costos.js:92` asigna el residuo a la última línea y `tests/costos-prorrateo.test.js:34` fija el caso «residuo negativo». En 100 000 tickets generados con líneas desde 1 centavo y descuentos de hasta 100 % del bruto, 5 asignaron un descuento negativo a la última línea; las sumas siempre cuadraron. Ejemplo: líneas de 2, 2, 2 y 1 centavos con descuento de 2 centavos producen 1, 1, 1 y −1 centavos de descuento. La app limita al cajero al 15 % (`server/repositories/ventas.repo.js:268`), por lo que este caso es raro en ese flujo.
-- **Escala monetaria y cantidad — conocido, sin cambio.** `database/migraciones-tenant.js:392`–`394` convierte precio, costo y subtotal de detalle a `NUMERIC` sin escala fija; `database/migraciones-tenant.js:201` conserva `detalle_movimientos.cantidad` como `DOUBLE PRECISION`. `server/domain/consumo.js:8` acepta cantidades positivas fraccionarias y `server/domain/consumo.js:43` las redondea a cuatro decimales en el agrupado, aunque la UI use enteros.
-- **PIN mínimo de cajero — conocido, sin cambio.** `server/repositories/auth.repo.js:439`–`443` fija cuatro caracteres para `user`; `server/repositories/auth.repo.js:453`–`461` aplica esa longitud y exige dígitos. Decisión de negocio pendiente: subirlo a seis dígitos o mantener cuatro con bloqueo estricto por intentos. Opción recomendada: al menos seis dígitos.
-- **Bases de prueba previas al cifrado SMTP — conocido, sin cambio.** `scripts/seed_cafeteria.js:107`–`109` ahora cifra la contraseña al sembrar; las bases de prueba sembradas antes de esa corrección pueden conservarla en claro. Volver a sembrar esas bases de prueba.
-- **`DEVELOPER_PASSWORD` en migración — conocido, sin cambio.** `infra/lib/ecs-stack.js:129` mantiene la inyección porque `database/provisionar-tenant.js:48` lee `process.env.DEVELOPER_PASSWORD` durante el aprovisionamiento; `server/lib/secretos.js:85`–`87` también lo valida en el servidor. Los tests de aprovisionamiento lo usan en `tests/postgres-provisioning.test.js:38`.
+Las comprobaciones citadas aquí describen la evidencia registrada para cada
+problema. La cobertura que se puede ejecutar en el checkout está en [Pruebas](PRUEBAS.md).
+
+## Aritmética monetaria con Number
+
+- **Problema e impacto.** El cierre de caja, el total neto, el vuelto y el
+  prorrateo pasan por aritmética de punto flotante en JavaScript. Un error de
+  redondeo podría afectar la conciliación entre venta, pagos y reportes.
+- **Evidencia y estado.** El comportamiento sigue en
+  [cajas](../server/repositories/cajas.repo.js),
+  [ventas](../server/repositories/ventas.repo.js) y
+  [prorrateo](../server/domain/costos.js). El registro anterior documenta
+  cero discrepancias en 1,1 millones de casos generados de cierre, neto y
+  vuelto con entradas de dos decimales.
+- **Decisión pendiente.** Evaluar una representación monetaria precisa y
+  especificar el redondeo y la compatibilidad de los datos históricos.
+
+## Residuo del prorrateo
+
+- **Problema e impacto.** El residuo se asigna a la última línea. Esto puede
+  producir un descuento negativo en esa línea aunque el total del ticket cuadre.
+- **Evidencia y estado.** Se registraron 5 casos entre 100 000 tickets
+  generados con líneas desde un centavo y descuentos de hasta el 100 % del
+  bruto. Un descuento de 2 centavos sobre líneas de 2, 2, 2 y 1 centavos da
+  descuentos de 1, 1, 1 y −1 centavos. La
+  [prueba de caracterización](../tests/unit/costos-prorrateo.test.js) conserva
+  ese caso. El límite del cajero se documenta en [Reglas de negocio](REGLAS_NEGOCIO.md#pagos-importes-y-anulaciones).
+- **Decisión pendiente.** Definir cómo distribuir los centavos manteniendo el
+  total de la venta y evitando descuentos negativos por línea.
+
+## Escala monetaria y cantidad
+
+- **Problema e impacto.** El detalle de venta combina precios, costos y
+  subtotales `NUMERIC` sin escala fija con cantidades `DOUBLE PRECISION`. La
+  precisión de entrada y la de almacenamiento pueden diferir.
+- **Evidencia y estado.** El esquema está en las
+  [migraciones del tenant](../database/migraciones-tenant.js). La función
+  `agruparItemsVenta` acepta cantidades positivas fraccionarias y redondea el
+  agrupado a cuatro decimales. [Dominio de consumo](../server/domain/consumo.js)
+- **Decisión pendiente.** Fijar escalas de importe y cantidad y definir la
+  compatibilidad con datos y reportes existentes.
+
+## PIN mínimo de cajero
+
+- **Problema e impacto.** Un mínimo de cuatro dígitos reduce las combinaciones
+  disponibles frente a una longitud mayor.
+- **Evidencia y estado.** `validarPoliticaPin` exige cuatro o más dígitos a
+  cajeros. El ingreso aplica límites persistentes de intentos.
+  [Autenticación](../server/repositories/auth.repo.js) · [Límites](SEGURIDAD.md#límites-de-inicio-de-sesión)
+- **Decisión pendiente.** Mantener cuatro dígitos con bloqueo estricto por
+  intentos o exigir al menos seis.
+
+## Bases de prueba previas al cifrado SMTP
+
+- **Problema e impacto.** Una base de prueba sembrada antes de incorporar
+  el cifrado puede conservar la contraseña SMTP del fixture en claro.
+- **Evidencia y estado.** El [seed de cafetería](../scripts/seed_cafeteria.js)
+  cifra ese dato al sembrar. La corrección cubre nuevas cargas del fixture.
+- **Acción pendiente.** Identificar las bases de prueba afectadas y recrear
+  únicamente los fixtures descartables mediante el
+  [procedimiento de instalación](COLABORACION.md#crear-cafeteria-manualmente).
+
+## Variable DEVELOPER_PASSWORD heredada
+
+- **Problema e impacto.** El aprovisionamiento admite una credencial de entorno
+  heredada además de la generación por negocio. Retirar esa variable sin
+  revisar los consumidores puede cambiar el comportamiento de aprovisionamiento.
+- **Evidencia y estado.** El [stack de ECS](../infra/lib/ecs-stack.js) la
+  inyecta, [el aprovisionamiento](../database/provisionar-tenant.js) la lee,
+  [el arranque](../server/lib/secretos.js) la valida y la
+  [integración de aprovisionamiento](../tests/integration/postgres-provisioning.test.js)
+  cubre su uso.
+- **Decisión pendiente.** Definir la retirada coordinada de la variable y la
+  transición de entornos que aún dependen de ella.

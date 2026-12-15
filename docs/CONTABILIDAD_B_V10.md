@@ -16,8 +16,8 @@ en el mismo ámbito incluso después de anular la venta original.
 
 No se hace backfill de identidades antiguas. Las facturas sin los tres datos
 permanecen pendientes. El reporte separa `ventasFacturadas` de
-`ventasFacturaPendiente`. La conexión con el proveedor externo sigue en la
-fase D y usará este mismo método. Aplicar v11 en cada base registrada requiere
+`ventasFacturaPendiente`. La integración de la [fase D](CONTABILIDAD_D_V12.md) usa esta transición para
+confirmar la identidad fiscal de una venta. Aplicar v11 en cada base registrada requiere
 un respaldo previo y la misma verificación por negocio que v10.
 
 Antes de aplicar v11, revisar si ya existen identidades completas duplicadas:
@@ -101,4 +101,4 @@ Si la transacción de migración falla, PostgreSQL revierte v10 completa; revisa
 
 ## Verificación local del 10 de diciembre de 2026
 
-`npm run test:all` terminó correctamente contra PostgreSQL local, sin AWS: 25 archivos de pruebas PostgreSQL, 36 pasos de simulación y 10 pruebas E2E. `tests/postgres-contabilidad-v10.test.js` creó dos bases operativas temporales, comprobó v10 e idempotencia por separado, bloqueó alteraciones y borrados históricos y verificó eventos de anulación, cierre y reapertura. Además, la v10 se aplicó y verificó en las dos bases de AWS dev; [evidencia](EVIDENCIA_RDS_ECS_DEV.md). No se ha documentado una migración de producción pública.
+`npm run test:all` terminó correctamente contra PostgreSQL local, sin AWS: 25 archivos de pruebas PostgreSQL, 36 pasos de simulación y 10 pruebas E2E. La prueba histórica `tests/postgres-contabilidad-v10.test.js` (actualmente en [tests/integration](../tests/integration/postgres-contabilidad-v10.test.js)) creó dos bases operativas temporales, comprobó v10 e idempotencia por separado, bloqueó alteraciones y borrados históricos y verificó eventos de anulación, cierre y reapertura. Además, la v10 se aplicó y verificó en las dos bases de AWS dev; [evidencia](EVIDENCIA_RDS_ECS_DEV.md). No se ha documentado una migración de producción pública.

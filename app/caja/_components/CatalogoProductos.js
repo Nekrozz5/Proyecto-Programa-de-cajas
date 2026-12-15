@@ -305,7 +305,17 @@ export default function CatalogoProductos({
                                 return (
                                     <div
                                         key={p.id}
+                                        role="button"
+                                        aria-label={p.nombre}
+                                        aria-disabled={sinStock}
+                                        tabIndex={sinStock ? -1 : 0}
                                         onClick={() => !sinStock && onSeleccionarProducto && onSeleccionarProducto(p)}
+                                        onKeyDown={(e) => {
+                                            if (e.key === 'Enter' || e.key === ' ') {
+                                                e.preventDefault();
+                                                if (!sinStock) onSeleccionarProducto?.(p);
+                                            }
+                                        }}
                                         className={`group relative flex flex-col justify-between text-left p-3.5 rounded-xl border transition-all duration-150 min-h-[140px] select-none ${
                                             sinStock
                                                 ? 'bg-slate-50 border-slate-200 opacity-60 cursor-not-allowed'

@@ -28,55 +28,10 @@ No representan un dominio comprado ni deben configurarse como si fueran reales.
 
 ## Negocio piloto
 
-`cafeteria` es el tenant piloto porque utiliza casi todas las capacidades del
-sistema:
-
-- Reventa vinculada a insumo mediante receta 1:1, productos libres y recetas.
-- Insumos, sustituciones y modificadores.
-- Combos y promociones.
-- Compras, mermas y vencimiento informativo de insumos.
-- Kardex único y costo promedio ponderado, sin gestión de lotes ni salida PEPS/FIFO.
-- Ventas en efectivo, QR y pagos mixtos.
-- Turnos, arqueos ciegos, egresos e inyecciones de efectivo.
-- Anulaciones auditadas y reportes financieros.
-- Configuración fiscal, branding y notificaciones por correo.
-
-La cafetería es un caso de prueba completo; el producto no estará limitado a
-cafeterías.
-
-## Capacidades funcionales
-
-### Usuarios y permisos
-
-- **Propietario:** autoridad máxima del negocio y acceso completo.
-- **Administrador:** gestiona catálogo, inventario, usuarios, cajas y reportes.
-- **Cajero:** opera el punto de venta, turnos, ventas y cierres.
-- **Developer:** perfil técnico reservado para mantenimiento y soporte.
-
-Cada usuario está vinculado a un tenant y no puede consultar la información de
-otro negocio.
-
-### Cajas y ventas
-
-El sistema permite registrar cajas físicas, autorizar dispositivos, abrir y
-cerrar turnos, declarar arqueos ciegos, registrar ingresos y egresos, controlar
-sobrantes o faltantes y auditar reaperturas.
-
-Las ventas admiten productos libres, reventa como receta 1:1, recetas, combos, modificadores,
-sustituciones, descuentos autorizados, efectivo, QR y pagos mixtos. Cada venta
-debe descontar inventario de forma atómica y conservar el precio, costo e
-información fiscal vigentes al momento de la operación.
-
-### Inventario y reportes
-
-El inventario controla insumos, recetas, combos, compras, mermas, ajustes,
-vencimiento informativo, Kardex único y costo promedio ponderado. No gestiona
-lotes ni salidas PEPS/FIFO; tampoco permite stock negativo.
-
-Los reportes cubren ventas, costos, ganancias, rentabilidad, compras, mermas,
-inventario, Kardex, turnos, arqueos, impuestos y anulaciones. Los cierres y
-reportes pueden enviarse por correo; esta función sigue siendo útil en la
-versión cloud.
+`cafeteria` es el negocio piloto. Permite ensayar desde la compra de
+insumos hasta la venta, el arqueo y los reportes. Las capacidades e invariantes
+vigentes se describen en [Reglas de negocio del POS](REGLAS_NEGOCIO.md), y las
+funciones con acceso reservado en [Funciones ocultas y reservadas](FUNCIONES_OCULTAS_Y_RESERVADAS.md).
 
 ## Planes comerciales propuestos
 

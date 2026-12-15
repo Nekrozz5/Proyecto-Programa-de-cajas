@@ -53,12 +53,17 @@ Cada elemento debe evaluarse antes de un lanzamiento o una refactorización.
 - **Motivo:** No exponer esos métodos hasta definir correctamente la operación,
   conciliación y configuración comercial de las aplicaciones.
 
-#### Pendientes para reactivarla
+El servicio de envíos habilita el canal `mototaxi` del POS. Los canales
+`pedidos_ya` y `yango` tienen sus propios criterios de aceptación para una
+reactivación futura.
 
-- Confirmar cómo se registran las liquidaciones de cada aplicación.
-- Revisar pagos, comisiones, referencias externas y conciliación.
-- Activar los botones mediante configuración, no mediante un `false` fijo.
-- Probar ventas, anulaciones, reportes y cierres de caja por cada canal.
+#### Pendientes para reactivar PedidosYa y Yango
+
+- [ ] Definir la configuración por negocio y comprobar que habilite los controles de cobro de cada plataforma según corresponda.
+- [ ] Registrar un pedido de cada plataforma desde el POS, capturar el número de pedido y los datos de entrega y comprobar que el historial muestre canal, referencia externa y datos del cliente.
+- [ ] Comprobar que `movimientos_pagos` conserve el método `pedidos_ya` o `yango` y la referencia del pedido. Verificar que el pago quede fuera del efectivo físico y de la conciliación QR del negocio.
+- [ ] Definir y probar cómo se registran y concilian las liquidaciones y comisiones de cada plataforma.
+- [ ] Verificar ventas, anulaciones, reportes y cierres para cada canal antes de habilitarlo.
 
 ### 3. Temas visuales oscuro y según dispositivo
 

@@ -1,61 +1,51 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
-import { CheckCircle2, LoaderCircle } from 'lucide-react';
+import { useCaja } from '../_context/CajaContext';
 
-export default function IndicadorConectividad({ estaOffline, ventasPendientes = 0, sincronizando = false, progreso = { actual: 0, total: 0 } }) {
-    const [mostrarCompletado, setMostrarCompletado] = useState(false);
-    const sincronizaba = useRef(false);
-
-    useEffect(() => {
-        if (sincronizando) {
-            sincronizaba.current = true;
-            setMostrarCompletado(false);
-            return;
-        }
-        if (estaOffline) {
-            sincronizaba.current = false;
-            setMostrarCompletado(false);
-            return;
-        }
-        if (!sincronizaba.current || ventasPendientes > 0) return;
-        sincronizaba.current = false;
-        setMostrarCompletado(true);
-        const temporizador = window.setTimeout(() => setMostrarCompletado(false), 5000);
-        return () => window.clearTimeout(temporizador);
-    }, [sincronizando, estaOffline, ventasPendientes]);
-
-    if (sincronizando) {
-        return (
-            <span role="status" aria-live="polite" className="inline-flex items-center gap-2 text-sm font-medium text-sky-700">
-                <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />
-                Sincronizando {progreso.actual} de {progreso.total} ventas...
-            </span>
-        );
-    }
-
-    if (estaOffline) {
-        return (
-            <span role="status" aria-live="polite" className="inline-flex items-center gap-2 text-sm font-medium text-red-700">
-                <span className="h-2 w-2 rounded-full bg-red-500" aria-hidden="true" />
-                Sin conexión{ventasPendientes > 0 && ` · ${ventasPendientes} venta${ventasPendientes === 1 ? '' : 's'} guardada${ventasPendientes === 1 ? '' : 's'}`}
-            </span>
-        );
-    }
-
-    if (mostrarCompletado) {
-        return (
-            <span role="status" aria-live="polite" className="inline-flex items-center gap-2 text-sm font-medium text-emerald-700">
-                <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
-                Sincronización completada
-            </span>
-        );
-    }
+export default function IndicadorConectividad() {
+    const { estaOffline, sincronizacion } = useCaja();
+    const { tickets, otras, progreso, error, reintentar } = sincronizacion;
+    const pendientes = tickets.filter(v => v.estado === 'pendiente');
+    const fallidas = tickets.filter(v => v.estado === 'con_error');
+    const confirmadas = tickets.filter(v => v.estado === 'sincronizada');
+    const completa = !estaOffline && !error && !progreso && !otras &&
+        confirmadas.length > 0 && confirmadas.length === tickets.length;
+    const boton = 'rounded border border-current px-2 py-1 font-semibold disabled:opacity-50';
 
     return (
-        <span role="status" aria-live="polite" className="inline-flex items-center gap-2 text-sm text-slate-500">
-            <span className="h-2 w-2 rounded-full bg-emerald-500" aria-hidden="true" />
-            En línea
-        </span>
+        <section aria-label="Ventas sin conexión" className="mb-3 space-y-2 text-right text-sm text-slate-700">
+            <div role="status" aria-live="polite" className="flex flex-wrap justify-end gap-2">
+                {estaOffline ? <span className="font-medium text-red-700">Sin conexión</span> :
+                    progreso ? <span>Sincronizando {progreso.actual} de {progreso.total} ventas…</span> :
+                    completa ? <span className="font-medium text-emerald-700">Sincronización completada</span> :
+                    <span>En línea</span>}
+                {pendientes.length > 0 && <span>{pendientes.length} pendiente{pendientes.length === 1 ? '' : 's'}</span>}
+                {fallidas.length > 0 && <span className="font-bold text-red-700">{fallidas.length} fallida{fallidas.length === 1 ? '' : 's'}</span>}
+                {confirmadas.length > 0 && <span>{confirmadas.length} confirmada{confirmadas.length === 1 ? '' : 's'}</span>}
+            </div>
+            {error && <div role="alert">{error} <button type="button" className={boton} onClick={() => reintentar()}>Reintentar lectura</button></div>}
+            {otras > 0 && <p>Hay ventas locales sin confirmar de otro operador o sin identidad. Revisa la sesión de origen.</p>}
+            {fallidas.map(v => (
+                <div key={v.claveVenta} className="rounded-lg border border-amber-300 bg-amber-50 p-2 text-amber-950">
+                    Ticket {v.claveVenta.slice(0, 8)} · Turno #{v.cajaId} · {v.errorMensaje || 'Revisar venta local.'}{' '}
+                    {v.proximoIntento && 'Hay un reintento automático previsto. '}
+                    <button type="button" disabled={estaOffline || Boolean(progreso)} className={boton}
+                        onClick={() => reintentar(v.claveVenta)}>Reintentar ticket {v.claveVenta.slice(0, 8)}</button>
+                </div>
+            ))}
+            {(pendientes.length > 0 || confirmadas.length > 0) && (
+                <details>
+                    <summary className="cursor-pointer">Ver tickets locales</summary>
+                    <ul className="max-h-36 overflow-auto">
+                        {[...pendientes, ...confirmadas].map(v => (
+                            <li key={v.claveVenta}>
+                                {v.claveVenta.slice(0, 8)} · Turno #{v.cajaId} · {v.estado === 'pendiente' ? 'Pendiente' :
+                                    v.movimientoId ? `Confirmada #${v.movimientoId}` : 'Sincronizada previamente'}
+                            </li>
+                        ))}
+                    </ul>
+                </details>
+            )}
+        </section>
     );
 }

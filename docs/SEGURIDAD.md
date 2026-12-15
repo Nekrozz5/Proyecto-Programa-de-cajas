@@ -73,6 +73,29 @@ Comprueba el digest de la base, el hash del lockfile, las versiones instaladas, 
 
 El `Dockerfile` ejecuta la imagen final con `USER node`; `.dockerignore` excluye `.env*`, `.git` y `backups`. `infra/lib/ecs-stack.js` entrega credenciales mediante `secrets` tanto a la aplicación como a la tarea de migración; sus bloques `environment` contienen configuración operativa sin valores sensibles.
 
-`SMTP_ENCRYPTION_KEY` es obligatoria para cifrar y descifrar las contraseñas SMTP y se guarda en Secrets Manager. Si se pierde, las contraseñas almacenadas quedan ilegibles y deben ingresarse de nuevo.
+`SMTP_ENCRYPTION_KEY` es obligatoria para cifrar y descifrar las contraseñas SMTP. En AWS se guarda en Secrets Manager. Las tareas de reemplazo necesitan la clave con la que se cifraron las contraseñas. Si se pierde, las contraseñas almacenadas quedan ilegibles y deben ingresarse de nuevo. Las variables de respaldo `SMTP_USER` y `SMTP_PASS`, si se usan, también se inyectan como secretos. Al migrar datos de un negocio, comprueba el cifrado de las contraseñas existentes.
 
-Las sesiones se validan en `server/lib/sesion.js` con JWT HttpOnly y hash bcrypt; los permisos salen del token validado en servidor. El arranque invalida tokens administrativos anteriores mediante `INSTANCE_BOOT_ID`. El límite de solicitudes usa IP (`cf-connecting-ip` con `TRUST_PROXY`) y cuenta. Las cookies se adaptan al acceso desde PC y móvil; `app/layout.js` establece `notranslate` y los endpoints de caja responden con `Cache-Control: no-store`. Las credenciales de developer se generan por negocio durante el aprovisionamiento y se muestran una sola vez.
+`server/lib/sesion.js` verifica la firma `HS256` y la expiración (`exp`) del JWT de la cookie `pos_session` con `HttpOnly`. La firma acredita la integridad y el origen del token. Su contenido sigue siendo legible. Los controles de acceso consultan al usuario activo y su rol vigente. Las contraseñas se verifican por separado con bcrypt (10 rondas). Cajeros usan un PIN numérico de al menos cuatro dígitos. Los perfiles administrativos y técnicos usan contraseñas de al menos ocho caracteres con letra y número. Las credenciales de `developer` se generan por negocio durante el aprovisionamiento y se muestran una sola vez.
+
+Al emitir una sesión de `developer`, `propietario` o `admin`, el servidor añade un `sid` al JWT y registra la sesión en `sesiones_admin` de la base operativa. Para aceptar el token deben coincidir tenant, `sid` y usuario, la fila debe tener `expira_en` futura y `revocada_en` nula. La función de servidor `revocarSesionesAdministrativas` marca las sesiones de un usuario o de todo el tenant. El cierre de sesión en `/api/auth` limpia la cookie. Otro proceso puede verificar la sesión con el mismo `SESSION_SECRET` y acceso a las mismas bases. La vigencia es de 15 minutos para `developer`, 30 para `propietario` y `admin`, y 8 horas para `user`, cuyo acceso también exige un dispositivo POS activo.
+
+En producción, la cookie de sesión usa `Secure` cuando la conexión se identifica como HTTPS. El servidor considera `x-forwarded-proto` y, cuando falta, la URL de la petición. Las cookies de los perfiles administrativos y técnicos son de sesión, sin `Max-Age`. El detector de inactividad de la interfaz solicita el cierre de sesión tras 15 minutos.
+
+En producción, `instrumentation.js` comprueba la configuración de arranque mediante `server/lib/secretos.js`. Exige `SESSION_SECRET` de al menos 32 caracteres y valida `DEVELOPER_PASSWORD` si la variable heredada está presente.
+
+### Límites de inicio de sesión
+
+`server/repositories/auth.repo.js` guarda los fallos de credenciales en `login_intentos` de la base operativa del negocio.
+
+| Contador | Fallos en una ventana de 15 minutos | Bloqueo al alcanzar el umbral |
+| --- | --- | --- |
+| Cuenta, por tenant y nombre de usuario normalizado | 20 | 15 minutos |
+| IP, compartido por las cuentas de esa base operativa cuando el límite por IP está habilitado | 5 | 15 minutos |
+
+La ventana se mide desde el primer fallo. Mientras el bloqueo esté vigente, los siguientes intentos reciben `429`, incluso con la clave correcta. Al vencer el bloqueo o una ventana sin bloqueo, la siguiente comprobación elimina el contador vencido. La validación exitosa de credenciales limpia el contador de la cuenta y el de la IP si se usó.
+
+El repositorio habilita el contador por IP cuando `TRUST_PROXY`, tras quitar espacios de los extremos y convertir a minúsculas, vale `true`. La extracción de IP en `server/lib/ip-cliente.js` exige el valor literal `TRUST_PROXY=true`. `CLIENT_IP_HEADER` admite `x-forwarded-for` (por defecto, con la última IP de la lista), `cf-connecting-ip` y `x-real-ip`. El proxy debe controlar el valor que usa la aplicación. Si la extracción devuelve `default`, los intentos se agrupan bajo `ip:default` cuando el contador IP está habilitado. Esto incluye cabeceras ausentes, inválidas o no admitidas. Si el contador IP está deshabilitado, se aplica solo el límite por cuenta.
+
+### Límites de emparejamiento POS
+
+El canje de códigos de emparejamiento usa claves `emparejar:*` propias en `login_intentos`. El límite es de 20 fallos por tenant y 5 por IP válida, con 15 minutos de ventana y 15 minutos de bloqueo. Cuando la extracción de IP devuelve `default`, se aplica solo el contador del tenant. Un canje exitoso limpia el contador de su IP cuando existe. El contador del tenant vence según su ventana o bloqueo.

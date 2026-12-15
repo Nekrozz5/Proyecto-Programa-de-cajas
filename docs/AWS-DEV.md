@@ -131,8 +131,10 @@ incluyen TCP/UDP `7844` para el túnel.
    `<UUID-del-túnel>.cfargotunnel.com` en modo **Proxied**.
    [Registros DNS comodín](https://developers.cloudflare.com/dns/manage-dns-records/reference/wildcard-dns-records/)
 4. En `deploy/aws-dev.sh`, configura `TENANT_HOST_SUFFIX` con el dominio
-   y `ALLOWED_ORIGINS` con el dominio y su comodín. Usa DNS público en
-   las pruebas HTTPS y retira cualquier entrada de `hosts` que interfiera
+   y `ALLOWED_ORIGINS` con el dominio y su comodín como hosts separados por
+   comas, sin el prefijo `https://`. Si se configura
+   `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY`, conserva el mismo valor para todas
+   las instancias. Usa DNS público en las pruebas HTTPS y retira cualquier entrada de `hosts` que interfiera
    con esos nombres. El ALB sigue disponible para desarrollo.
 
 ### Rotar o revocar el token

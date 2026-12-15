@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import { cerrarTurnoAction } from '../../../server/actions/turnos.actions';
+import { contarVentasPendientes } from '../_lib/offline-db';
 import { useCaja } from '../_context/CajaContext';
 import { Lock, Banknote, QrCode, Smartphone, X } from 'lucide-react';
 
@@ -20,13 +21,10 @@ export default function ModalArqueoCiego({
     const [observacionesCierre, setObservacionesCierre] = useState('');
     const [guardando, setGuardando] = useState(false);
 
-    let movimientos = [];
-    let estaOffline = false;
-    try {
-        const cajaCtx = useCaja();
-        if (cajaCtx?.movimientos) movimientos = cajaCtx.movimientos;
-        estaOffline = cajaCtx?.estaOffline ?? false;
-    } catch (_) {}
+    const { movimientos, estaOffline, sincronizacion } = useCaja();
+    const sinConfirmar = sincronizacion.tickets.some(v =>
+        String(v.cajaId) === String(cajaAbierta?.id) && v.estado !== 'sincronizada'
+    );
 
     const totalAppsDesdeCaja = Number(cajaAbierta?.ventas_apps_total ?? 0) > 0
         ? Number(cajaAbierta.ventas_apps_total)
@@ -73,6 +71,10 @@ export default function ModalArqueoCiego({
 
         try {
             setGuardando(true);
+            if (await contarVentasPendientes(usuarioActual.tenantId, cajaAbierta.id)) {
+                onError?.('Hay ventas locales sin confirmar en este turno. Revisa la cola en el POS antes de cerrar.');
+                return;
+            }
             const res = await cerrarTurnoAction({
                 cajaId: cajaAbierta.id,
                 efectivoReal: montoDeclarado,
@@ -107,6 +109,11 @@ export default function ModalArqueoCiego({
                 Una vez cerrada la caja, solo el Administrador podrá volver a abrirla y revisar el cuadre.
             </div>
 
+            {sinConfirmar && (
+                <p role="alert" className="text-sm text-red-700">
+                    Hay ventas locales sin confirmar en este turno. Revisa la cola en el POS antes de cerrar.
+                </p>
+            )}
             <label className="text-xs font-bold text-slate-700 flex flex-col gap-1">
                 <span className="flex items-center gap-1.5">
                     <Banknote className="w-4 h-4 text-emerald-600" />
@@ -157,7 +164,7 @@ export default function ModalArqueoCiego({
             )}
 
             <label className="text-xs font-bold text-slate-700 flex flex-col gap-1">
-                <span>Observaciones de Cierre (Opcional):</span>
+                <span>Observaciones de Cierre (obligatorias si hay diferencia):</span>
                 <input
                     type="text"
                     placeholder="Ej. Billete deteriorado, corte de luz, nota al administrador..."
@@ -192,10 +199,10 @@ export default function ModalArqueoCiego({
     if (isModal) {
         return (
             <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-150">
-                <div className="bg-white rounded-xl shadow-2xl border border-slate-200 max-w-[520px] w-full max-h-[92vh] flex flex-col overflow-hidden">
+                <div role="dialog" aria-modal="true" aria-labelledby="titulo-modal-arqueo" className="bg-white rounded-xl shadow-2xl border border-slate-200 max-w-[520px] w-full max-h-[92vh] flex flex-col overflow-hidden">
                     <div className="px-5 py-4 border-b border-slate-200 bg-slate-50 flex justify-between items-center shrink-0">
                         <div>
-                            <h3 className="text-lg font-bold text-slate-900 flex items-center gap-2">
+                            <h3 id="titulo-modal-arqueo" className="text-lg font-bold text-slate-900 flex items-center gap-2">
                                 <Lock className="w-5 h-5 text-slate-700" />
                                 <span>Cerrar Turno #{cajaAbierta?.id} (Arqueo Ciego)</span>
                             </h3>

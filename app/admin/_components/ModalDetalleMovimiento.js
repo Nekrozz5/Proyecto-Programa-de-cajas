@@ -164,7 +164,7 @@ export default function ModalDetalleMovimiento({ movimiento, isOpen, onClose }) 
                                 </div>
                             </div>
                             <p className="text-[11px] text-amber-800 m-0">
-                                ℹ️ Despacho coordinado mediante transporte mototaxi local. El monto de la venta fue cobrado e ingresado a la caja física de la estación.
+                                ℹ️ Despacho coordinado por mototaxi. El cobro se concilia según el medio de pago del ticket.
                             </p>
                         </div>
                     )}

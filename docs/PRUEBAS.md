@@ -1,24 +1,74 @@
-# Checklist de Pruebas Funcionales y de Concurrencia
+# Pruebas del POS
 
-Lista de verificación manual para validar arranque, seguridad, control de caja, stock atómico, arqueo ciego, recetas, modificadores, combos, régimen fiscal, pagos mixtos, Kardex único de insumos, anulaciones, multicaja, reportes y notificaciones.
+Usa esta página para preparar el entorno y ejecutar las suites. Consulta la
+[matriz de cobertura](calidad/MATRIZ_COBERTURA.md) para localizar una regla y sus
+aserciones, la [estrategia](calidad/ESTRATEGIA_PRUEBAS.md) para escoger el nivel de
+prueba y los [procedimientos manuales](calidad/PRUEBAS_MANUALES.md) para las
+comprobaciones en navegador o con servicios externos.
 
-La migración v12 y el adaptador Factura.bo están en el checkout; su simulación local no acredita emisión fiscal real. Consulta [Contabilidad D v12](CONTABILIDAD_D_V12.md) para las verificaciones pendientes con SIAT piloto. Las pruebas con proveedor requieren una clave propia de cada colaborador según [Colaboración](COLABORACION.md).
+## Facturación v12 sin conexión al proveedor
 
-## Facturación externa v12: casos pendientes de cierre
+Las pruebas usan datos sintéticos. No cargan `.env.local` con los comandos siguientes.
+En Bash, desde la raíz, ejecuta la primera línea para las unitarias fiscales.
+La segunda requiere `POSTGRES_TEST_URL` exportada con la base de mantenimiento
+`postgres` de un clúster exclusivo de pruebas y permiso `CREATEDB`. El fixture
+crea y elimina sus propias bases. Si falta la variable, los casos fiscales de
+integración se omiten y el resultado queda sin verificar.
 
-- [ ] Sin credencial propia o con proveedor deshabilitado, la venta conserva su solicitud `pendiente` y no envía tráfico a Factura.bo.
-- [ ] En sandbox `mock` local, la solicitud queda `simulada` y el movimiento no recibe CUF ni número fiscal confirmado.
-- [ ] Con una cuenta conectada al SIAT piloto, comprobar coincidencia del NIT, importe, ámbito, número, CUF y estado antes de marcar `emitida`.
-- [ ] Probar timeout, 409, rechazo y reintento sin duplicar facturas; conciliar los estados `incierta` y `rechazada`.
-- [ ] Verificar anulación fiscal y la separación respecto de la anulación interna; cerrar homologación de notas antes de habilitarlas.
-- [ ] Aplicar v12 y restaurar respaldos en dos bases aisladas; luego verificar el alcance para cada negocio existente y nuevo.
+```bash
+node --test tests/unit/{facturabo-adapter,construccion-factura}.test.js
+node --test --test-concurrency=1 tests/integration/postgres-{emision-fiscal-v12,conciliacion-fiscal,anulacion-fiscal,confirmacion-fiscal-v11,contabilidad-v10,reportes-fase-c,reportes}.test.js
+```
 
-## Suite automatizada sobre PostgreSQL
+| Nivel | Alcance |
+| --- | --- |
+| Unitarias | Construcción con CI o NIT, efectivo o QR, restricciones de productos, cantidades y centavos. Adaptador, errores, claves y aborto a los 15 segundos con reloj controlado. |
+| Integración PostgreSQL | Venta por repositorio, solicitud, intentos, confirmación auditada, concurrencia, ventana de 29 días, ajustes y aislamiento entre dos negocios. Incluye las regresiones v10, v11 y de reportes. |
+| Dobles HTTP | `tests/fixtures/fiscal/` inyecta `fetchImpl` y bloquea el `fetch` global. Una llamada inesperada, ausente o con otra clave falla incluso si el procesador captura el error. Tanto `simulada` como `emitida` se prueban con respuestas locales. |
 
-Configura `POSTGRES_TEST_URL` en `.env.local` con una base de mantenimiento
-separada, por ejemplo `postgres`, y un rol con permiso `CREATEDB`. Las pruebas
-crean y eliminan bases propias. `npm run test:postgres` falla antes de ejecutar
-la suite si `POSTGRES_TEST_URL` falta, está vacía o contiene solo espacios.
+Los recorridos conectados se documentan en las
+[pruebas manuales con proveedor fiscal](calidad/PRUEBAS_MANUALES.md#m22) y en
+[Contabilidad D v12](CONTABILIDAD_D_V12.md).
+
+## Pruebas automatizadas
+
+Instala las dependencias con `npm ci` y usa la versión de Node.js 22 fijada en
+el [Dockerfile](../Dockerfile), que también usa GitHub Actions.
+
+| Comando | Suite y resultado esperado |
+| --- | --- |
+| `npm test` o `npm run test:unit` | Ejecuta las pruebas unitarias de `tests/unit/` sin PostgreSQL, Chromium ni `.env.local`. |
+| `npm run test:postgres` | Ejecuta la integración de `tests/integration/` sobre bases temporales. Informa cuántos archivos pasaron o fallaron. |
+| `npm run test:e2e` | Prepara un servidor Next y bases temporales, y ejecuta las pruebas de `tests/e2e/` en Chromium. |
+| `npm run simular` | Ejecuta el flujo comercial y de auditoría, y genera `tests/reporte_simulacion.*`. |
+| `npm run test:coverage` | Ejecuta las mismas unitarias e imprime la cobertura por archivo y el total. |
+| `npm run test:all` | Ejecuta unitarias, integración PostgreSQL, simulación y E2E en ese orden. Devuelve el código del primer comando que falla y detiene la secuencia. |
+| `npm run docs:check` | Comprueba enlaces locales, referencias de la matriz y scripts npm vigentes. |
+| `npm run imports:check` | Comprueba los límites de imports del árbol de trabajo respecto a `HEAD`. |
+
+Antes `npm test` era un alias del simulador. Ahora ejecuta las unitarias.
+Para recorrer el flujo comercial, usa `npm run simular`. Los informes
+`tests/reporte_simulacion.md` y `tests/reporte_simulacion.json` indican los
+escenarios ejecutados, aprobados, fallidos y omitidos. Un escenario obligatorio
+omitido, repetido o fallido hace que el proceso termine con error. El simulador
+compara importes finales en centavos y conserva la precisión del stock y del CPP.
+
+Los ejecutores de Node descubren recursivamente archivos `*.test.js`, ordenan
+sus rutas y devuelven un error si la suite está vacía. La integración ejecuta
+cada archivo en un proceso separado, de uno en uno, e informa los fallos al
+terminar el recorrido. Playwright descubre los escenarios dentro de
+`tests/e2e/` y devuelve un error cuando la ejecución no encuentra pruebas.
+
+### Integración, simulación y E2E
+
+Configura `POSTGRES_TEST_URL` con la base de mantenimiento `postgres` de un
+clúster exclusivo de pruebas y un rol con permiso `CREATEDB`. Puedes exportar
+la variable o definirla en `.env.local`. Indica el servidor en la URL o usa
+un socket privado como en el ejemplo de WSL.
+El fixture rechaza otras bases y parámetros como `database`, `dbname` y
+`options`. Las pruebas crean y eliminan bases propias. `npm run test:postgres`
+falla antes de ejecutar la suite si `POSTGRES_TEST_URL` falta, está vacía o
+contiene solo espacios.
 Para E2E, instala Chromium con
 `npx playwright install chromium`.
 
@@ -26,178 +76,205 @@ Para E2E, instala Chromium con
 npm run test:all
 ```
 
-El comando ejecuta `test:postgres` (migraciones, aprovisionamiento, identidad,
-operación, reportes y aislamiento), `simular` (flujo comercial y auditoría) y
-`test:e2e` (navegador y autenticación de dispositivos POS).
-La v10 contable se prueba en dos bases operativas temporales. Es una corrección
-general del POS: cada negocio existente debe recibir la misma migración y los
-negocios nuevos deben recibirla al aprovisionarse.
+### Ciclo comercial del POS en Chromium
+
+Los escenarios A–I se ejecutan con el servidor temporal de `test:e2e`.
+El fixture crea un negocio por escenario con sus propios operadores, estación,
+productos e insumos. Cada terminal se empareja en el navegador. Las ventas,
+anulaciones, movimientos de efectivo y cierres se registran desde la interfaz.
+Las comprobaciones de persistencia usan conexiones de solo lectura a las bases
+temporales. Los negocios arrancan con recibos internos y sin destinatarios de
+correo verificados. El servidor E2E limita a tres las conexiones de cada pool
+operativo para compartir el clúster desechable durante la suite completa.
+
+Los casos A–I del ciclo comercial se identifican en la
+[matriz de cobertura](calidad/MATRIZ_COBERTURA.md#caja-cobro-y-anulaciones),
+incluida la [descarga de reportes](calidad/MATRIZ_COBERTURA.md#reportes-fiscalidad-y-correo).
+
+Con `POSTGRES_TEST_URL` apuntando al clúster de pruebas, ejecuta cada escenario
+en un proceso independiente y después la suite completa. Cambia la letra del
+filtro para ejecutar un solo caso. `--retries=0` desactiva los reintentos,
+también cuando se ejecuta en CI.
+
+```bash
+for caso in A B C D E F G H I; do
+  npm run test:e2e -- --retries=0 --grep "${caso} ·" || exit 1
+done
+npm run test:e2e -- --retries=0
+```
+
+### Ventas offline
+
+Usa el entorno de pruebas aislado descrito arriba. El fixture aplica el historial del código hasta v14, incluidas v13 para el origen de la venta y v14 para la traza del conflicto. Esta prueba no acredita el estado de otras bases.
+
+```bash
+npm run test:unit
+npm run test:postgres
+npm run test:e2e -- --retries=0 offline.spec.js delivery.spec.js
+npm run build
+```
+
+Las [pruebas de la cola](VENTAS_OFFLINE.md#pruebas) cubren recarga, pérdida de respuesta, reintento, sesión, aislamiento, concurrencia, stock negativo, reportes y anulación. Chromium trabaja con datos generados, dos pestañas y un reloj controlado para los reintentos. Se usan recibos internos en el navegador. La prueba fiscal de concurrencia se detiene en la solicitud registrada en PostgreSQL.
+
+### Migraciones y aprovisionamiento
+
+Con el clúster aislado y la URL de mantenimiento exportada, ejecuta la suite
+completa con `npm run test:postgres`. Para comprobar solo estos cuatro archivos
+sin cargar `.env.local`, usa el siguiente comando desde la raíz.
+
+```bash
+NODE_ENV=test node --test --test-concurrency=1 tests/integration/postgres-{migrations,provisioning,contabilidad-v10,confirmacion-fiscal-v11}.test.js
+```
+
+`conBasesPostgres` crea cada base desde `template0`, verifica su nombre y
+aparta las conexiones de control y negocios heredadas durante la prueba.
+Al finalizar cierra los pools, elimina solo las bases creadas y restaura el
+entorno. Un caso provoca una aserción fallida y comprueba en `pg_database`
+que desaparecieron ambas bases.
+
+Los fixtures de `tests/fixtures/migrations/` construyen cada punto de partida
+aplicando las migraciones originales en orden. La preparación histórica solo
+se habilita con `POSTGRES_TEST_URL` fuera de producción y exige una base
+temporal vacía. Tras insertar datos sintéticos,
+el ejecutor habitual aplica todas las pendientes. Se comprueban las versiones
+consecutivas y las fechas de aplicación anteriores.
+
+| Origen | Comprobaciones al llegar a v14 |
+| --- | --- |
+| Vacía | Rollback, concurrencia, tablas y restricciones iniciales. |
+| v7 | Lotes y stock directo originales, archivo de productos y combos, compra de insumo conservada. |
+| v11 | Solicitudes históricas emitidas y pendientes, sin solicitudes para recibos ni negocios sin facturación. |
+| v12 | Venta previa con valores offline predeterminados, solicitud e intento fiscal conservados. |
+| v13 | Venta offline y fecha de sincronización intactas, restricciones del Kardex, rollback y reintento. |
+| v14 | Reaplicación sin cambiar el historial, importes ni fechas. |
+
+El aprovisionamiento contrasta `control_tenants.schema_version` con el
+historial de dos negocios. Las pruebas contables y de confirmación fiscal
+también se ejecutan en dos bases operativas distintas. El CLI de producción
+siempre aplica todas las migraciones pendientes.
+
+### Cobertura unitaria
+
+El [ejecutor nativo de Node.js 22](https://nodejs.org/docs/latest-v22.x/api/test.html#collecting-code-coverage)
+imprime porcentajes de líneas, ramas y funciones con
+`--experimental-test-coverage`. La ejecución solo exige que las pruebas pasen.
+El informe incluye los archivos JavaScript cargados bajo `server/` y
+`database/`, y el script `scripts/backup-postgres.js`. El alcance inicial
+comprende dominio de consumo, costos y fiscalidad, utilidades de sesión, SMTP e
+IP, reportes, repositorios, resolución de tenants y secretos, configuración
+del pool PostgreSQL y respaldo.
+
+Los porcentajes se refieren a los archivos de esas capas que cargan las
+unitarias. Los módulos que no se cargan quedan fuera del informe, al igual
+que las dependencias, `.next/` y otras salidas de compilación, los archivos
+de pruebas y sus fixtures. El informe se muestra en la terminal.
+
+### Pruebas de sesión en WSL
+
+Si ya tienes un clúster PostgreSQL exclusivo para pruebas, exporta su `POSTGRES_TEST_URL` en la terminal y ejecuta el siguiente comando. `node --test` por sí solo no carga `.env.local`.
+
+```bash
+node --test tests/unit/sesiones-fail-closed.test.js tests/integration/postgres-sesiones-admin.test.js
+```
+
+`sesiones-fail-closed.test.js` simula el registro de sesión y comprueba el rechazo si la consulta no devuelve una fila válida. `postgres-sesiones-admin.test.js` distingue registro activo, ausente, expirado y revocado en bases temporales independientes. La expiración del registro se comprueba con un JWT vigente. Otro caso verifica el token en un proceso Node independiente con el mismo secreto de prueba y las mismas bases temporales.
+
+Si el servidor configurado en `.env.local` también aloja las bases del POS, ejecuta este bloque desde la raíz del repositorio en WSL, con tu usuario habitual. Requiere `python3`, `pg_config` y los binarios del servidor PostgreSQL. Inicia un clúster temporal accesible solo por socket privado, pasa su URL al proceso de pruebas y lo elimina al terminar. El bloque deja `.env.local` intacto.
+
+```bash
+python3 - <<'PY'
+import os
+import pwd
+import subprocess
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from urllib.parse import urlencode
+
+env = {'PATH': os.environ['PATH'], 'LC_ALL': 'C'}
+binarios = Path(subprocess.check_output(['pg_config', '--bindir'], env=env, text=True).strip())
+usuario = pwd.getpwuid(os.getuid()).pw_name
+puerto_socket = 55401
+
+with TemporaryDirectory(prefix='pos-pruebas-', dir='/tmp') as temporal:
+    datos = Path(temporal) / 'data'
+    subprocess.run([binarios / 'initdb', '-D', datos, '-U', usuario,
+                    '--auth-local=peer', '--auth-host=scram-sha-256',
+                    '--no-locale', '--encoding=UTF8'], env=env, check=True)
+    pg_ctl = [binarios / 'pg_ctl', '-D', datos, '-w']
+    opciones = (f"-c listen_addresses='' -c unix_socket_directories={temporal} "
+                f"-c unix_socket_permissions=0700 -p {puerto_socket}")
+    subprocess.run([*pg_ctl, '-l', Path(temporal) / 'postgres.log', '-o', opciones, 'start'],
+                   env=env, check=True)
+    try:
+        conexion = urlencode({'host': temporal, 'port': puerto_socket, 'user': usuario})
+        resultado = subprocess.run(
+            ['node', '--test', 'tests/unit/sesiones-fail-closed.test.js',
+             'tests/integration/postgres-sesiones-admin.test.js'],
+            env={**env, 'NODE_ENV': 'test', 'POSTGRES_TEST_URL': 'postgresql:///postgres?' + conexion},
+        )
+    finally:
+        subprocess.run([*pg_ctl, '-m', 'fast', 'stop'], env=env, check=True)
+    raise SystemExit(resultado.returncode)
+PY
+```
 
 ## Verificaciones de calidad en GitHub Actions
 
 El workflow [Quality](../.github/workflows/quality.yml) corre en pull requests,
-pushes a `main` y ejecuciones manuales. Publica cuatro checks independientes.
+pushes a `main` y ejecuciones manuales. Publica siete checks independientes.
 
 | Check | Comando |
 | --- | --- |
 | Build | `npm run build` |
+| Unitarias y cobertura | `npm run test:coverage` |
+| Documentación | `npm run docs:check` |
+| Límites de imports | `npm run imports:check` |
 | PostgreSQL | `npm run test:postgres` |
 | Simulación | `npm run simular` |
 | E2E Chromium | `npm run test:e2e` |
 
-Cada job de pruebas recibe su propio servicio PostgreSQL 16 desechable en el
-runner. `POSTGRES_TEST_URL` apunta a la base de mantenimiento `postgres` en
+Cada job de integración, simulación o E2E recibe su propio servicio PostgreSQL
+16 desechable en el runner. `POSTGRES_TEST_URL` apunta a la base de mantenimiento `postgres` en
 `127.0.0.1`, con un puerto asignado al job y credenciales exclusivas del
 contenedor de CI. Las suites crean bases temporales a partir de esa conexión.
-E2E instala Chromium y sus dependencias antes de iniciar el fixture. Consulta el
-resultado de cada check y su log para ver el resultado del comando o el fallo
-de preparación. Los cuatro checks se pueden exigir en la protección de `main`.
+El comando de cobertura ejecuta las unitarias una vez sin PostgreSQL. El
+resumen del job recoge líneas, ramas y funciones de los archivos que la suite
+carga dentro de `server/**/*.js`, `database/**/*.js` y `scripts/backup-postgres.js`,
+sin umbral de aprobación. E2E instala Chromium y sus dependencias antes de
+iniciar el fixture. Consulta el log de cada check para ver el resultado del
+comando o el fallo de preparación.
 
----
+En un PR, la revisión de imports compara el resultado de la fusión con la
+revisión base del PR. En un push a `main`, usa la revisión anterior al push.
+La ejecución manual compara el commit con su primer padre. Para reproducir
+un rango localmente, ejecuta `npm run imports:check -- --base HEAD^` o indica
+el SHA de la base del PR. El comando enumera los cruces previos y falla si
+encuentra una dependencia nueva o redirigida que infrinja los
+[límites de imports](../CODING_STANDARDS.md).
 
-## 1. Arranque y Migraciones
-- [ ] Aprovisiona un tenant de pruebas, inicia `npm run dev` y abre su subdominio.
-- [ ] Repite el aprovisionamiento y verifica que `schema_migrations` conserva una fila por versión. La migración 9 elimina las estructuras de inventario directo y lotes; aplícala solo sobre tenants de prueba ya recreados o resembrados.
-- [ ] En dos bases operativas de prueba, comprueba que la v10 queda aplicada una sola vez en cada una, que `control_tenants.schema_version` coincide y que los registros de un negocio no aparecen en el otro. [Casos de v10](CONTABILIDAD_B_V10.md).
+La revisión documental abarca los Markdown de la raíz, `docs/` y la plantilla
+de PR. Revisa enlaces de archivo, anclas, rangos de líneas y las rutas de
+prueba de la matriz. Comprueba los scripts vigentes que se citan en prosa,
+código en línea o comandos de shell. En una referencia histórica o futura,
+coloca `<!-- docs-check: historical -->` o `<!-- docs-check: future -->` en
+una línea propia antes del bloque, separado con una línea en blanco, para
+omitir la comprobación de comandos en ese bloque. Para un ejemplo enteramente
+ilustrativo usa `<!-- docs-check: example -->`. Los comandos de
+`docs/archive/` se consideran históricos y sus enlaces siguen verificándose.
 
-## 2. Seguridad y Sesión
-- [ ] Inicia sesión con una clave correcta y luego con una incorrecta. Después de 5 fallos seguidos debe bloquear temporalmente por rate limiting.
-- [ ] La cuenta `developer` no debe aparecer en la lista desplegable de usuarios, pero sí poder entrar escribiéndola manualmente.
-- [ ] Como cajero (`user`), intenta acceder a `/admin` escribiendo la URL directamente: debe redirigir o denegar el acceso.
-- [ ] Con las herramientas del navegador (`F12 → Network`), reenvía una petición manipulando `usuarioId` o `adminId` en el cuerpo. El servidor debe validar exclusivamente la cookie HttpOnly de sesión, impidiendo la suplantación de identidad.
-- [ ] Cambiar la propia contraseña debe exigir obligatoriamente la clave actual.
-- [ ] Intentar registrar una contraseña de menos de 8 caracteres para un usuario administrador debe ser rechazado.
+## Ventas de mostrador y envíos por mototaxi
 
-## 3. Caja y Validaciones
-- [ ] Abre una caja en una estación física e intenta abrirla nuevamente en la misma estación: debe rechazarlo.
-- [ ] Egreso sin motivo, con monto `0` o negativo: debe ser rechazado.
-- [ ] Venta con cantidad `0` o negativa: debe ser rechazada.
-- [ ] Cierra la caja y luego intenta vender o registrar un egreso en ella: debe rechazarlo.
-- [ ] Con la caja cerrada, entra como cajero y abre un nuevo turno: debe permitirlo y asignar un número de turno correlativo.
+Exporta `POSTGRES_TEST_URL` para el clúster de pruebas y ejecuta estos comandos desde la raíz.
 
-## 4. Stock y Concurrencia
-- [ ] Registra una compra de un artículo de reventa por su presentación (p. ej. una caja de 24 unidades) y confirma que el saldo del insumo aumente en unidades base.
-- [ ] Intenta vender más unidades de las disponibles: debe rechazarse por falta de stock.
-- [ ] Vende el mismo artículo en dos líneas del carrito y confirma que la validación agrupe el consumo antes del descuento.
-- [ ] Venta de dos productos donde el segundo no tiene stock suficiente: la transacción debe hacer rollback completo y no descontar el primero.
-- [ ] Intenta vender la última unidad disponible desde dos pestañas: solo una venta debe completarse por el descuento atómico del insumo.
-
-## 5. Efectivo, Cambio y Arqueo Ciego
-- [ ] Venta de `25 Bs` recibiendo `50 Bs`: el cálculo reactivo debe indicar un cambio de `25 Bs`.
-- [ ] Registrar un `ingreso_efectivo` (inyección de cambio/sencillo de `50 Bs`): debe incrementar el efectivo esperado en el cajón físico, sin sumar a las ventas ni a las ganancias operativas.
-- [ ] Con fondo inicial de `100 Bs`, una venta en efectivo de `30 Bs`, otra por QR de `20 Bs`, un egreso de `10 Bs` y una inyección de cambio de `50 Bs`:
-  - `Efectivo esperado = 100 + 30 + 50 − 10 = 170`
-  - `QR esperado = 20`
-- [ ] Al cerrar caja, el cajero realiza el conteo a ciegas (no ve el cálculo del sistema). Si ingresa `168`, el arqueo debe registrar una diferencia de `−2` (faltante).
-
-## 6. Insumos, Recetas y Costo Promedio Ponderado
-- [ ] Crea un insumo en kilogramos y asigna una receta en gramos a un producto; realiza una venta y comprueba el descuento exacto de la masa del insumo.
-- [ ] Costo Promedio Ponderado (NIC 2): registra una compra de `10 kg` a `10 Bs/kg` y luego otra compra de `10 kg` a `20 Bs/kg`. El costo unitario del insumo debe quedar en `15 Bs/kg` y el costo calculado de las recetas vinculadas debe actualizarse en cascada.
-- [ ] Intenta vender una cantidad que exceda la disponibilidad del insumo limitante: la venta debe ser rechazada sin alterar el inventario.
-- [ ] Crea una reventa: debe quedar vinculada a un insumo mediante una receta 1:1; no debe existir una modalidad de producto con stock propio.
-
-## 7. Anulación de Ventas (Prueba Crítica)
-- [ ] Vende un producto con receta y toma nota del stock del insumo antes y después.
-- [ ] Modifica la receta o compra el insumo a un precio distinto.
-- [ ] Anula la venta documentando un motivo obligatorio: el stock debe reincorporarse exactamente en la proporción congelada al momento de la venta.
-- [ ] Intentar anular sin motivo documentado o intentar anular un ticket previamente anulado debe ser bloqueado.
-- [ ] Comprueba que los movimientos del ticket anulado no se computen en arqueos, totales de venta, ganancias ni gráficos.
-
-## 8. Multicaja y Estaciones Físicas (`cajas_fisicas`)
-- [ ] En `/admin`, crea una nueva estación de cobro (ej. "Caja 2 - Barra").
-- [ ] Inicia sesión con dos cajeros en navegadores o perfiles distintos y abre un turno simultáneamente en la "Caja 1" y en la "Caja 2": ambas deben operar de forma independiente y en paralelo.
-- [ ] En `/admin`, intenta desactivar una caja física que tiene un turno abierto en curso: el sistema debe impedirlo y mostrar una advertencia.
-- [ ] Intenta desactivar la única caja física activa del establecimiento: el sistema debe bloquear la operación para garantizar que siempre exista al menos una estación disponible.
+```bash
+NODE_ENV=test node --test tests/integration/postgres-delivery.test.js
+npm run test:e2e -- --retries=0 delivery.spec.js
+```
 
 ## 9. Reportes y Exportación Multiformato
-- [ ] En `/admin`, ingresa a la sección de reportes y descarga el reporte en formato **Excel (`.xlsx`)**: verifica que contenga las 9 hojas contables completas con costos congelados, prorrateo de descuentos y Kardex detallado.
-- [ ] En la auditoría de un turno específico, haz clic en **"Exportar PDF"**: verifica que el documento se genere correctamente con el resumen financiero, liquidación de impuestos (Débito IVA, IT, Crédito Fiscal) y tabla de movimientos.
-- [ ] Descarga el reporte en formato **CSV** y confirma que se abra con la estructura de columnas esperada.
-- [ ] Valida que los gráficos interactivos de Recharts en `/admin` (7 días, flujo por hora, top productos y métodos de pago) reflejen los datos reales de ventas sin incluir anulaciones.
+
+[Procedimiento de verificación de reportes](calidad/PRUEBAS_MANUALES.md#m09).
 
 ## 10. Notificaciones Automáticas por Correo Electrónico
 
-Ejecuta estos casos manuales desde un navegador contra un negocio de prueba en AWS, con un proveedor SMTP y buzones de prueba. Las credenciales de respaldo del contenedor (`SMTP_USER` y `SMTP_PASS`) y la clave de cifrado (`SMTP_ENCRYPTION_KEY`) deben venir de Secrets Manager o del mecanismo cloud aprobado. Usa `.env.local` solo si reproduces los casos en desarrollo local.
-
-- [ ] **Envío de prueba.** Comprueba que el panel indique si hay credenciales y destinatarios verificados. Usa **Enviar Correo de Prueba** y confirma la recepción en el buzón de destino.
-- [ ] **Cierre de caja y adjunto Excel.** Cierra un turno como cajero. Confirma que el arqueo quede guardado y que la pantalla responda sin esperar al envío SMTP. Comprueba que solo los destinatarios activos y verificados del negocio reciban el resumen HTML. Abre el adjunto `Reporte_Turno_<id>_<fecha>.xlsx` y coteja sus movimientos y totales con el turno cerrado.
-- [ ] **Reenvío manual.** Desde el historial de turnos, reenvía el reporte de un turno cerrado y comprueba que el correo incluya el Excel de ese turno.
-- [ ] **Credenciales inválidas.** Usa una contraseña de prueba rechazada por el proveedor. Comprueba que el envío de prueba muestre el fallo de autenticación y que un cierre se guarde aunque falle el envío. Revisa que el error y los registros no expongan la contraseña. Restaura las credenciales válidas y confirma la recepción al reenviar el reporte.
-- [ ] **Tiempo de espera agotado (timeout).** Usa un servidor SMTP de prueba que acepte la conexión y retrase el saludo. Comprueba que el envío de prueba falle al agotarse el tiempo de espera y que el cierre se guarde sin esperar al correo. Revisa el error SMTP en los registros del contenedor. Restaura el servidor SMTP y verifica el reenvío del reporte.
-- [ ] **Reinicio del contenedor.** Con una contraseña cifrada y destinatarios verificados guardados para el negocio, reemplaza la tarea ECS de prueba. Comprueba que la nueva tarea recibe la clave de cifrado desde el mecanismo cloud aprobado y que los destinatarios siguen verificados. Cierra otro turno y confirma que se recibe el Excel sin volver a cargar la configuración. Para un envío interrumpido durante el reemplazo, verifica que el turno siga cerrado y que el reporte pueda reenviarse desde el historial.
-
-## 11. Blindaje Multi-Dispositivo y Operación en la Nube (AWS)
-- [ ] **Cookies Adaptativas y Sincronización sin Caché:**
-  - Conéctate por HTTPS en producción (AWS): la cookie de sesión debe adoptar `secure: true` automáticamente según `x-forwarded-proto` y permitir operar múltiples terminales en paralelo.
-  - Comprueba que las respuestas de `/api/caja` incluyan encabezados `Cache-Control: no-store` para impedir que navegadores de distintas terminales almacenen estados de caja desactualizados.
-- [ ] **Blindaje contra traducción automática:**
-  - En Google Chrome, activa la traducción automática de páginas: comprueba que las directivas `notranslate` en `app/layout.js` eviten rupturas en el reconciliador del DOM de React en las pantallas de cobro y administración.
-
-## 12. Grupos de Modificadores, Reemplazos y Complementos de Recetas (v7)
-- [ ] **Configuración en Administrador (`/admin`):**
-  - Crea un grupo de selección única obligatorio (ej. "Tipo de Leche") con una opción por defecto (Leche Entera) y opciones de reemplazo con recargo (ej. Leche de Almendras `+1.50 Bs`, reemplazando el insumo base).
-  - Crea un grupo de selección múltiple opcional (ej. "Extras y Siropes") con opciones de adición de insumos (ej. Extra Shot Café `+3.00 Bs`, Sirope Vainilla `+2.00 Bs`) y opciones operativas (ej. "Sin Azúcar", "Tostado").
-  - Asigna los grupos al producto con receta (ej. "Cappuccino Barista").
-- [ ] **Venta y Selección Interactiva en Caja (`/caja`):**
-  - Haz clic en el producto configurado: se debe desplegar el modal interactivo de personalización.
-  - Verifica que no permita confirmar si no se ha completado la selección de grupos obligatorios.
-  - Selecciona un reemplazo (Leche de Almendras) y un extra (Extra Shot): comprueba que el precio total de la línea en el carrito aumente reactivamente con los recargos correspondientes.
-  - Completa el cobro y anota el stock de los insumos antes y después: verifica que el insumo base reemplazado **no** se descuente, que el insumo sustituto sí se descuente en la proporción exacta y que el insumo extra también se descuente.
-- [ ] **Anulación y Rollback con Modificadores:**
-  - Anula el ticket de la venta anterior: verifica que el sistema reintegre el insumo de reemplazo y el insumo extra según lo registrado en `detalle_movimientos_modificadores`, manteniendo el stock de la leche entera intacto.
-- [ ] **Filtrado Multi-Categoría y Buscador en POS:**
-  - En la vista de mostrador (`/caja`), prueba activar varias categorías simultáneamente o escribir en el buscador: comprueba que el listado de productos y los contadores se actualicen reactivamente y que el filtro se reinicie automáticamente tras registrar la venta.
-
-## 13. Combos y Promociones con Descuento Atómico de Inventario y Límites (v8)
-- [ ] **Creación de Combo:** En `/admin` (pestaña Combos), crea un combo que combine una receta y una reventa 1:1 (ej. "Combo Desayuno" = Cappuccino + Croissant vinculado a un insumo). Verifica que el costo del combo se calcule dinámicamente como la suma de los costos de sus componentes.
-- [ ] **Modo con Límite de Unidades:** Configura un combo con límite máximo activo de 5 unidades. Realiza ventas y confirma que el contador regresivo disminuya y que, al llegar a 0, el combo se bloquee automáticamente en el POS impidiendo sobreventas.
-- [ ] **Vigencia Temporal:** Configura una promoción con fecha de inicio futura: verifica que no aparezca habilitada en el POS hasta que se alcance dicha fecha.
-- [ ] **Descomposición Atómica y Anulación:** Vende un combo y comprueba que se descuenten los insumos de todos los componentes. Al anular el ticket, verifica que el stock de los insumos y el contador de unidades restantes del combo se reintegren atómicamente.
-
-## 14. Régimen tributario y respaldo fiscal local
-- [ ] **Configuración Contable:** En `/admin` (pestaña Configuración), conmuta entre control interno sin emisión fiscal y Régimen General: comprueba que el primer modo impida registrar una venta como factura fiscal.
-- [ ] **Datos de venta con respaldo fiscal en Régimen General:** En `/caja`, registra el tipo y número de documento del comprador (CI sin NIT cuando corresponda) y comprueba que el movimiento conserve el snapshot fiscal. La captura local no confirma emisión ante el SIN: la API del proveedor externo sigue pendiente.
-- [ ] **Inmutabilidad de Snapshot:** Cambia las tasas de IVA o IT en la configuración del negocio. Consulta las ventas anteriores y confirma que sus importes de IVA e IT históricos permanezcan intactos.
-- [ ] **Integridad v10:** En dos negocios de prueba, intenta modificar un importe o borrar un pago histórico: PostgreSQL debe rechazarlo. Comprueba los eventos de anulación, cierre y reapertura en `eventos_auditoria` y que los recibos internos usen una secuencia distinta de la numeración fiscal.
-- [ ] **Validación de Permisos en Backend:** Intenta registrar respaldo fiscal con un cajero que tenga deshabilitado el permiso correspondiente (`habilita_respaldo_fiscal = 0` o `puede_registrar_respaldo_fiscal = 0`): el servidor debe rechazar la transacción.
-
-## 15. Pagos Mixtos (Efectivo + QR) y Descuentos con Prorrateo de Centavos
-- [ ] **Pago Mixto Exacto:** En `/caja`, selecciona método de pago Mixto en una comanda de `30 Bs`. Ingresa `10 Bs` en efectivo y `20 Bs` por QR: verifica que la transacción se complete y que `movimientos_pagos` registre ambas filas vinculadas al mismo movimiento.
-- [ ] **Cambio sobre Porción en Efectivo:** En una comanda de `30 Bs` con `10 Bs` en efectivo y `20 Bs` en QR, ingresa un billete recibido de `50 Bs`: el sistema debe calcular el cambio de `40 Bs` (`50 - 10`), sin restar la porción cubierta por QR.
-- [ ] **Descuento Comercial y Prorrateo de Centavos:** Aplica un descuento de `5 Bs` a un ticket con 3 productos de precios distintos. En la base de datos o en el libro Excel (hoja *Detalle Ventas (CMV)*), verifica que el descuento se haya distribuido proporcionalmente entre las líneas y que la suma de ingresos netos coincida al centavo con el total cobrado.
-
-## 16. Kardex único y auditoría de integridad
-- [ ] **Kardex de Insumos Métricos:** Revisa el Kardex de un insumo medido en mililitros o gramos (ej. Café en grano o Leche). Confirma que los costos unitarios preserven hasta 6 decimales sin truncamientos a 0.
-- [ ] **Compras de Insumos con Respaldo Fiscal:** Registra una compra de insumos con proveedor, NIT y N° Factura: confirma que aparezca en el Kardex y sume al Crédito Fiscal IVA de la hoja *Resumen Contable* de Excel y del PDF.
-- [ ] **Auditoría Matemática Automática:** En la consola o ejecutando `npm run seed`, verifica que `verificarIntegridadKardexInsumos()` reporte `integridadOk: true` con 0 descuadres.
-
-## 17. Presentaciones y Vencimiento Informativo
-- [ ] Define una presentación (p. ej. bote de café de 170 g), compra 1 presentación y confirma que el saldo aumente 170 g y el Kardex conserve el factor y nombre usados.
-- [ ] Registra una merma de una presentación cerrada; confirma que el saldo disminuya en unidad base y que CPP no cambie.
-- [ ] Cuenta envases cerrados enteros y sueltos; comprueba que el movimiento de ajuste guarde el desglose y el delta en unidad base.
-- [ ] Declara vencimientos en compras sucesivas: con saldo previo positivo debe conservarse la fecha más próxima; con saldo previo cero debe tomar la fecha nueva. El radar informa fechas, sin selector de lote ni FEFO.
-
-## 18. Datos de respaldo para RCV Compras
-- [ ] **Registro de Compra de Mercadería con Datos RCV:** Registra una compra de insumo completando los campos fiscales de respaldo: N° Autorización / CUF, Código de Control y Tipo de Compra (ej. 1 = Compra estándar para mercado interno).
-- [ ] **Persistencia en Kardex y Movimientos:** Comprueba en la base de datos o en la hoja de auditoría de compras que las columnas `nro_autorizacion_cuf`, `codigo_control` y `tipo_compra` se encuentren correctamente registradas.
-- [ ] **Cálculo de Crédito Fiscal en Reportes:** Confirma que las compras con respaldo computen automáticamente el 13% de Crédito Fiscal IVA en la hoja *Resumen Contable* del libro Excel y en el reporte PDF de auditoría.
-
-Las salidas actuales son borradores para revisión contable. La fase C debe validar campos obligatorios y conciliación antes de usar una exportación para la presentación oficial.
-
-## 19. Delivery y Canales de Venta con Apps de Comida (v14)
-- [ ] **Habilitación en Configuración del Negocio:** En `/admin/configuracion`, activa la bandera "Habilitar Apps de Comida y Delivery".
-- [ ] **Venta por PedidosYa / Yango en POS:** En `/caja/pos`, realiza un cobro seleccionando el canal "PedidosYa" o "Yango": ingresa el número de pedido externo y los datos de entrega del cliente.
-- [ ] **Métodos de Pago de Plataforma:** Verifica que el pago se registre en `movimientos_pagos` bajo el método correspondiente (`pedidos_ya` o `yango`) y no se compute en el arqueo físico de efectivo en el cajón.
-- [ ] **Auditoría de Canales:** Revisa el historial de turnos y comprueba que las ventas por delivery reflejen claramente su canal, datos del cliente y referencia externa.
-
-## 20. Configuración SMTP Dinámica y Verificación de Destinatarios (v15)
-- [ ] **Configuración dinámica por negocio.** En `/admin/configuracion`, guarda los parámetros SMTP con una cuenta de prueba y comprueba que se apliquen al siguiente envío sin reiniciar el servidor ni afectar a otro negocio. Comprueba que el panel enmascare la contraseña y que se almacene cifrada.
-- [ ] **Alta de destinatario.** Agrega una dirección y confirma que llega un código de cuatro cifras con una vigencia de 15 minutos.
-- [ ] **Validación del Código Temporal:** En el modal de verificación, ingresa el código recibido. Verifica que el estado del destinatario cambie a "Verificado" y quede habilitado para recibir los reportes de turno.
-- [ ] **Protección contra Intentos Inválidos:** Ingresa un código erróneo: comprueba que el sistema incremente el contador de intentos fallidos y rechace la activación.
-
-## 21. Jerarquía de Roles y Propietario (v16-v17)
-- [ ] **Identidad del Propietario:** Inicia sesión con la cuenta principal del negocio: verifica que en la barra de navegación se identifique con el rol "Propietario(a)".
-- [ ] **Diferenciación de Permisos:** Comprueba que el usuario con rol `propietario` cuente con acceso total a todas las funciones contables, de configuración fiscal y activación del servicio de delivery.
-- [ ] **Restricción de Perfil Developer:** Confirma que el perfil `developer` continúe protegido y no pueda ser creado ni modificado desde el formulario estándar de creación de usuarios de caja.
-
+[Procedimiento con SMTP externo](calidad/PRUEBAS_MANUALES.md#m10).

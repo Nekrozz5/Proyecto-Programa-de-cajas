@@ -89,11 +89,8 @@ del cliente.
 
 ### Límite de emparejamiento POS
 
-El canje del código usa `login_intentos` en la base operativa del tenant.
-`emparejar:ip:<ip>` admite 5 fallos y `emparejar:tenant:<tenantId>` admite 20.
-Cada contador tiene una ventana de 15 minutos y un bloqueo de 15 minutos.
-Cuando falta una IP válida, se aplica solo el contador del tenant. Un canje
-exitoso borra únicamente el contador de su IP.
+Los contadores pertenecen a la base operativa. Consulta los umbrales y la
+política de reinicio de cada contador en [Seguridad](SEGURIDAD.md#límites-de-emparejamiento-pos).
 
 ### Reportes y analíticas
 
