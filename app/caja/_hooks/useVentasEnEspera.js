@@ -96,7 +96,8 @@ function normalizarCarrito(carrito) {
 }
 
 function revalidar(contenido, productos, omitidas = []) {
-    const catalogo = new Map(productos.map(p => [Number(p.id), p]));
+    // PostgreSQL entrega BIGINT como texto y el borrador local guarda IDs numéricos.
+    const catalogo = new Map(productos.map(p => [String(p.id), p]));
     const cantidades = new Map();
     const insumos = new Map();
     const carrito = [];
@@ -106,7 +107,7 @@ function revalidar(contenido, productos, omitidas = []) {
     const totalAnterior = descuentoAnterior === null ? null : brutoDeReferencia(contenido.lineas) - descuentoAnterior;
 
     const articulos = contenido.lineas.map((linea, indice) => {
-        const prod = catalogo.get(linea.productoId);
+        const prod = catalogo.get(String(linea.productoId));
         const nombre = prod?.nombre ?? `Producto #${linea.productoId}`;
         const grupos = prod?.grupos_modificadores ?? [];
         const opciones = new Map(grupos.flatMap(g => g.opciones.map(o => [Number(o.id), o])));
@@ -166,7 +167,7 @@ function revalidar(contenido, productos, omitidas = []) {
     });
 
     for (const [id, unidades] of cantidades) {
-        const prod = catalogo.get(Number(id));
+        const prod = catalogo.get(String(id));
         const maximo = maximoProducto(prod);
         if (unidades / 10000 > maximo) {
             conflictos.push(`${prod.nombre}: ${unidades / 10000} solicitados y ${maximo} disponibles${prod.tipo_inventario === 'combo' ? ' según stock y cupo' : ''}.`);

@@ -145,18 +145,18 @@ test('pausa A, cobra B, recupera y cobra A, descarta C y cierra con dos ventas',
           if (delay === 500) window.cantidadTardiaEspera = () => callback(...args);
           return original.call(this, callback, delay, ...args);
         };
-        queueMicrotask(() => { window.setTimeout = original; });
+        // React procesa el evento en la raíz antes de que llegue a window.
+        window.addEventListener('input', () => { window.setTimeout = original; }, { once: true });
       }, { once: true });
       const add = IDBObjectStore.prototype.add;
       IDBObjectStore.prototype.add = function (...args) {
-        if (this.name === 'borradores') {
-          IDBObjectStore.prototype.add = add;
-          throw new DOMException('Cuota sintética', 'QuotaExceededError');
-        }
-        return add.apply(this, args);
+        if (this.name !== 'borradores') return add.apply(this, args);
+        IDBObjectStore.prototype.add = add;
+        throw new DOMException('Cuota sintética', 'QuotaExceededError');
       };
     });
     await cantidad.fill('3');
+    expect(await page.evaluate(() => typeof window.cantidadTardiaEspera)).toBe('function');
     await pausar.evaluate(boton => boton.click());
     await guardar.getByLabel('Alias (opcional)').selectOption('Mesa 3');
     await guardar.getByRole('button', { name: 'Guardar en espera' }).click();
@@ -226,9 +226,9 @@ test('pausa A, cobra B, recupera y cobra A, descarta C y cierra con dos ventas',
       await expect(pausar).toBeDisabled();
     } finally {
       liberar();
-      await page.unroute('**/caja/pos', retenerCobro);
     }
     await expect(cobro).toBeHidden();
+    await page.unroute('**/caja/pos', retenerCobro);
     const filas = await ventas();
     expect(filas).toEqual([{
       id: expect.any(String), clave_venta: expect.any(String), estado: 'completado',

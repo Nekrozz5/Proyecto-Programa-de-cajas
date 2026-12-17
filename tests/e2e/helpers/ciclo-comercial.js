@@ -128,7 +128,10 @@ function elegirProducto(page, producto) {
 
 async function abrirCobro(page, total) {
   await page.getByRole('button', { name: `Proceder al Cobro (Bs ${total.toFixed(2)})` }).click();
-  return page.getByRole('dialog', { name: 'Cobro y Salida de Cambio' });
+  const cobro = page.getByRole('dialog', { name: 'Cobro y Salida de Cambio' });
+  // Un pedido recuperado vuelve a verificar el catálogo antes de abrir el cobro.
+  await expect(cobro).toBeVisible();
+  return cobro;
 }
 
 async function confirmarVenta(page, cobro, metodo, total) {
