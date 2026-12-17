@@ -15,11 +15,25 @@ import {
 } from '@/components/ui/table';
 import { Receipt, RefreshCw, Ban, Printer, FileText, CheckCircle2 } from 'lucide-react';
 import { anularVentaAction } from '../../../server/actions/ventas.actions';
+import { VistaPreviaTicket } from './TicketTermico';
+
+function esVenta(movimiento) {
+    return movimiento.tipo === 'ingreso' && movimiento.categoria_contable === 'venta';
+}
+
+function permiteCopia(movimiento, caja, usuario) {
+    if (!usuario || !caja || String(caja.id) !== String(movimiento.caja_id) ||
+        !esVenta(movimiento) || movimiento.estado !== 'completado') return false;
+    return ['admin', 'propietario'].includes(usuario.rol) ||
+        (usuario.rol === 'user' && String(caja.usuario_id) === String(usuario.id) &&
+            String(movimiento.usuario_id) === String(usuario.id));
+}
 
 export default function HistorialTurno({
     cajaAbierta,
     movimientos = [],
     usuarioActual,
+    conectado,
     onActualizar,
     onMovimientoAnulado,
     onError,
@@ -28,6 +42,8 @@ export default function HistorialTurno({
     const [movimientoAAnularId, setMovimientoAAnularId] = useState(null);
     const [motivoAnulacionCaja, setMotivoAnulacionCaja] = useState('');
     const [anulando, setAnulando] = useState(false);
+    const [ticketSeleccionadoId, setTicketSeleccionadoId] = useState(null);
+    const ticketSeleccionado = movimientos.find(m => m.id === ticketSeleccionadoId && permiteCopia(m, cajaAbierta, usuarioActual));
 
     async function confirmarAnularMovimiento(movimientoId) {
         if (typeof onLimpiarAlertas === 'function') onLimpiarAlertas();
@@ -46,6 +62,7 @@ export default function HistorialTurno({
 
             if (!res.ok) throw new Error(res.error || 'Error al anular movimiento.');
 
+            setTicketSeleccionadoId(actual => actual === movimientoId ? null : actual);
             setMovimientoAAnularId(null);
             setMotivoAnulacionCaja('');
             onMovimientoAnulado?.(`Movimiento #${movimientoId} anulado y stock reintegrado al inventario.`);
@@ -81,7 +98,19 @@ export default function HistorialTurno({
                 </div>
             </CardHeader>
 
-            <CardContent className="p-4 sm:p-5 pt-2">
+            <CardContent className="p-4 sm:p-5 pt-2 space-y-3">
+                {ticketSeleccionado && (
+                    <VistaPreviaTicket
+                        key={ticketSeleccionado.id}
+                        movimientoId={ticketSeleccionado.id}
+                        cajaId={cajaAbierta.id}
+                        conectado={conectado}
+                        alCerrar={() => setTicketSeleccionadoId(null)}
+                    />
+                )}
+                {!conectado && movimientos.some(m => permiteCopia(m, cajaAbierta, usuarioActual)) && (
+                    <p className="text-xs text-slate-600">Conéctate para consultar los tickets del turno.</p>
+                )}
                 {movimientos.length === 0 ? (
                     <div className="text-center py-10 px-4 rounded-xl border-2 border-dashed border-slate-200 bg-slate-50">
                         <p className="text-slate-500 text-sm">Aún no hay movimientos registrados en este turno.</p>
@@ -101,6 +130,7 @@ export default function HistorialTurno({
                                     <TableHead className="font-bold text-slate-700 text-right">Monto Neto</TableHead>
                                     <TableHead className="font-bold text-slate-700">Operador</TableHead>
                                     <TableHead className="font-bold text-slate-700">Estado</TableHead>
+                                    <TableHead className="font-bold text-slate-700">Ticket</TableHead>
                                     {usuarioActual?.rol !== 'user' && (
                                         <TableHead className="font-bold text-slate-700">Acción Admin</TableHead>
                                     )}
@@ -126,14 +156,14 @@ export default function HistorialTurno({
                                                 <Badge
                                                     variant="secondary"
                                                     className={`text-[10px] font-bold uppercase ${
-                                                        m.tipo === 'venta'
+                                                        esVenta(m)
                                                             ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
                                                             : m.tipo === 'egreso'
                                                                 ? 'bg-rose-100 text-rose-800 border-rose-200'
                                                                 : 'bg-sky-100 text-sky-800 border-sky-200'
                                                     }`}
                                                 >
-                                                    {m.tipo}
+                                                    {esVenta(m) ? 'Venta' : m.tipo}
                                                 </Badge>
                                             </TableCell>
                                             <TableCell className="uppercase font-medium text-slate-700">
@@ -208,6 +238,20 @@ export default function HistorialTurno({
                                                         </>
                                                     )}
                                                 </Badge>
+                                            </TableCell>
+                                            <TableCell>
+                                                {permiteCopia(m, cajaAbierta, usuarioActual) && (
+                                                    <Button
+                                                        type="button"
+                                                        variant="outline"
+                                                        size="sm"
+                                                        disabled={!conectado || ticketSeleccionado?.id === m.id}
+                                                        onClick={() => setTicketSeleccionadoId(m.id)}
+                                                    >
+                                                        <Printer aria-hidden="true" className="w-4 h-4" />
+                                                        Reimprimir
+                                                    </Button>
+                                                )}
                                             </TableCell>
                                             {usuarioActual?.rol !== 'user' && (
                                                 <TableCell>

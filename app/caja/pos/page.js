@@ -27,7 +27,10 @@ export default function PosPage() {
         descuentoInvalido,
         totalCarrito,
         abrirModalCobro,
-        ultimoTicket
+        ultimoTicket,
+        ambitoTicket,
+        conectado,
+        marcarIntentoOriginal
     } = useCajaContext();
 
     if (!cajaAbierta) {
@@ -57,6 +60,7 @@ export default function PosPage() {
 
             <div className="xl:col-span-5 2xl:col-span-4 sticky top-4">
                 <CarritoVenta
+                    key={ambitoTicket}
                     carrito={carrito}
                     productos={productos}
                     cambiarCantidad={cambiarCantidad}
@@ -70,6 +74,9 @@ export default function PosPage() {
                     totalCarrito={totalCarrito}
                     onAbrirCobro={abrirModalCobro}
                     ultimoTicket={ultimoTicket}
+                    conectado={conectado}
+                    cajaId={cajaAbierta.id}
+                    marcarIntentoOriginal={marcarIntentoOriginal}
                 />
             </div>
         </div>

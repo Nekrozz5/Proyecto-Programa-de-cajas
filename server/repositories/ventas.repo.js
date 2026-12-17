@@ -11,14 +11,16 @@ const {
     getQuery,
     allQuery,
     enTransaccion,
-    redondear2,
-    numeroPositivo,
-    numeroNoNegativo
+    redondear2
 } = require('./db');
+const {
+    bolivianosACentavos, centavosABolivianos, sumarCentavos, restarCentavos, proporcionRedondeadaCentavos
+} = require('../../lib/dinero');
 const { randomUUID } = require('node:crypto');
 const { obtenerUsuarioPorId, esRolAdministrativo } = require('./auth.repo');
 const { validarFormatoFechaYYYYMMDD } = require('../domain/fechas');
-const { agruparItemsVenta, validarVigenciaCombo, planificarLineaConsumo } = require('../domain/consumo');
+const { agruparItemsVenta, validarVigenciaCombo, planificarLineaConsumo, finalizarConsumos } = require('../domain/consumo');
+const { valorarCantidad } = require('../domain/costos');
 const {
     validarRegimenYPermisosVenta,
     validarRegimenYPermisosEgreso,
@@ -61,104 +63,89 @@ async function validarDisponibilidadVenta(consumoAcumuladoInsumos, itemsProcesad
     }
 }
 
-function calcularCobroVenta({ subtotalBruto, opcionesExtra, operador, metodoPago, montoRecibido, cambioEntregado, canalVenta }) {
-    // Calcular descuentos y total a pagar
-    const descuentoTotal = opcionesExtra?.descuentoTotal !== undefined
-        ? redondear2(numeroNoNegativo(opcionesExtra.descuentoTotal, 'El descuento total'))
-        : (opcionesExtra?.descuento !== undefined
-            ? redondear2(numeroNoNegativo(opcionesExtra.descuento, 'El descuento'))
-            : 0);
-    if (descuentoTotal > subtotalBruto) {
+function importeOpcionalCentavos(valor, campo) {
+    if (valor == null || valor === '') return null;
+    try {
+        return bolivianosACentavos(valor);
+    } catch (error) {
+        throw new Error(`${campo}: ${error.message}`, { cause: error });
+    }
+}
+
+function calcularCobroVenta({ brutoCentavos, opcionesExtra, operador, metodoPago, montoRecibido, cambioEntregado, canalVenta }) {
+    const descuento = importeOpcionalCentavos(opcionesExtra?.descuentoTotal ?? opcionesExtra?.descuento, 'Descuento') ?? 0;
+    const descuentoTotal = centavosABolivianos(descuento);
+    const subtotalBruto = centavosABolivianos(brutoCentavos);
+    if (descuento > brutoCentavos) {
         throw new Error(`El descuento (Bs ${descuentoTotal}) no puede superar el subtotal de la venta (Bs ${subtotalBruto}).`);
     }
-    if (!esRolAdministrativo(operador.rol) && descuentoTotal > 0) {
-        const maxPermitido = redondear2(subtotalBruto * 0.15);
-        if (descuentoTotal > maxPermitido) {
-            throw new Error(`Permiso denegado: como cajero no puedes aplicar más del 15% de descuento (Bs ${maxPermitido.toFixed(2)} máximo) sin autorización administrativa.`);
+    if (!esRolAdministrativo(operador.rol)) {
+        const maximo = proporcionRedondeadaCentavos(brutoCentavos, 15, 100);
+        if (descuento > maximo) {
+            throw new Error(`Permiso denegado: como cajero no puedes aplicar más del 15% de descuento (Bs ${centavosABolivianos(maximo).toFixed(2)} máximo) sin autorización administrativa.`);
         }
     }
-    const montoNeto = redondear2(subtotalBruto - descuentoTotal);
+    const neto = restarCentavos(brutoCentavos, descuento);
+    if (neto === 0) throw new Error('El total debe ser mayor a Bs 0.00 para confirmar el cobro.');
 
-    // Validar método de pago y montos según desglose
-    let montoEfectivo = 0;
-    let montoQr = 0;
-    let referenciaQr = opcionesExtra?.referenciaQr && String(opcionesExtra.referenciaQr).trim() !== ''
-        ? String(opcionesExtra.referenciaQr).trim()
-        : null;
+    const efectivoDeclarado = importeOpcionalCentavos(opcionesExtra?.montoEfectivo, 'Porción en efectivo');
+    const qrDeclarado = importeOpcionalCentavos(opcionesExtra?.montoQr, 'Porción en QR');
+    let efectivo = metodoPago === 'efectivo' ? neto : 0;
+    let qr = metodoPago === 'qr' ? neto : 0;
+    let recibidoDeclarado = montoRecibido;
+    let referenciaQr = String(opcionesExtra?.referenciaQr ?? '').trim() || null;
+
+    if (metodoPago === 'mixto') {
+        efectivo = efectivoDeclarado;
+        qr = qrDeclarado;
+        if (Array.isArray(opcionesExtra?.pagos) && opcionesExtra.pagos.length > 0) {
+            const pagoEf = opcionesExtra.pagos.find((pago) => pago?.metodo === 'efectivo');
+            const pagoQr = opcionesExtra.pagos.find((pago) => pago?.metodo === 'qr');
+            if (opcionesExtra.pagos.length !== 2 || !pagoEf || !pagoQr) {
+                throw new Error('El pago mixto debe incluir un pago en efectivo y un pago en QR.');
+            }
+            efectivo = importeOpcionalCentavos(pagoEf.monto, 'Porción en efectivo');
+            qr = importeOpcionalCentavos(pagoQr.monto, 'Porción en QR');
+            recibidoDeclarado = pagoEf.recibido ?? montoRecibido;
+            referenciaQr = String(pagoQr.referencia ?? '').trim() || referenciaQr;
+        }
+        if (!(efectivo > 0 && qr > 0)) {
+            throw new Error('Cada porción del pago mixto debe ser positiva.');
+        }
+        if (sumarCentavos(efectivo, qr) !== neto) {
+            throw new Error('En pago mixto, la suma de Efectivo y QR debe ser exactamente igual al monto neto a cobrar.');
+        }
+    }
+
+    if ((efectivoDeclarado !== null && efectivoDeclarado !== efectivo) ||
+        (qrDeclarado !== null && qrDeclarado !== qr)) {
+        throw new Error(opcionesExtra?.origen_offline
+            ? 'El importe cobrado sin conexión difiere del catálogo vigente. Revisa el ticket original.'
+            : 'El importe enviado difiere del cobro calculado. Revisa el total de la venta.');
+    }
+
     let recibidoEfectivo = null;
     let cambioCalculado = 0;
-
-    if (metodoPago === 'efectivo') {
-        montoEfectivo = montoNeto;
-        recibidoEfectivo = montoRecibido !== null && montoRecibido !== undefined && montoRecibido !== ''
-            ? redondear2(numeroNoNegativo(montoRecibido, 'El monto recibido en efectivo'))
-            : montoNeto;
-        if (recibidoEfectivo < montoNeto) {
-            throw new Error(`El efectivo recibido (Bs ${recibidoEfectivo.toFixed(2)}) es menor al total a cobrar (Bs ${montoNeto.toFixed(2)}).`);
+    if (efectivo > 0) {
+        const recibido = importeOpcionalCentavos(recibidoDeclarado, 'Efectivo recibido') ?? efectivo;
+        if (recibido < efectivo) throw new Error('El efectivo recibido es menor a la porción de efectivo del cobro.');
+        const cambio = restarCentavos(recibido, efectivo);
+        const vuelto = importeOpcionalCentavos(cambioEntregado, 'Vuelto declarado');
+        if (vuelto !== null && vuelto !== cambio) {
+            throw new Error(`El vuelto debe ser Bs ${centavosABolivianos(cambio).toFixed(2)}.`);
         }
-        cambioCalculado = redondear2(recibidoEfectivo - montoNeto);
-        if (cambioEntregado !== null && cambioEntregado !== undefined && cambioEntregado !== '') {
-            const cambioFront = redondear2(Number(cambioEntregado));
-            if (Math.abs(cambioFront - cambioCalculado) > 0.05) {
-                console.warn(`[Venta] Diferencia en cálculo de cambio. Esperado: ${cambioCalculado}, Recibido front: ${cambioFront}`);
-            }
-        }
-    } else if (metodoPago === 'qr') {
-        montoQr = montoNeto;
-        recibidoEfectivo = null;
-        cambioCalculado = 0;
-    } else if (metodoPago === 'pedidos_ya' || metodoPago === 'yango') {
-        montoEfectivo = 0;
-        montoQr = 0;
-        recibidoEfectivo = null;
-        cambioCalculado = 0;
-        if (!canalVenta || canalVenta === 'local') {
-            canalVenta = metodoPago;
-        }
-    } else if (metodoPago === 'mixto') {
-        let desgloses = Array.isArray(opcionesExtra?.pagos) ? opcionesExtra.pagos : [];
-        if (desgloses.length === 0 && (opcionesExtra?.montoEfectivo !== undefined || opcionesExtra?.montoQr !== undefined)) {
-            desgloses = [
-                {
-                    metodo: 'efectivo',
-                    monto: opcionesExtra?.montoEfectivo !== undefined ? Number(opcionesExtra.montoEfectivo) : 0,
-                    recibido: montoRecibido !== null && montoRecibido !== undefined ? Number(montoRecibido) : (opcionesExtra?.montoEfectivo || 0)
-                },
-                {
-                    metodo: 'qr',
-                    monto: opcionesExtra?.montoQr !== undefined ? Number(opcionesExtra.montoQr) : 0,
-                    referencia: opcionesExtra?.referenciaQr || null
-                }
-            ];
-        }
-
-        const pagoEf = desgloses.find((p) => p && p.metodo === 'efectivo');
-        const pagoQr = desgloses.find((p) => p && p.metodo === 'qr');
-
-        montoEfectivo = pagoEf ? redondear2(numeroNoNegativo(pagoEf.monto, 'La porción en efectivo')) : 0;
-        montoQr = pagoQr ? redondear2(numeroNoNegativo(pagoQr.monto, 'La porción en QR')) : 0;
-        if (pagoQr?.referencia) {
-            referenciaQr = String(pagoQr.referencia).trim();
-        }
-
-        const sumaPartes = redondear2(montoEfectivo + montoQr);
-        if (Math.abs(sumaPartes - montoNeto) > 0.0001) {
-            throw new Error(`En pago mixto, la suma de Efectivo (Bs ${montoEfectivo.toFixed(2)}) y QR (Bs ${montoQr.toFixed(2)}) debe ser exactamente igual al monto neto a cobrar (Bs ${montoNeto.toFixed(2)}). Suma actual: Bs ${sumaPartes.toFixed(2)}`);
-        }
-
-        if (pagoEf && pagoEf.recibido !== undefined && pagoEf.recibido !== null && pagoEf.recibido !== '') {
-            recibidoEfectivo = redondear2(numeroNoNegativo(pagoEf.recibido, 'El efectivo recibido en pago mixto'));
-            if (recibidoEfectivo < montoEfectivo) {
-                throw new Error(`El efectivo recibido (Bs ${recibidoEfectivo.toFixed(2)}) es menor a la porción de efectivo acordada (Bs ${montoEfectivo.toFixed(2)}).`);
-            }
-            cambioCalculado = redondear2(recibidoEfectivo - montoEfectivo);
-        } else {
-            recibidoEfectivo = montoEfectivo;
-            cambioCalculado = 0;
-        }
+        recibidoEfectivo = centavosABolivianos(recibido);
+        cambioCalculado = centavosABolivianos(cambio);
+    }
+    if ((metodoPago === 'pedidos_ya' || metodoPago === 'yango') && (!canalVenta || canalVenta === 'local')) {
+        canalVenta = metodoPago;
     }
 
-    return { descuentoTotal, montoNeto, montoEfectivo, montoQr, referenciaQr, recibidoEfectivo, cambioCalculado, canalVenta };
+    return {
+        descuentoTotal, montoNeto: centavosABolivianos(neto),
+        montoEfectivo: centavosABolivianos(efectivo), montoQr: centavosABolivianos(qr),
+        referenciaQr, recibidoEfectivo, cambioCalculado, canalVenta
+    };
 }
 
 async function prepararDatosFiscalesVenta({ opcionesExtra, montoNeto, operador, caja }) {
@@ -291,24 +278,11 @@ async function persistirPagosVenta({ movimientoId, metodoPago, montoEfectivo, mo
             [movimientoId, canalVenta, montoNeto, referenciaExterna]
         );
     } else if (metodoPago === 'mixto') {
-        if (montoEfectivo > 0) {
-            await runQuery(
-                `INSERT INTO movimientos_pagos (movimiento_id, metodo_pago, monto, referencia) VALUES ($1, 'efectivo', $2, NULL)`,
-                [movimientoId, montoEfectivo]
-            );
-        }
-        if (montoQr > 0) {
-            await runQuery(
-                `INSERT INTO movimientos_pagos (movimiento_id, metodo_pago, monto, referencia) VALUES ($1, 'qr', $2, $3)`,
-                [movimientoId, montoQr, referenciaQr]
-            );
-        }
-        if (montoEfectivo === 0 && montoQr === 0) {
-            await runQuery(
-                `INSERT INTO movimientos_pagos (movimiento_id, metodo_pago, monto, referencia) VALUES ($1, 'efectivo', 0, NULL)`,
-                [movimientoId]
-            );
-        }
+        await runQuery(
+            `INSERT INTO movimientos_pagos (movimiento_id, metodo_pago, monto, referencia)
+             VALUES ($1, 'efectivo', $2, NULL), ($1, 'qr', $3, $4)`,
+            [movimientoId, montoEfectivo, montoQr, referenciaQr]
+        );
     }
 }
 
@@ -405,7 +379,7 @@ async function descontarStockYRegistrarConsumo(movimientoId, operador, consumoAc
                 stockResult,
                 req.costoUnitario,
                 cppResult,
-                redondear2(req.cantidadTotalRequerida * req.costoUnitario),
+                valorarCantidad(req.cantidadTotalRequerida, req.costoUnitario),
                 `Consumo Venta Ticket #${movimientoId}`
             ]
         );
@@ -435,13 +409,18 @@ async function descontarStockYRegistrarConsumo(movimientoId, operador, consumoAc
 }
 
 async function prepararLineasVenta(mapaItemsAgrupados) {
-    let subtotalBruto = 0;
+    let brutoCentavos = 0;
     const itemsProcesados = [];
     let consumoAcumuladoInsumos = {};
 
     for (const itemAgrupado of mapaItemsAgrupados.values()) {
         const { productoId: prodId, modificadoresIds } = itemAgrupado;
-        const prod = await getQuery(`SELECT * FROM productos WHERE id = $1 AND activo = 1`, [prodId]);
+        const prod = await getQuery(
+            `SELECT id, nombre, tipo_inventario, precio::text AS precio, costo::text AS costo,
+                    limite_maximo_activo, fecha_inicio_vigencia, fecha_fin_vigencia
+             FROM productos WHERE id = $1 AND activo = 1`,
+            [prodId]
+        );
         if (!prod) throw new Error(`Producto con ID ${prodId} no existe.`);
 
         // Validar vigencia temporal en caso de combos
@@ -483,13 +462,12 @@ async function prepararLineasVenta(mapaItemsAgrupados) {
         let opcionesModificadores = [];
         if (modificadoresIds.length > 0) {
             opcionesModificadores = await allQuery(
-                `SELECT o.*, g.nombre as grupo_nombre, g.tipo_seleccion, g.es_obligatorio,
-                        i.nombre as insumo_nombre, i.stock_actual as insumo_stock, i.costo_por_unidad as insumo_costo, i.unidad_medida as insumo_unidad,
-                        ir.costo_por_unidad as insumo_reemplazado_costo, ir.nombre as insumo_reemplazado_nombre
+                `SELECT o.id, o.nombre, o.insumo_id, o.insumo_reemplazado_id, o.cantidad_insumo,
+                        o.precio_adicional::text AS precio_adicional,
+                        i.nombre AS insumo_nombre, i.costo_por_unidad AS insumo_costo, i.unidad_medida AS insumo_unidad
                  FROM modificadores_opciones o
                  INNER JOIN grupos_modificadores g ON o.grupo_id = g.id
                  LEFT JOIN insumos i ON o.insumo_id = i.id
-                 LEFT JOIN insumos ir ON o.insumo_reemplazado_id = ir.id
                  WHERE o.id = ANY($1::bigint[]) AND o.activo = 1 AND g.activo = 1`,
                 [modificadoresIds]
             );
@@ -517,13 +495,13 @@ async function prepararLineasVenta(mapaItemsAgrupados) {
 
         const plan = planificarLineaConsumo({
             itemAgrupado, prod, recetaBase, opcionesModificadores, componentesCombo, recetasComponentes
-        }, { consumoAcumuladoInsumos });
+        }, { consumoAcumuladoInsumos, diferirRedondeo: true });
         consumoAcumuladoInsumos = plan.consumoAcumuladoInsumos;
-        subtotalBruto = redondear2(subtotalBruto + plan.lineaProcesada.subtotal);
+        brutoCentavos = sumarCentavos(brutoCentavos, bolivianosACentavos(plan.lineaProcesada.subtotal));
         itemsProcesados.push(plan.lineaProcesada);
     }
 
-    return { subtotalBruto, itemsProcesados, consumoAcumuladoInsumos };
+    return { brutoCentavos, itemsProcesados, consumoAcumuladoInsumos: finalizarConsumos(consumoAcumuladoInsumos) };
 }
 
 function normalizarDatosEntregaMototaxi(datos) {
@@ -687,7 +665,8 @@ async function registrarVentaCompleta(
 
         const { operador, caja } = await validarOperadorYCajaVenta(usuarioId, cajaId);
 
-        const { subtotalBruto, itemsProcesados, consumoAcumuladoInsumos } = await prepararLineasVenta(mapaItemsAgrupados);
+        const { brutoCentavos, itemsProcesados, consumoAcumuladoInsumos } = await prepararLineasVenta(mapaItemsAgrupados);
+        const subtotalBruto = centavosABolivianos(brutoCentavos);
 
         await validarDisponibilidadVenta(consumoAcumuladoInsumos, itemsProcesados, origenOffline);
 
@@ -695,14 +674,8 @@ async function registrarVentaCompleta(
             descuentoTotal, montoNeto, montoEfectivo, montoQr, referenciaQr,
             recibidoEfectivo, cambioCalculado, canalVenta: canalVentaCobro
         } = calcularCobroVenta({
-            subtotalBruto, opcionesExtra, operador, metodoPago, montoRecibido, cambioEntregado, canalVenta: canalVentaInicial
+            brutoCentavos, opcionesExtra, operador, metodoPago, montoRecibido, cambioEntregado, canalVenta: canalVentaInicial
         });
-        if (origenOffline && (
-            (opcionesExtra.montoQr != null && redondear2(Number(opcionesExtra.montoQr)) !== montoQr) ||
-            (opcionesExtra.montoEfectivo != null && redondear2(Number(opcionesExtra.montoEfectivo)) !== montoEfectivo)
-        )) {
-            throw new Error('El importe cobrado sin conexión difiere del catálogo vigente. Revisa el ticket original.');
-        }
         const canalVenta = canalVentaCobro;
         const { datosEntrega, referenciaExterna } = prepararDatosCanalVenta(
             canalVenta,
@@ -754,8 +727,14 @@ async function registrarVentaCompleta(
     });
 }
 
+function validarMontoMovimiento(monto, nombre) {
+    const centavos = bolivianosACentavos(monto);
+    if (centavos === 0) throw new Error(`${nombre} debe ser mayor a 0.`);
+    return centavosABolivianos(centavos);
+}
+
 async function registrarEgreso(cajaId, monto, descripcion, metodoPago = 'efectivo', usuarioId = null, opcionesFiscales = {}) {
-    const montoValidado = redondear2(numeroPositivo(monto, 'El monto del egreso'));
+    const montoValidado = validarMontoMovimiento(monto, 'El monto del egreso');
 
     if (!descripcion || descripcion.trim() === '') {
         throw new Error('Debes indicar el motivo del egreso.');
@@ -905,7 +884,7 @@ async function registrarEgreso(cajaId, monto, descripcion, metodoPago = 'efectiv
 
 // Inyección / Reposición de efectivo a la caja (ej. cambio o sencillo provisto por administrador o dueño)
 async function registrarIngresoEfectivo(cajaId, monto, motivo, usuarioId = null) {
-    const montoValidado = redondear2(numeroPositivo(monto, 'El monto a ingresar'));
+    const montoValidado = validarMontoMovimiento(monto, 'El monto a ingresar');
 
     if (!motivo || String(motivo).trim() === '') {
         throw new Error('Debes indicar el motivo de la reposición de efectivo (ej. Aporte de sencillo para cambio).');
@@ -994,7 +973,8 @@ async function anularMovimientoConPermiso(adminId, movimientoId, motivoAnulacion
         );
 
         const consumosInsumos = await allQuery(
-            `SELECT id, insumo_id, cantidad, costo_unitario
+            `SELECT id, insumo_id, cantidad, costo_unitario,
+                    COALESCE(monto_total_compra, ROUND(cantidad::text::numeric * costo_unitario::numeric, 2)) AS valor_consumido
              FROM movimientos_insumos
              WHERE movimiento_id = $1 AND tipo = 'consumo_venta'`,
             [movimientoId]
@@ -1043,7 +1023,7 @@ async function anularMovimientoConPermiso(adminId, movimientoId, motivoAnulacion
                     Number(insAct?.stock_actual || 0),
                     cons.costo_unitario,
                     Number(insAct?.costo_por_unidad ?? cons.costo_unitario),
-                    redondear2(cons.cantidad * cons.costo_unitario),
+                    cons.valor_consumido,
                     `Anulación Ticket #${movimientoId}: ${motivoLimpio}`
                 ]
             );

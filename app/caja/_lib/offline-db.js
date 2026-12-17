@@ -26,6 +26,7 @@ export function abrirDB() {
             };
             solicitud.onsuccess = () => {
                 const db = solicitud.result;
+                db.onclose = () => { promesaDB = null; };
                 db.onversionchange = () => {
                     db.close();
                     promesaDB = null;
@@ -80,7 +81,19 @@ export async function guardarVentaPendiente(tenantId, payload) {
         estado: 'pendiente',
         errorMensaje: null
     };
-    await operar(VENTAS, 'readwrite', (store) => store.add(venta));
+    try {
+        await operar(VENTAS, 'readwrite', store => store.add(venta));
+    } catch (error) {
+        if (error?.name !== 'ConstraintError') throw error;
+        // El alta anterior pudo confirmarse sin que el cobro recibiera la respuesta.
+        // Releer sin sobrescribir su fecha, estado ni contenido.
+        const previa = await operar(VENTAS, 'readonly', store => store.get(claveVenta));
+        if (previa?.estado !== 'pendiente' || previa.tenantId !== tenantId ||
+            previa.usuarioId !== venta.usuarioId || previa.cajaId !== venta.cajaId ||
+            JSON.stringify(previa.payload) !== JSON.stringify(venta.payload)) {
+            throw new Error('La clave ya tiene otro registro local. Revisa los tickets antes de continuar.');
+        }
+    }
     avisarCambio(tenantId);
     return claveVenta;
 }
@@ -92,8 +105,10 @@ export function esId(valor) {
 const EVENTO = 'pos:ventas-pendientes';
 
 function avisarCambio(tenantId) {
-    window.dispatchEvent(new CustomEvent(EVENTO, { detail: { tenantId } }));
     // Una notificación fallida no invalida una escritura ya confirmada.
+    try {
+        window.dispatchEvent(new CustomEvent(EVENTO, { detail: { tenantId } }));
+    } catch { /* El canal entre pestañas sigue disponible. */ }
     try {
         const canal = new BroadcastChannel(EVENTO);
         canal.postMessage(tenantId);

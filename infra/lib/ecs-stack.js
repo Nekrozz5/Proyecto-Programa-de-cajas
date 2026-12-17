@@ -36,6 +36,11 @@ class EcsStack extends cdk.Stack {
         const rdsMasterSecretArn = requireContext(app, 'rdsMasterSecretArn');
         const tenantHostSuffix = requireContext(app, 'tenantHostSuffix');
         const allowedOrigins = requireContext(app, 'allowedOrigins');
+        const disableDevAlb = app.node.tryGetContext('disableDevAlb') === 'true';
+        const cloudflaredTokenArn = app.node.tryGetContext('cloudflaredTokenSecretArn');
+        if (disableDevAlb && !cloudflaredTokenArn) {
+            throw new Error('Desactivar el ALB requiere el secreto del túnel de Cloudflare.');
+        }
         const backupBucketContext = app.node.tryGetContext('backupBucketName');
         const backupBucketName = backupBucketContext === undefined ? undefined : requireContext(app, 'backupBucketName');
         if (imageTag === 'latest') {
@@ -45,10 +50,6 @@ class EcsStack extends cdk.Stack {
         const { vpc } = props;
         const applicationSecurityGroup = ec2.SecurityGroup.fromSecurityGroupId(
             this, 'ApplicationSecurityGroup', props.applicationSecurityGroup.securityGroupId,
-            { mutable: false }
-        );
-        const loadBalancerSecurityGroup = ec2.SecurityGroup.fromSecurityGroupId(
-            this, 'LoadBalancerSecurityGroup', props.loadBalancerSecurityGroup.securityGroupId,
             { mutable: false }
         );
         const publicSubnets = { subnetType: ec2.SubnetType.PUBLIC };
@@ -239,7 +240,7 @@ class EcsStack extends cdk.Stack {
             }
         });
 
-        if (app.node.tryGetContext('cloudflaredTokenSecretArn') !== undefined) {
+        if (cloudflaredTokenArn !== undefined) {
             const tokenSecretArn = requireContext(app, 'cloudflaredTokenSecretArn');
             if (!/^arn:aws:secretsmanager:us-east-2:\d{12}:secret:[\w/+=.@-]+-[A-Za-z0-9]{6}$/.test(tokenSecretArn)) {
                 throw new Error('cloudflaredTokenSecretArn debe ser el ARN completo de un secreto en us-east-2.');
@@ -279,31 +280,39 @@ class EcsStack extends cdk.Stack {
             healthCheckGracePeriod: cdk.Duration.seconds(60)
         });
 
-        const alb = new elbv2.ApplicationLoadBalancer(this, 'Alb', {
-            vpc,
-            vpcSubnets: publicSubnets,
-            internetFacing: true,
-            securityGroup: loadBalancerSecurityGroup
-        });
-        // Ruta de desarrollo hasta el corte público a Cloudflare Tunnel.
-        const listener = alb.addListener('Http', {
-            port: 80,
-            protocol: elbv2.ApplicationProtocol.HTTP,
-            open: false
-        });
-        listener.addTargets('AppTargets', {
-            port: APP_PORT,
-            protocol: elbv2.ApplicationProtocol.HTTP,
-            targetType: elbv2.TargetType.IP,
-            targets: [service.loadBalancerTarget({ containerName: container.containerName, containerPort: APP_PORT })],
-            healthCheck: { path: HEALTH_PATH, healthyHttpCodes: '200' },
-            deregistrationDelay: cdk.Duration.seconds(30)
-        });
+        if (disableDevAlb) {
+            // CloudFormation necesita un arreglo vacío para retirar el target group del servicio.
+            service.node.defaultChild.loadBalancers = [];
+        } else {
+            const loadBalancerSecurityGroup = ec2.SecurityGroup.fromSecurityGroupId(
+                this, 'LoadBalancerSecurityGroup', props.loadBalancerSecurityGroup.securityGroupId,
+                { mutable: false }
+            );
+            const alb = new elbv2.ApplicationLoadBalancer(this, 'Alb', {
+                vpc,
+                vpcSubnets: publicSubnets,
+                internetFacing: true,
+                securityGroup: loadBalancerSecurityGroup
+            });
+            const listener = alb.addListener('Http', {
+                port: 80,
+                protocol: elbv2.ApplicationProtocol.HTTP,
+                open: false
+            });
+            listener.addTargets('AppTargets', {
+                port: APP_PORT,
+                protocol: elbv2.ApplicationProtocol.HTTP,
+                targetType: elbv2.TargetType.IP,
+                targets: [service.loadBalancerTarget({ containerName: container.containerName, containerPort: APP_PORT })],
+                healthCheck: { path: HEALTH_PATH, healthyHttpCodes: '200' },
+                deregistrationDelay: cdk.Duration.seconds(30)
+            });
+            new cdk.CfnOutput(this, 'AlbDnsName', { value: alb.loadBalancerDnsName });
+        }
 
         new cdk.CfnOutput(this, 'ClusterName', { value: cluster.clusterName });
         new cdk.CfnOutput(this, 'ServiceName', { value: service.serviceName });
         new cdk.CfnOutput(this, 'LogGroupName', { value: logGroup.logGroupName });
-        new cdk.CfnOutput(this, 'AlbDnsName', { value: alb.loadBalancerDnsName });
     }
 }
 

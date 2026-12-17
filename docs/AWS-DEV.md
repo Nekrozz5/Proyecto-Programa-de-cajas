@@ -25,15 +25,18 @@ scripts abortan sin usarlas mediante `deploy/lib/aws-guard.sh`.
 ## Un día de pruebas
 
 1. Ejecuta `bash deploy/aws-dev.sh up`.
-2. Abre PowerShell como administrador y pega el comando que imprime `up` para actualizar el archivo `hosts` de Windows.
-3. Abre la URL de prueba que muestra el script y prueba la aplicación.
-4. Al terminar, ejecuta `bash deploy/aws-dev.sh down`.
+2. Con el túnel configurado, abre `https://cafeteria.admicash.com`. Si una
+   entrada en `hosts` de Windows interfiere con el dominio, retírala para usar
+   el DNS público. En un entorno sin túnel, `up` muestra la URL `pos.test` y el
+   comando de PowerShell para resolverla hacia el ALB.
+3. Al terminar, ejecuta `bash deploy/aws-dev.sh down`.
 
 Los tags de ECR son inmutables. Si cambia el código o el `Dockerfile`, sube la versión en `package.json` antes de ejecutar `up`. La imagen de ejecución usa Alpine y las tareas de ECS invocan los scripts con `node` directamente. Los comandos con `npm` se ejecutan desde WSL.
 
 El servicio de desarrollo configura `PG_POOL_MAX=3` por base operativa. El
 pool de `control_plane` admite hasta cinco conexiones por proceso. El comando
-`up` despliega el stack ECS y su tarea puede leer secretos bajo
+`up` despliega exclusivamente el stack ECS sobre los stacks de red y base de
+datos ya aprovisionados. Su tarea puede leer secretos bajo
 `programa-cajas/dev/tenants/`.
 Antes de desplegar este cambio, el secreto de aplicación `programa-cajas/dev/app` en Secrets Manager debe incluir `SMTP_ENCRYPTION_KEY`:
 una clave de 32 bytes en 64 caracteres hexadecimales o base64, obligatoria para
@@ -63,7 +66,13 @@ La auditoría de operaciones sobre esos objetos se prepara en el stack separado
 [alcance, costo y procedimiento de verificación](RESPALDOS_S3.md#auditoría-de-objetos).
 
 Si ECS está pausado con cero tareas, `up` arranca RDS y reanuda el servicio.
-El ALB conserva su costo mientras siga provisionado.
+El ALB conserva su costo mientras siga provisionado. Con el túnel validado,
+usa `AWS_DEV_ALB_MODE=disabled bash deploy/aws-dev.sh up --version 3.9.2`
+para retirar el ALB y su target group del stack ECS, previa autorización.
+El modo predeterminado (`auto`) conserva la configuración de un stack
+existente y usa solo el túnel al crear un stack nuevo con el secreto de
+Cloudflare disponible. Usa `AWS_DEV_ALB_MODE=enabled` para volver a
+aprovisionar el ALB si se necesita acceso directo de desarrollo.
 
 Si el rol del secreto del tenant tiene permisos de datos, ejecuta el
 bootstrap en un ejecutor con `TENANT_MIGRATION_DATABASE_URL` inyectada desde
@@ -97,7 +106,7 @@ para ver las pruebas por tenant y los datos de reversión.
 
 ## Cuando haya dominio
 
-Cloudflare servirá HTTPS para los tenants. `cloudflared` se conectará a
+Cloudflare servirá HTTPS para los subdominios de `admicash.com`. `cloudflared` se conectará a
 Cloudflare desde ECS y enviará las peticiones a Next.js por loopback. Los
 [egresos de la tarea](RED_AWS_VPC_SUBREDES_SG.md#egreso-de-la-tarea-ecs)
 incluyen TCP/UDP `7844` para el túnel.
@@ -119,23 +128,21 @@ incluyen TCP/UDP `7844` para el túnel.
    devuelve `ResourceNotFoundException`, usa la definición con solo
    `App`. Los demás errores de consulta interrumpen `up`.
 
-### Publicar los subdominios · pendiente de dominio
+### Publicar los subdominios
 
 1. Activa la zona en Cloudflare y comprueba que el certificado del borde
-   cubre `*.<dominio>`.
+   cubre `*.admicash.com`.
 2. En el túnel, agrega una ruta **Published application** con hostname
-   `*.<dominio>` y servicio `http://localhost:3000`. Deja vacío **HTTP Host
+   `*.admicash.com` y servicio `http://localhost:3000`. Deja vacío **HTTP Host
    Header** para que Next.js reciba el `Host` original y resuelva el tenant.
    [Rutas publicadas](https://developers.cloudflare.com/tunnel/concepts/routing/) · [Parámetros de origen](https://developers.cloudflare.com/tunnel/reference/origin-parameters/)
-3. En DNS, comprueba o crea el CNAME comodín `*.<dominio>` hacia
+3. En DNS, comprueba o crea el CNAME comodín `*.admicash.com` hacia
    `<UUID-del-túnel>.cfargotunnel.com` en modo **Proxied**.
    [Registros DNS comodín](https://developers.cloudflare.com/dns/manage-dns-records/reference/wildcard-dns-records/)
-4. En `deploy/aws-dev.sh`, configura `TENANT_HOST_SUFFIX` con el dominio
-   y `ALLOWED_ORIGINS` con el dominio y su comodín como hosts separados por
-   comas, sin el prefijo `https://`. Si se configura
-   `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY`, conserva el mismo valor para todas
-   las instancias. Usa DNS público en las pruebas HTTPS y retira cualquier entrada de `hosts` que interfiera
-   con esos nombres. El ALB sigue disponible para desarrollo.
+4. Al encontrar el secreto del túnel, `up` configura `TENANT_HOST_SUFFIX` con
+   `admicash.com` y `ALLOWED_ORIGINS` con `admicash.com,*.admicash.com`. Si se
+   configura `NEXT_SERVER_ACTIONS_ENCRYPTION_KEY`, conserva el mismo valor en
+   todas las instancias.
 
 ### Rotar o revocar el token
 
@@ -155,12 +162,11 @@ incluyen TCP/UDP `7844` para el túnel.
 ### Validar antes de retirar el ALB
 
 - [ ] En ECS, comprueba `App` en estado `HEALTHY`. Su chequeo ejecuta
-  `GET http://127.0.0.1:3000/api/health` desde el contenedor. Desde fuera
-  de AWS, sustituye el dominio del ejemplo en
-  `curl -fsS -w '\nHTTP %{http_code}\n' https://cafeteria.example.com/api/health`
+  `GET http://127.0.0.1:3000/api/health` desde el contenedor. Desde fuera de AWS,
+  ejecuta `curl -fsS -w '\nHTTP %{http_code}\n' https://cafeteria.admicash.com/api/health`
   y verifica HTTP 200 y `{"status":"ok"}`.
-- [ ] Inicia sesión por HTTPS en `cafeteria.<dominio>` y en un segundo
-  tenant activo, por ejemplo `panaderia.<dominio>`. Comprueba que cada
+- [ ] Inicia sesión por HTTPS en `cafeteria.admicash.com` y en un segundo
+  tenant activo, por ejemplo `panaderia.admicash.com`. Comprueba que cada
   sesión acceda a los datos de su tenant y que la cookie lleve `Secure`.
   Cloudflare comunica el HTTPS del navegador mediante `X-Forwarded-Proto`,
   que lee `server/lib/sesion.js`.

@@ -10,6 +10,12 @@ const escenarios = {
   I: 'e2e-exportaciones',
   J: 'e2e-delivery',
   K: 'e2e-delivery-offline',
+  S: 'e2e-offline-apertura',
+  T: 'e2e-offline-cuota',
+  U: 'e2e-offline-aborto',
+  V: 'e2e-offline-incierto',
+  W: 'e2e-multicaja',
+  X: 'e2e-descuentos',
 };
 
 const negocio = 'Negocio Comercial E2E';
@@ -46,4 +52,19 @@ async function prepararDatosComerciales(pool) {
   }
 }
 
-module.exports = { escenarios, negocio, estacion, productos, prepararDatosComerciales };
+async function consultarEstadoComercial(consultar) {
+  const [estado] = await consultar(`
+    SELECT
+      (SELECT json_agg(m ORDER BY id)::text FROM movimientos m) AS movimientos,
+      (SELECT json_agg(p ORDER BY id)::text FROM movimientos_pagos p) AS pagos,
+      (SELECT json_agg(d ORDER BY id)::text FROM detalle_movimientos d) AS detalle,
+      (SELECT json_agg(i ORDER BY id)::text FROM insumos i) AS stock,
+      (SELECT json_agg(p ORDER BY id)::text FROM productos p) AS productos,
+      (SELECT json_agg(k ORDER BY id)::text FROM movimientos_insumos k) AS kardex,
+      (SELECT json_agg(c ORDER BY id)::text FROM cajas c) AS turnos,
+      (SELECT json_agg(a ORDER BY id)::text FROM eventos_auditoria a) AS auditoria
+  `);
+  return estado;
+}
+
+module.exports = { escenarios, negocio, estacion, productos, prepararDatosComerciales, consultarEstadoComercial };

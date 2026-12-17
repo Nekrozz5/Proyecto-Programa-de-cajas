@@ -28,7 +28,8 @@ ENV HOSTNAME=0.0.0.0
 ENV PG_SSL_CA=/etc/ssl/certs/rds-global-bundle.pem
 
 RUN apk upgrade --no-cache \
-    && apk add --no-cache ca-certificates libstdc++ postgresql16-client tzdata \
+    && apk add --no-cache 'busybox>=1.37.0-r34' 'busybox-binsh>=1.37.0-r34' 'ssl_client>=1.37.0-r34' \
+        ca-certificates libstdc++ postgresql16-client tzdata \
     && addgroup -g 1000 node \
     && adduser -D -u 1000 -G node node
 

@@ -284,6 +284,150 @@ test('Inventario: saldo único, reventa y vencimiento', { timeout: 60_000 }, (t)
                 await cajas.cerrarCaja(caja, 0, admin, 0, 'Conciliación de prueba');
             });
 
+            await t.test('CPP por gramo, merma, venta y corrección conservan la base real y el Kardex', async () => {
+                const id = await inventario.crearInsumo('Harina por gramo', 'gramos');
+                const primera = await inventario.registrarCompraInsumo(id, 1000, '7.50');
+                assert.equal(primera.nuevoCostoUnitario, 0.007500);
+                const segunda = await inventario.registrarCompraInsumo(id, null, '8.50', 'Segundo lote', null, {}, null, {
+                    cantidadPresentaciones: 3, cantidadBaseReal: '1000.0000',
+                    nuevaPresentacion: { nombre: 'Bolsa', cantidadBase: '333.3333' }
+                });
+                assert.deepEqual([segunda.nuevoStock, segunda.nuevoCostoUnitario], [2000, 0.008000]);
+
+                const compras = () => allQuery(
+                    `SELECT id, cantidad, stock_resultante, costo_unitario, costo_promedio_resultante,
+                            monto_total_compra, stock_antes, cpp_antes, presentacion_id, cantidad_presentaciones,
+                            factor_base_snapshot, nombre_presentacion_snapshot, movimiento_origen_id
+                     FROM movimientos_insumos WHERE insumo_id = $1 AND tipo = 'compra' ORDER BY id`, [id]
+                );
+                const previas = await compras();
+                const [lote, compra] = previas;
+                assert.deepEqual(previas.map(m => [
+                    m.cantidad, m.stock_resultante, m.costo_unitario, m.costo_promedio_resultante,
+                    m.monto_total_compra, m.stock_antes, m.cpp_antes
+                ]), [
+                    [1000, 1000, 0.007500, 0.007500, 7.50, 0, 0],
+                    [1000, 2000, 0.008500, 0.008000, 8.50, 1000, 0.007500]
+                ]);
+                assert.deepEqual([compra.cantidad_presentaciones, compra.factor_base_snapshot,
+                    compra.nombre_presentacion_snapshot], [3, 333.3333, 'Bolsa']);
+                const presentacionId = compra.presentacion_id;
+                const merma = await inventario.registrarMermaInsumo(id, null, 'Derrame', admin, {
+                    presentacionId, cantidadPresentaciones: 3, cantidadBaseReal: '0.6250'
+                });
+                assert.deepEqual([merma.cantidadBase, merma.stockRestante, merma.costoPerdida], [0.625, 1999.375, 0.01]);
+
+                const producto = await catalogo.crearProductoConInsumos({
+                    nombre: 'Porción de harina', precio: 4, tipoComposicion: 'receta',
+                    insumosReceta: [{ insumoId: id, cantidad: 100, unidadReceta: 'gramos' }]
+                });
+                const estacion = await cajas.crearCajaFisica('Caja harina', admin);
+                const caja = await cajas.abrirCaja(admin, 0, estacion);
+                await ventas.registrarVentaCompleta({
+                    cajaId: caja, usuarioId: admin, items: [{ productoId: producto.id, cantidad: 1 }], metodoPago: 'qr'
+                });
+                await cajas.cerrarCaja(caja, 0, admin, 0, 'Conciliación de prueba');
+                const detalle = () => getQuery('SELECT cantidad, costo_unitario FROM detalle_movimientos WHERE producto_id = $1', [producto.id]);
+                assert.deepEqual(await detalle(), { cantidad: 1, costo_unitario: 0.80 });
+
+                const correccion = {
+                    insumoId: id, compraId: compra.id, cantidadNueva: '1000.0001', costoNuevo: '9.50',
+                    motivo: 'Peso y precio reales', usuarioId: admin
+                };
+                await assert.rejects(inventario.corregirCompraInsumo({ ...correccion, compraId: lote.id }), /posterior/);
+                const resultado = await inventario.corregirCompraInsumo(correccion);
+                // El CPP usa 17 / 2000,0001. El saldo físico sí descuenta la merma y la venta.
+                assert.deepEqual([resultado.stockFinal, resultado.cppFinal], [1899.3751, 0.008500]);
+                assert.deepEqual(await detalle(), { cantidad: 1, costo_unitario: 0.80 });
+                assert.deepEqual(await getQuery('SELECT stock_actual, costo_por_unidad FROM insumos WHERE id = $1', [id]),
+                    { stock_actual: 1899.3751, costo_por_unidad: 0.008500 });
+                const posteriores = await compras();
+                assert.deepEqual(posteriores.slice(0, 2), previas);
+                assert.deepEqual(posteriores[2], {
+                    id: resultado.compraReemplazoId, cantidad: 1000.0001, stock_resultante: 2899.3751,
+                    costo_unitario: 0.009500, costo_promedio_resultante: 0.008000, monto_total_compra: 9.50,
+                    stock_antes: 1000, cpp_antes: 0.007500, presentacion_id: presentacionId,
+                    cantidad_presentaciones: 3, factor_base_snapshot: 333.3334,
+                    nombre_presentacion_snapshot: 'Bolsa', movimiento_origen_id: compra.id
+                });
+
+                const conteo = await inventario.ajustarStockPorConteo(id, {
+                    presentacionId, envasesCerrados: 5, sueltosBase: '0.0001', motivo: 'Conteo final'
+                }, admin);
+                assert.deepEqual([conteo.conteoBase, conteo.diferencia], [1666.6666, -232.7085]);
+                const { kardexInsumos } = await inventario.obtenerKardexDetallado({ insumoId: id });
+                const [ajuste, reverso, reemplazo, venta, perdida] = kardexInsumos;
+                assert.deepEqual([ajuste.tipo, ajuste.cantidad, ajuste.stock_resultante, ajuste.monto_total,
+                    ajuste.conteo_envases_cerrados, ajuste.conteo_sueltos_base, ajuste.conteo_factor_base_snapshot],
+                    ['ajuste', -232.7085, 1666.6666, -1.98, 5, 0.0001, 333.3333]);
+                assert.deepEqual([reverso.tipo, reverso.movimiento_origen_id, reverso.cantidad, reverso.stock_resultante,
+                    reverso.costo_unitario, reverso.costo_promedio_resultante, reverso.monto_total],
+                    ['reverso_compra', resultado.compraReemplazoId, -1000, 1899.3751, 0.0095, 0.0085, -9.50]);
+                assert.equal(reemplazo.id, resultado.compraReemplazoId);
+                assert.deepEqual([venta.tipo, venta.cantidad, venta.stock_resultante], ['consumo_venta', 100, 1899.375]);
+                assert.deepEqual([perdida.tipo, perdida.cantidad, perdida.stock_resultante, perdida.costo_unitario,
+                    perdida.monto_total, perdida.cantidad_presentaciones, perdida.factor_base_snapshot],
+                    ['merma', 0.625, 1999.375, 0.008, 0.01, 3, 0.2083]);
+                const integridad = await inventario.verificarIntegridadKardexInsumos();
+                const fila = integridad.detalles.find(d => d.insumoId === id);
+                assert.deepEqual([fila.stockInsumo, fila.saldoCalculadoKardex, fila.ultimoStockResultante,
+                    fila.diferencia, fila.cuadra], [1666.6666, 1666.6666, 1666.6666, 0, true]);
+            });
+
+            await t.test('saldo previo negativo se conserva en la compra y el reverso respeta el medio centavo', async () => {
+                const id = await inventario.crearInsumo('Déficit de prueba', 'gramos');
+                // Un desfase de una diezmilésima ya debe detectarse en la base temporal.
+                await runQuery('UPDATE insumos SET stock_actual = -2.0001 WHERE id = $1', [id]);
+                await runQuery(
+                    `INSERT INTO movimientos_insumos (insumo_id, tipo, cantidad, stock_resultante, costo_unitario,
+                        costo_promedio_resultante, monto_total_compra, motivo)
+                     VALUES ($1, 'ajuste', -2, -2, 0, 0, 0, 'Déficit previo de prueba')`, [id]
+                );
+                const revision = await inventario.verificarIntegridadKardexInsumos();
+                const descuadre = revision.descuadres.find(d => d.insumoId === id);
+                assert.equal(descuadre.diferencia, -0.0001);
+                await runQuery('UPDATE insumos SET stock_actual = -2 WHERE id = $1', [id]);
+                const ingreso = await inventario.registrarCompraInsumo(id, 2, 6);
+                assert.deepEqual([ingreso.nuevoStock, ingreso.nuevoCostoUnitario], [0, 3]);
+                const compra = await getQuery("SELECT id, stock_antes, cpp_antes FROM movimientos_insumos WHERE insumo_id = $1 AND tipo = 'compra'", [id]);
+                assert.deepEqual([compra.stock_antes, compra.cpp_antes], [-2, 0]);
+                const datos = { insumoId: id, compraId: compra.id, cantidadNueva: 4, costoNuevo: '0.01', motivo: 'Precio real' };
+                await assert.rejects(inventario.corregirCompraInsumo({ ...datos, cantidadNueva: 1 }), /Stock insuficiente/);
+                const corregida = await inventario.corregirCompraInsumo(datos);
+                assert.deepEqual([corregida.stockFinal, corregida.cppFinal], [2, 0.0025]);
+                const [reverso] = (await inventario.obtenerKardexDetallado({ insumoId: id })).kardexInsumos;
+                assert.deepEqual([reverso.cantidad, reverso.monto_total, reverso.stock_resultante], [-2, -0.01, 2]);
+                assert.equal((await inventario.verificarIntegridadKardexInsumos()).integridadOk, true);
+            });
+
+            await t.test('rechaza excesos de escala y conserva el CPP provisional cero del reemplazo', async () => {
+                const id = await inventario.crearInsumo('Lote sin costo', 'gramos');
+                await assert.rejects(inventario.registrarCompraInsumo(id, '1.00001', 1), /decimales/);
+                await assert.rejects(inventario.registrarCompraInsumo(id, 1, '0.004'), /centavo/);
+                await assert.rejects(inventario.registrarCompraInsumo(id, null, 1, 'Prueba', null, {}, null, {
+                    cantidadPresentaciones: 2, cantidadBaseReal: '1.00000001',
+                    nuevaPresentacion: { nombre: 'No guardar', cantidadBase: '0.5000' }
+                }), /decimales/);
+                assert.equal(await getQuery('SELECT id FROM presentaciones_stock WHERE insumo_id = $1', [id]), undefined);
+                await inventario.registrarCompraInsumo(id, 20000, 0);
+                const { id: compraId } = await getQuery("SELECT id FROM movimientos_insumos WHERE insumo_id = $1 AND tipo = 'compra'", [id]);
+                const datos = { insumoId: id, compraId, cantidadNueva: 20000, costoNuevo: 0.01, motivo: 'Costo confirmado' };
+                await assert.rejects(inventario.corregirCompraInsumo({ ...datos, cantidadNueva: '1.00001' }), /decimales/);
+                await assert.rejects(inventario.corregirCompraInsumo({ ...datos, costoNuevo: '1.001' }), /centavo/);
+                await assert.rejects(inventario.registrarMermaInsumo(id, '20000.0001', 'Exceso'), /Stock insuficiente/);
+                await assert.rejects(inventario.registrarMermaInsumo(id, '0.00001', 'Escala'), /decimales/);
+                await assert.rejects(inventario.ajustarStockPorConteo(id, { sueltosBase: '1.00001', motivo: 'Escala' }), /decimales/);
+                await inventario.corregirCompraInsumo(datos);
+                const [reverso, reemplazo, original] = (await inventario.obtenerKardexDetallado({ insumoId: id })).kardexInsumos;
+                assert.deepEqual([original.monto_total, reemplazo.costo_unitario, reemplazo.costo_promedio_resultante,
+                    reverso.monto_total, reverso.costo_promedio_resultante], [0, 0.000001, 0, -0.01, 0.000001]);
+                await inventario.actualizarInsumo(id, { stockActual: '0.6250', costoPorUnidad: '0.008000' }, admin);
+                const [ajuste] = (await inventario.obtenerKardexDetallado({ insumoId: id })).kardexInsumos;
+                // La calibración valora el saldo de 0,625 g, a diferencia del delta de un conteo.
+                assert.deepEqual([ajuste.cantidad, ajuste.stock_resultante, ajuste.monto_total], [-19999.375, 0.625, 0.01]);
+                assert.equal((await inventario.verificarIntegridadKardexInsumos()).integridadOk, true);
+            });
+
             await t.test('ticket libre se anula; receta sin consumo se rechaza; directo no es un tipo válido', async () => {
                 const estacion = await cajas.crearCajaFisica('Caja controles', admin);
                 const caja = await cajas.abrirCaja(admin, 0, estacion);

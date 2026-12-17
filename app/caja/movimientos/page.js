@@ -10,6 +10,8 @@ export default function MovimientosPage() {
         usuarioActual,
         cajasFisicas,
         movimientos,
+        ambitoTicket,
+        conectado,
         cargarDatos,
         setMensaje,
         setError,
@@ -31,9 +33,11 @@ export default function MovimientosPage() {
 
     return (
         <HistorialTurno
+            key={ambitoTicket}
             cajaAbierta={cajaAbierta}
             movimientos={movimientos}
             usuarioActual={usuarioActual}
+            conectado={conectado && Boolean(ambitoTicket)}
             onActualizar={cargarDatos}
             onMovimientoAnulado={async (msg) => {
                 setMensaje(msg);

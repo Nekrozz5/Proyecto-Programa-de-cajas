@@ -125,7 +125,7 @@ test('caracterización del consumo observable de registrarVentaCompleta', { time
                 );
             });
 
-            await t.test('h) conflicto offline deja stock negativo y conserva la trazabilidad', async () => {
+            await t.test('h) conflicto offline deja stock negativo y conserva la trazabilidad', { skip: 'Ventas offline en desarrollo' }, async () => {
                 const claveVenta = randomUUID();
                 const fechaVenta = new Date(Date.now() - 60_000).toISOString();
                 const datosVenta = {

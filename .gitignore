@@ -56,8 +56,8 @@ playwright-report/
 .consultor/.*/
 
 # Sesiones y configuración personal de herramientas de desarrollo
-/prompts-auditoria/
-/soluciones de auditoria/
+/promts/
+/soluciones promts/
 .codex/
 .claude/
 .cursor/

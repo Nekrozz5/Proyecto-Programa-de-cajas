@@ -6,7 +6,7 @@ const bcrypt = require('bcryptjs');
 const { conBasesPostgres } = require('../postgres-fixture');
 const { ejecutarMigracionesControl } = require('../../database/migraciones-control');
 const { ejecutarMigracionesEnPool } = require('../../database/migraciones-tenant');
-const { getQuery, runQuery, ejecutarConContextoTenant } = require('../../server/repositories/db');
+const { allQuery, getQuery, runQuery, ejecutarConContextoTenant } = require('../../server/repositories/db');
 const {
     crearUsuario, crearUsuarioEnTenant, crearUsuarioConPermiso, obtenerCajerosParaLogin,
     obtenerUsuarioPorId, obtenerUsuarios, borrarUsuarioConPermiso, cambiarPasswordConPermiso,
@@ -207,4 +207,40 @@ prueba('emparejamiento, prueba y revocación del POS se limitan al tenant', asyn
         assert.equal((await obtenerEstadoDispositivo({ clavePublica })).estado, 'revocado');
         assert.equal(await obtenerUsuarioSesion(solicitud(tenantA, token)), null);
     });
+});
+
+prueba('AUTH-004 · el perfil técnico está reservado y la jerarquía se verifica en el servidor', async () => {
+    const nombreTecnico = 'Técnico de prueba';
+    const claveTecnica = `A1${crypto.randomBytes(12).toString('hex')}`;
+    const claveAjena = `A1${crypto.randomBytes(12).toString('hex')}`;
+    const tecnicoAjeno = await conTenant(tenantB, () => crearUsuario(nombreTecnico, claveAjena, 'developer'));
+    await conTenant(tenantA, async () => {
+        const tecnico = await crearUsuario(nombreTecnico, claveTecnica, 'developer');
+        assert.equal(tecnico, tecnicoAjeno);
+        const propietario = await crearUsuario('Titular de prueba', claveAdmin, 'propietario');
+        const admin = await crearUsuarioConPermiso(propietario, 'Administrador de prueba', claveAdmin, 'admin');
+        const cajero = await crearUsuarioConPermiso(admin, 'Caja de prueba', pin, 'user');
+
+        assert.deepEqual((await obtenerUsuarios()).map(({ id }) => id), [propietario, admin, cajero]);
+        assert.deepEqual((await obtenerCajerosParaLogin()).map(({ id }) => id), [cajero]);
+        await assert.rejects(crearUsuarioConPermiso(cajero, 'Alta de caja indebida', pin, 'user'), /Permiso denegado/);
+        await assert.rejects(crearUsuarioConPermiso(admin, 'Alta técnica indebida', claveAdmin, 'developer'), /Rol inválido/);
+        await assert.rejects(crearUsuarioConPermiso(propietario, 'Alta técnica indebida', claveAdmin, 'developer'), /Rol inválido/);
+        for (const ejecutor of [admin, propietario]) {
+            await assert.rejects(borrarUsuarioConPermiso(ejecutor, tecnico), /Jerarquía insuficiente/);
+            await assert.rejects(cambiarPasswordConPermiso(ejecutor, tecnico, claveAdmin + '2'), /Jerarquía insuficiente/);
+        }
+        assert.deepEqual(await allQuery(
+            'SELECT id, activo FROM usuarios WHERE rol = $1 ORDER BY id', ['developer']
+        ), [{ id: tecnico, activo: 1 }]);
+
+        const usuario = await verificarUsuarioEnTenant(poolA, tenantA.tenant_id, nombreTecnico, claveTecnica);
+        assert.partialDeepStrictEqual(usuario, { id: tecnico, rol: 'developer' });
+        const token = await crearTokenSesion(usuario);
+        assert.partialDeepStrictEqual(await obtenerUsuarioSesion(solicitud(tenantA, token)),
+            { id: tecnico, rol: 'developer', tenantId: tenantA.tenant_id });
+        assert.equal(await obtenerUsuarioSesion(solicitud(tenantB, token)), null);
+    });
+    assert.partialDeepStrictEqual(await verificarUsuarioEnTenant(poolB, tenantB.tenant_id, nombreTecnico, claveAjena),
+        { id: tecnicoAjeno, rol: 'developer', tenantId: tenantB.tenant_id });
 });

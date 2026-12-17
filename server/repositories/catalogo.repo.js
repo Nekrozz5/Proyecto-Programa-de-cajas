@@ -16,6 +16,8 @@ const {
 const { obtenerUsuarioPorId, esRolAdministrativo } = require('./auth.repo');
 const { exigirContextoTenant } = require('../tenancy/tenant-context');
 const { crearInsumoEnTransaccion } = require('./crear-insumo');
+const { validarCantidadBase } = require('../domain/costos');
+const { bolivianosACentavos, centavosABolivianos } = require('../../lib/dinero');
 
 const INSERTAR_CATEGORIA = 'INSERT INTO categorias (nombre, activo) VALUES ($1, 1) ON CONFLICT DO NOTHING';
 
@@ -56,22 +58,29 @@ function convertirCantidadMedida(cantidad, unidadOrigen, unidadDestino) {
         throw new Error(`No se puede convertir de "${unidadOrigen}" a "${unidadDestino}" porque pertenecen a sistemas de medida distintos.`);
     }
 
-    const cantidadEnBase = num * infoOrig.factorBase;
-    const cantidadConvertida = cantidadEnBase / infoDest.factorBase;
-    return Number(cantidadConvertida.toFixed(6));
+    // Los factores métricos son potencias de diez. Mover el separador sin
+    // redondeos intermedios permite validar la escala en la unidad de almacén.
+    const exponente = Math.log10(infoOrig.factorBase) - Math.log10(infoDest.factorBase);
+    const [mantisa, potencia = '0'] = String(num).split('e');
+    return Number(`${mantisa}e${Number(potencia) + exponente}`);
 }
 
-// Recalcula el costo de un combo sumando el costo de sus componentes
+// Valorar la receta completa antes de redondear el producto o el combo.
+const importeIngrediente = 'r.cantidad_requerida::text::numeric * i.costo_por_unidad::numeric';
 async function recalcularCostoCombo(comboId) {
     await getQuery('SELECT id FROM productos WHERE id = $1 FOR NO KEY UPDATE', [comboId]);
     const calculo = await getQuery(
-        `SELECT COALESCE(SUM(cc.cantidad * p.costo), 0) as nuevo_costo
+        `SELECT ROUND(COALESCE(SUM(cc.cantidad::text::numeric *
+                    CASE WHEN p.tipo_inventario = 'receta' THEN (
+                        SELECT SUM(${importeIngrediente}) FROM recetas r
+                        JOIN insumos i ON i.id = r.insumo_id WHERE r.producto_id = p.id
+                    ) ELSE p.costo::numeric END), 0), 4) AS nuevo_costo
          FROM combo_componentes cc
          INNER JOIN productos p ON cc.componente_producto_id = p.id
          WHERE cc.combo_producto_id = $1`,
         [comboId]
     );
-    const costoActualizado = Number((calculo.nuevo_costo || 0).toFixed(4));
+    const costoActualizado = Number(calculo.nuevo_costo);
     await runQuery(`UPDATE productos SET costo = $1 WHERE id = $2`, [costoActualizado, comboId]);
     return costoActualizado;
 }
@@ -90,13 +99,13 @@ async function recalcularCostoCombosQueContienenProducto(productoId) {
 async function recalcularCostoProductoPorReceta(productoId) {
     await getQuery('SELECT id FROM productos WHERE id = $1 FOR NO KEY UPDATE', [productoId]);
     const calculo = await getQuery(
-        `SELECT COALESCE(SUM(r.cantidad_requerida * i.costo_por_unidad), 0) as nuevo_costo
+        `SELECT ROUND(COALESCE(SUM(${importeIngrediente}), 0), 4) AS nuevo_costo
          FROM recetas r
          INNER JOIN insumos i ON r.insumo_id = i.id
          WHERE r.producto_id = $1`,
         [productoId]
     );
-    const costoActualizado = Number((calculo.nuevo_costo || 0).toFixed(4));
+    const costoActualizado = Number(calculo.nuevo_costo);
     await runQuery(`UPDATE productos SET costo = $1 WHERE id = $2`, [costoActualizado, productoId]);
     await recalcularCostoCombosQueContienenProducto(productoId);
     return costoActualizado;
@@ -104,7 +113,7 @@ async function recalcularCostoProductoPorReceta(productoId) {
 
 // Asignar un insumo a la receta de un producto (con conversión automática a la unidad del almacén, ej. 300 gramos -> 0.3 kilos)
 async function asignarIngredienteReceta(productoId, insumoId, cantidadRequerida, unidadReceta = null) {
-    const cantValidada = numeroPositivo(cantidadRequerida, 'La cantidad en la receta');
+    const cantValidada = validarCantidadBase(cantidadRequerida, 'La cantidad en la receta');
 
     return await enTransaccion(async () => {
         const prod = await getQuery(`SELECT * FROM productos WHERE id = $1 AND activo = 1 FOR NO KEY UPDATE`, [productoId]);
@@ -118,7 +127,7 @@ async function asignarIngredienteReceta(productoId, insumoId, cantidadRequerida,
         if (!insumo) throw new Error('Insumo no encontrado.');
 
         const cantidadConvertidaAlmacen = unidadReceta
-            ? convertirCantidadMedida(cantValidada, unidadReceta, insumo.unidad_medida)
+            ? validarCantidadBase(convertirCantidadMedida(cantValidada, unidadReceta, insumo.unidad_medida))
             : cantValidada;
 
         await runQuery(
@@ -240,8 +249,8 @@ async function crearProductoConInsumos({
                 [productoId, insumo.id]
             );
 
-            await recalcularCostoProductoPorReceta(productoId);
-            return { id: productoId, nombre: nombre.trim(), precio: precioValidado, costo: costoInicial, categoria: catFinal };
+            const costo = await recalcularCostoProductoPorReceta(productoId);
+            return { id: productoId, nombre: nombre.trim(), precio: precioValidado, costo, categoria: catFinal };
 
         } else if (tipoComposicion === 'receta') {
             if (!Array.isArray(insumosReceta) || insumosReceta.length === 0) {
@@ -270,9 +279,9 @@ async function crearProductoConInsumos({
                 const insumo = await getQuery(`SELECT id, nombre, unidad_medida FROM insumos WHERE id = $1 AND activo = 1`, [insumoId]);
                 if (!insumo) throw new Error(`El insumo con ID ${insumoId} no existe.`);
 
-                const cantVal = numeroPositivo(ing.cantidad, `La cantidad del insumo ${insumo.nombre}`);
+                const cantVal = validarCantidadBase(ing.cantidad, `La cantidad del insumo ${insumo.nombre}`);
                 const cantidadConvertidaAlmacen = ing.unidadReceta
-                    ? convertirCantidadMedida(cantVal, ing.unidadReceta, insumo.unidad_medida)
+                    ? validarCantidadBase(convertirCantidadMedida(cantVal, ing.unidadReceta, insumo.unidad_medida))
                     : cantVal;
 
                 await runQuery(
@@ -351,7 +360,7 @@ async function crearProductoConInsumos({
                     throw new Error(`El producto "${productoComp.nombre}" es un combo. No se permiten combos anidados.`);
                 }
 
-                const cantVal = numeroPositivo(comp.cantidad, `La cantidad del componente ${productoComp.nombre}`);
+                const cantVal = validarCantidadBase(comp.cantidad, `La cantidad del componente ${productoComp.nombre}`);
                 await runQuery(
                     `INSERT INTO combo_componentes (combo_producto_id, componente_producto_id, cantidad)
                      VALUES ($1, $2, $3)`,
@@ -461,8 +470,8 @@ async function crearGrupoModificadores(datos, adminId) {
         for (const op of opciones) {
             if (!op || !String(op.nombre || '').trim()) continue;
             const opNombre = String(op.nombre).trim();
-            const precioAdicional = redondear2(numeroNoNegativo(op.precioAdicional ?? 0, 'El precio adicional'));
-            const cantidadInsumo = redondear2(numeroNoNegativo(op.cantidadInsumo ?? 0, 'La cantidad de insumo'));
+            const precioAdicional = centavosABolivianos(bolivianosACentavos(op.precioAdicional ?? 0));
+            const cantidadInsumo = validarCantidadBase(op.cantidadInsumo ?? 0, 'La cantidad de insumo', 0);
             const insumoId = op.insumoId ? Number(op.insumoId) : null;
             const insumoReemplazadoId = op.insumoReemplazadoId ? Number(op.insumoReemplazadoId) : null;
             const esDefault = op.esDefault ? 1 : 0;
@@ -512,8 +521,8 @@ async function actualizarGrupoModificadores(grupoId, datos, adminId) {
         for (const op of opciones) {
             if (!op || !String(op.nombre || '').trim()) continue;
             const opNombre = String(op.nombre).trim();
-            const precioAdicional = redondear2(numeroNoNegativo(op.precioAdicional ?? 0, 'El precio adicional'));
-            const cantidadInsumo = redondear2(numeroNoNegativo(op.cantidadInsumo ?? 0, 'La cantidad de insumo'));
+            const precioAdicional = centavosABolivianos(bolivianosACentavos(op.precioAdicional ?? 0));
+            const cantidadInsumo = validarCantidadBase(op.cantidadInsumo ?? 0, 'La cantidad de insumo', 0);
             const insumoId = op.insumoId ? Number(op.insumoId) : null;
             const insumoReemplazadoId = op.insumoReemplazadoId ? Number(op.insumoReemplazadoId) : null;
             const esDefault = op.esDefault ? 1 : 0;
@@ -868,10 +877,10 @@ async function actualizarProducto(productoId, datos = {}, usuarioId = null) {
                         throw new Error(`El insumo con ID ${insumoId} no existe o está inactivo.`);
                     }
 
-                    const cantVal = numeroPositivo(ing.cantidad ?? ing.cantidad_requerida, `La cantidad del insumo ${insumo.nombre}`);
+                    const cantVal = validarCantidadBase(ing.cantidad ?? ing.cantidad_requerida, `La cantidad del insumo ${insumo.nombre}`);
                     const unidadOrigen = ing.unidadReceta || ing.unidad_medida || ing.insumo_unidad;
                     const cantidadConvertidaAlmacen = unidadOrigen
-                        ? convertirCantidadMedida(cantVal, unidadOrigen, insumo.unidad_medida)
+                        ? validarCantidadBase(convertirCantidadMedida(cantVal, unidadOrigen, insumo.unidad_medida))
                         : cantVal;
 
                     await runQuery(
@@ -921,7 +930,7 @@ async function actualizarProducto(productoId, datos = {}, usuarioId = null) {
                         throw new Error(`El producto "${productoComp.nombre}" es un combo. No se permiten combos anidados.`);
                     }
 
-                    const cantVal = numeroPositivo(comp.cantidad, `La cantidad del componente ${productoComp.nombre}`);
+                    const cantVal = validarCantidadBase(comp.cantidad, `La cantidad del componente ${productoComp.nombre}`);
                     await runQuery(
                         `INSERT INTO combo_componentes (combo_producto_id, componente_producto_id, cantidad) VALUES ($1, $2, $3)`,
                         [prodId, compProdId, cantVal]

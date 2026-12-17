@@ -5,7 +5,7 @@
 - Trabaja en `~/proyectos/programa-cajas` desde WSL. Si `pwd` queda fuera de esa ruta o pertenece a Windows, detente y avisa.
 - Distingue análisis de ejecución según la solicitud. Investiga y corrige bugs acotados en el mismo turno. Si el bug afecta esquema, infraestructura o más de tres archivos, presenta un plan y espera confirmación.
 - Ejecuta directamente en la sesión. Delega solo por solicitud del usuario.
-- Fases de auditoría: al comenzar, lee el procedimiento local `soluciones de auditoria/prompt - cierre de cada fase.txt` y registra el estado inicial. Guarda y verifica el informe de la fase antes de comunicar el cierre.
+- Fases de auditoría: al comenzar, lee el procedimiento local `soluciones promts/soluciones de auditoria/prompt - cierre de cada fase.txt` y registra el estado inicial. Guarda y verifica el informe de la fase antes de comunicar el cierre.
 - Funcionalidad nueva o refactor extenso: lee [phase-planner](skills/phase-planner/SKILL.md) antes de planificar. Recomienda modelo y esfuerzo por fase sin bloquear el trabajo por esa elección.
 
 ## Referencias según la tarea

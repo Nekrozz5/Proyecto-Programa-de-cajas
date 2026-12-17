@@ -12,6 +12,8 @@ test-results
 playwright-report
 .playwright-browsers
 scratch
+promts/
+soluciones promts/
 tests
 *.log
 *.pem

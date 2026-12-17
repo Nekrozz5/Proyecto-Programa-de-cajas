@@ -14,6 +14,11 @@ const {
 const { obtenerConfiguracionNegocio } = require('./configuracion.repo');
 const { calcularCreditoFiscalDocumento } = require('../domain/fiscal');
 const { prorratearDescuentoTicket } = require('../domain/costos');
+const { bolivianosACentavos, centavosABolivianos, sumarCentavos, restarCentavos } = require('../../lib/dinero');
+
+const centavos = (importe) => bolivianosACentavos(importe, { permitirNegativos: true });
+const sumarImportes = (a, b) => centavosABolivianos(sumarCentavos(centavos(a), centavos(b)));
+const restarImportes = (a, b) => centavosABolivianos(restarCentavos(centavos(a), centavos(b)));
 
 const ZONA_REPORTES = 'America/La_Paz';
 const horaBoliviaSql = (columna) => `(${columna} AT TIME ZONE '${ZONA_REPORTES}')`;
@@ -21,6 +26,49 @@ const fechaHoraLocal = (columna) => `TO_CHAR(${horaBoliviaSql(columna || 'CURREN
 const diaLocal = (columna) => `TO_CHAR(${horaBoliviaSql(columna)}, 'YYYY-MM-DD')`;
 const fechaFacturaLocal = (columna) => `TO_CHAR(${horaBoliviaSql(columna)}, 'DD/MM/YYYY')`;
 const redondeoSql = (expresion) => `ROUND((${expresion})::numeric, 2)::double precision`;
+
+// El costo histórico puede tener más decimales que una venta nueva. Convertir
+// antes de multiplicar evita que la cantidad DOUBLE reduzca el producto a float.
+const costoExactoSql = '(d.cantidad::text::numeric * d.costo_unitario::numeric)';
+const cmvTicketSql = `ROUND(SUM(${costoExactoSql}), 2)`;
+const pisoSql = `FLOOR(${costoExactoSql} * 100)`;
+// Cada línea conserva el piso de su propio costo. El descuento no interviene.
+const cmvLineaSql = `(${pisoSql} + CASE WHEN
+    ROW_NUMBER() OVER (PARTITION BY d.movimiento_id
+        ORDER BY (${costoExactoSql} * 100 - ${pisoSql}) DESC, d.id ASC)
+    <= ROUND(SUM(${costoExactoSql}) OVER (PARTITION BY d.movimiento_id), 2) * 100
+       - SUM(${pisoSql}) OVER (PARTITION BY d.movimiento_id)
+    THEN 1 ELSE 0 END) / 100 AS costo_total`;
+
+// Leer el decimal original antes de que el parser de NUMERIC lo convierta a Number.
+// Los respaldos históricos solo se aceptan si cuadran con el detalle y el neto.
+const importesProrrateoSql = `${cmvLineaSql},
+                d.subtotal::text as subtotal,
+                COALESCE(m.subtotal_bruto, m.monto)::text as subtotal_bruto_mov,
+                COALESCE(m.descuento_total, 0)::text as descuento_total_mov,
+                m.monto::text as monto_neto_mov`;
+
+function* prorratearPorMovimiento(lineas) {
+    const grupos = new Map();
+    for (const linea of lineas) {
+        if (!grupos.has(linea.movimiento_id)) grupos.set(linea.movimiento_id, []);
+        grupos.get(linea.movimiento_id).push(linea);
+    }
+
+    for (const [movimientoId, grupo] of grupos) {
+        const [cabecera] = grupo;
+        const reparto = prorratearDescuentoTicket({
+            subtotalBruto: cabecera.subtotal_bruto_mov,
+            descuentoTotal: cabecera.descuento_total_mov,
+            montoNeto: cabecera.monto_neto_mov,
+            lineas: grupo
+        });
+        if (!reparto.length) {
+            console.warn(`[reportes] Movimiento ${movimientoId} excluido del reparto por producto por datos inconsistentes.`);
+        }
+        yield { grupo, reparto };
+    }
+}
 
 async function obtenerEstadisticasCaja(cajaId) {
     const config = await obtenerConfiguracionNegocio();
@@ -67,14 +115,6 @@ async function obtenerEstadisticasCaja(cajaId) {
         [ivaPorc, itPorc, cajaId]
     );
 
-    const kpiCostos = await getQuery(
-        `SELECT COALESCE(SUM(d.cantidad * d.costo_unitario), 0) as costo_total_ventas
-         FROM detalle_movimientos d
-         INNER JOIN movimientos m ON d.movimiento_id = m.id
-         WHERE m.caja_id = $1 AND m.estado = 'completado'`,
-        [cajaId]
-    );
-
     const kpiEgresos = await getQuery(
         `SELECT COALESCE(SUM(monto), 0) as total_egresos,
                 COALESCE(SUM(CASE WHEN COALESCE(categoria_contable, 'gasto_operativo') = 'gasto_operativo' THEN monto ELSE 0 END), 0) as gastos_operativos,
@@ -98,9 +138,6 @@ async function obtenerEstadisticasCaja(cajaId) {
         [cajaId]
     );
 
-    // Las líneas del turno se cargan por movimiento para prorratear descuentos proporcionalmente
-    // y ajustar el centavo residual en la última línea del ticket, de modo que:
-    // SUM(ingresos_generados) === Ventas Totales y SUM(ganancia_generada) === Ganancia Bruta.
     const productosActivos = await allQuery(
         `SELECT id, nombre, categoria FROM productos WHERE activo = 1 ORDER BY id ASC`
     );
@@ -109,11 +146,8 @@ async function obtenerEstadisticasCaja(cajaId) {
                 d.movimiento_id,
                 d.producto_id,
                 d.cantidad,
-                d.subtotal,
                 d.costo_unitario,
-                COALESCE(m.subtotal_bruto, m.monto) as subtotal_bruto_mov,
-                COALESCE(m.descuento_total, 0) as descuento_total_mov,
-                m.monto as monto_neto_mov
+                ${importesProrrateoSql}
          FROM detalle_movimientos d
          INNER JOIN movimientos m ON d.movimiento_id = m.id
          WHERE m.caja_id = $1
@@ -136,34 +170,13 @@ async function obtenerEstadisticasCaja(cajaId) {
         });
     }
 
-    const lineasPorMov = new Map();
-    for (const l of lineasTurno) {
-        if (!lineasPorMov.has(l.movimiento_id)) lineasPorMov.set(l.movimiento_id, []);
-        lineasPorMov.get(l.movimiento_id).push(l);
-    }
-
-    for (const [, grupo] of lineasPorMov.entries()) {
-        const subBrutoMov = Number(grupo[0].subtotal_bruto_mov || 0);
-        const descMov = Number(grupo[0].descuento_total_mov || 0);
-        const montoNetoMov = redondear2(grupo[0].monto_neto_mov);
-        let acumuladoNeto = 0;
-
-        for (let i = 0; i < grupo.length; i++) {
-            const lin = grupo[i];
-            const subLinea = Number(lin.subtotal || 0);
-            let ingresoNetoLinea;
-            if (descMov <= 0 || subBrutoMov <= 0) {
-                ingresoNetoLinea = redondear2(subLinea);
-            } else if (i === grupo.length - 1) {
-                ingresoNetoLinea = redondear2(montoNetoMov - acumuladoNeto);
-            } else {
-                const descLinea = redondear2(descMov * (subLinea / subBrutoMov));
-                ingresoNetoLinea = redondear2(subLinea - descLinea);
-                acumuladoNeto = redondear2(acumuladoNeto + ingresoNetoLinea);
-            }
-
-            const costoLinea = Number(lin.cantidad || 0) * Number(lin.costo_unitario || 0);
-            const gananciaLinea = redondear2(ingresoNetoLinea - costoLinea);
+    let costoTotalVentas = 0;
+    for (const { grupo, reparto } of prorratearPorMovimiento(lineasTurno)) {
+        // También cuentan los costos de tickets sin desglose fiable de descuento.
+        for (const lin of grupo) costoTotalVentas = sumarImportes(costoTotalVentas, lin.costo_total);
+        for (const lin of reparto) {
+            const ingresoNetoLinea = lin.ingreso_neto;
+            const gananciaLinea = restarImportes(ingresoNetoLinea, lin.costo_total);
 
             let reg = mapaProd.get(lin.producto_id);
             if (!reg) {
@@ -178,8 +191,8 @@ async function obtenerEstadisticasCaja(cajaId) {
                 mapaProd.set(lin.producto_id, reg);
             }
             reg.unidades_vendidas = Number((reg.unidades_vendidas + Number(lin.cantidad || 0)).toFixed(4));
-            reg.ingresos_generados = redondear2(reg.ingresos_generados + ingresoNetoLinea);
-            reg.ganancia_generada = redondear2(reg.ganancia_generada + gananciaLinea);
+            reg.ingresos_generados = sumarImportes(reg.ingresos_generados, ingresoNetoLinea);
+            reg.ganancia_generada = sumarImportes(reg.ganancia_generada, gananciaLinea);
         }
     }
 
@@ -191,7 +204,6 @@ async function obtenerEstadisticasCaja(cajaId) {
     const ventasFacturadas = redondear2(kpiVentas.ventas_facturadas || 0);
     const ventasFacturaPendiente = redondear2(kpiVentas.ventas_factura_pendiente || 0);
     const ventasRecibo = redondear2(kpiVentas.ventas_recibo || 0);
-    const costoTotalVentas = redondear2(kpiCostos.costo_total_ventas);
     const totalEgresos = redondear2(kpiEgresos.total_egresos);
     const egresosFacturados = redondear2(kpiEgresos.egresos_facturados || 0);
     const totalReposiciones = redondear2(kpiReposiciones.total_reposiciones);
@@ -200,9 +212,10 @@ async function obtenerEstadisticasCaja(cajaId) {
         ? ventasTotales / kpiVentas.cantidad_tickets
         : 0;
 
-    const gananciaBruta = redondear2(ventasTotales - costoTotalVentas);
+    const gananciaBruta = restarImportes(ventasTotales, costoTotalVentas);
+    const flujoNeto = restarImportes(gananciaBruta, totalEgresos);
     const gastosOperativos = redondear2(kpiEgresos.gastos_operativos);
-    const resultadoOperativoEstimado = redondear2(gananciaBruta - gastosOperativos);
+    const resultadoOperativoEstimado = restarImportes(gananciaBruta, gastosOperativos);
     const flujoNetoCaja = redondear2(ventasTotales + totalReposiciones - totalEgresos);
 
     const debitoFiscalIva = redondear2(kpiVentas.debito_fiscal_iva);
@@ -228,6 +241,7 @@ async function obtenerEstadisticasCaja(cajaId) {
         egresosFacturados,
         totalReposiciones,
         resultadoOperativoEstimado,
+        flujoNeto,
         flujoNetoCaja,
         flujoNetoOperativo: resultadoOperativoEstimado,
         debitoFiscalIva,
@@ -383,7 +397,7 @@ async function generarReporteCSV(cajaId = null, filtros = {}) {
                 m.regimen_tributario,
                 m.iva_monto,
                 m.it_monto,
-                COALESCE((SELECT ${redondeoSql('SUM(d.cantidad * d.costo_unitario)')} FROM detalle_movimientos d WHERE d.movimiento_id = m.id), 0) as costo_cmv,
+                COALESCE((SELECT ${cmvTicketSql} FROM detalle_movimientos d WHERE d.movimiento_id = m.id), 0) as costo_cmv,
                 m.estado,
                 COALESCE(ua.nombre, '') as anulado_por_nombre,
                 COALESCE(${fechaHoraLocal('m.fecha_anulacion')}, '') as fecha_anulacion,
@@ -415,7 +429,7 @@ async function generarReporteCSV(cajaId = null, filtros = {}) {
         const esVentaCompletada = esCompletado && esVenta;
         const montoNum = Number(r.monto || 0);
         const costoCmv = esVentaCompletada ? redondear2(r.costo_cmv) : 0;
-        const utilidadBruta = esVentaCompletada ? redondear2(montoNum - costoCmv) : 0;
+        const utilidadBruta = esVentaCompletada ? restarImportes(montoNum, costoCmv) : 0;
         const tieneSnapshot = r.regimen_tributario !== null && r.regimen_tributario !== undefined;
         const ivaNum = esCompletado
             ? (tieneSnapshot
@@ -486,6 +500,12 @@ async function generarReporteExcel(cajaId = null, filtros = {}) {
 }
 
 async function obtenerDatosReporteExcel(cajaId, filtros) {
+    const datos = await cargarDatosReporteExcel(cajaId, filtros);
+    // El libro general convertiría un reparto ausente en importes de cero.
+    return { ...datos, detallesVentas: datos.detallesVentas.filter((d) => d.ingreso_neto !== null) };
+}
+
+async function cargarDatosReporteExcel(cajaId, filtros) {
     const negocio = await obtenerConfiguracionNegocio();
     const usuarioGenerador = filtros?.usuarioGenerador || 'Administrador / Sistema';
 
@@ -523,7 +543,7 @@ async function obtenerDatosReporteExcel(cajaId, filtros) {
                 COALESCE(m.it_porcentaje, 0) as it_porcentaje,
                 m.iva_monto,
                 m.it_monto,
-                COALESCE((SELECT ${redondeoSql('SUM(d.cantidad * d.costo_unitario)')} FROM detalle_movimientos d WHERE d.movimiento_id = m.id), 0) as costo_cmv,
+                COALESCE((SELECT ${cmvTicketSql} FROM detalle_movimientos d WHERE d.movimiento_id = m.id), 0) as costo_cmv,
                 m.estado,
                 COALESCE(ua.nombre, '') as anulado_por_nombre,
                 COALESCE(${fechaHoraLocal('m.fecha_anulacion')}, '') as fecha_anulacion,
@@ -605,10 +625,7 @@ async function obtenerDatosReporteExcel(cajaId, filtros) {
                 d.cantidad,
                 d.precio_unitario,
                 d.costo_unitario,
-                d.subtotal,
-                COALESCE(m.subtotal_bruto, m.monto) as subtotal_bruto_mov,
-                COALESCE(m.descuento_total, 0) as descuento_total_mov,
-                m.monto as monto_neto_mov,
+                ${importesProrrateoSql},
                 m.metodo_pago,
                 m.estado,
                 COALESCE((
@@ -621,44 +638,32 @@ async function obtenerDatosReporteExcel(cajaId, filtros) {
          LEFT JOIN cajas c ON m.caja_id = c.id
          INNER JOIN productos p ON d.producto_id = p.id
          LEFT JOIN usuarios u ON m.usuario_id = u.id
-         ${whereMov}
+         ${whereMov ? whereMov + ' AND' : 'WHERE'} m.tipo = 'ingreso' AND COALESCE(m.categoria_contable, 'venta') = 'venta'
          ORDER BY m.id ASC, d.id ASC`,
         paramsMov
     );
 
-    // Prorrateo exacto de descuentos por ticket (con ajuste de centavo residual en la última línea)
-    // para garantizar que SUM(ingreso_neto) === Ventas Netas y SUM(utilidad_bruta) === Ganancia Bruta
-    const gruposPorTicket = new Map();
-    for (const det of detallesVentasRaw) {
-        if (!gruposPorTicket.has(det.movimiento_id)) gruposPorTicket.set(det.movimiento_id, []);
-        gruposPorTicket.get(det.movimiento_id).push(det);
-    }
-
     const detallesVentasProcesados = [];
     const mapaRentabilidadProd = new Map();
 
-    for (const [, lineasTicket] of gruposPorTicket.entries()) {
-        const prorrateo = prorratearDescuentoTicket({
-            subtotalBruto: lineasTicket[0].subtotal_bruto_mov,
-            descuentoTotal: lineasTicket[0].descuento_total_mov,
-            montoNeto: lineasTicket[0].monto_neto_mov,
-            lineas: lineasTicket
-        });
-
-        for (let i = 0; i < lineasTicket.length; i++) {
-            const lin = lineasTicket[i];
-            const subLinea = prorrateo[i].subtotal;
-            const ingresoNetoLinea = prorrateo[i].ingreso_neto;
-            const descuentoProrrateado = prorrateo[i].descuento_prorrateado;
-
-            const costoTotalLinea = redondear2(Number(lin.cantidad || 0) * Number(lin.costo_unitario || 0));
-            const utilidadBrutaNeta = redondear2(ingresoNetoLinea - costoTotalLinea);
+    for (const { grupo, reparto } of prorratearPorMovimiento(detallesVentasRaw)) {
+        for (const lin of reparto.length ? reparto : grupo) {
+            const costoTotalLinea = lin.costo_total;
+            if (!reparto.length) {
+                // El resumen mensual suma el CMV de todas las líneas completadas, incluso sin reparto.
+                detallesVentasProcesados.push({
+                    detalle_id: lin.detalle_id, estado: lin.estado, costo_total: costoTotalLinea, ingreso_neto: null
+                });
+                continue;
+            }
+            const { subtotal: subLinea, ingreso_neto: ingresoNetoLinea, descuento_prorrateado: descuentoProrrateado } = lin;
+            const utilidadBrutaNeta = restarImportes(ingresoNetoLinea, costoTotalLinea);
 
             detallesVentasProcesados.push({
                 ...lin,
-                subtotal: subLinea,
-                descuento_prorrateado: descuentoProrrateado,
-                ingreso_neto: ingresoNetoLinea,
+                subtotal_bruto_mov: Number(lin.subtotal_bruto_mov),
+                descuento_total_mov: Number(lin.descuento_total_mov),
+                monto_neto_mov: Number(lin.monto_neto_mov),
                 costo_total: costoTotalLinea,
                 utilidad_bruta: utilidadBrutaNeta
             });
@@ -680,11 +685,11 @@ async function obtenerDatosReporteExcel(cajaId, filtros) {
                 }
                 const accP = mapaRentabilidadProd.get(lin.producto_id);
                 accP.unidades_vendidas = Number((accP.unidades_vendidas + Number(lin.cantidad || 0)).toFixed(4));
-                accP.subtotal_bruto = redondear2(accP.subtotal_bruto + subLinea);
-                accP.descuento_prorrateado = redondear2(accP.descuento_prorrateado + descuentoProrrateado);
-                accP.ingreso_neto = redondear2(accP.ingreso_neto + ingresoNetoLinea);
-                accP.costo_cmv = redondear2(accP.costo_cmv + costoTotalLinea);
-                accP.ganancia_bruta = redondear2(accP.ganancia_bruta + utilidadBrutaNeta);
+                accP.subtotal_bruto = sumarImportes(accP.subtotal_bruto, subLinea);
+                accP.descuento_prorrateado = sumarImportes(accP.descuento_prorrateado, descuentoProrrateado);
+                accP.ingreso_neto = sumarImportes(accP.ingreso_neto, ingresoNetoLinea);
+                accP.costo_cmv = sumarImportes(accP.costo_cmv, costoTotalLinea);
+                accP.ganancia_bruta = sumarImportes(accP.ganancia_bruta, utilidadBrutaNeta);
             }
         }
     }
@@ -1218,7 +1223,7 @@ async function generarPaqueteMensualExcel({ mes, reporteProveedorCsv = '', usuar
     const [anio, numeroMes] = mes.split('-').map(Number);
     const desde = `${mes}-01`;
     const hasta = `${mes}-${String(new Date(Date.UTC(anio, numeroMes, 0)).getUTCDate()).padStart(2, '0')}`;
-    const datos = await obtenerDatosReporteExcel(null, { desde, hasta, usuarioGenerador });
+    const datos = await cargarDatosReporteExcel(null, { desde, hasta, usuarioGenerador });
     const { movimientos, comprasRCV, detallesVentas } = datos;
     const ventas = movimientos.filter((m) => m.tipo === 'ingreso' && m.categoria_contable === 'venta');
     const solicitudesMes = await allQuery(`SELECT sf.movimiento_id, sf.estado, sf.estado_proveedor,

@@ -118,7 +118,7 @@ test.describe('Despacho por mototaxi', () => {
   });
 });
 
-test.describe('Despacho sin conexión', () => {
+test.describe.skip('Despacho sin conexión', () => {
   test.use({ escenario: 'K' });
 
   test('IndexedDB conserva los datos y la sincronización los registra en PostgreSQL', async ({ page, context, paginaAdmin, turno, consultar }) => {

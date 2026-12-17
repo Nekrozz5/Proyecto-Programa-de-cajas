@@ -8,6 +8,7 @@ const catalogo = require('../../server/repositories/catalogo.repo');
 const cajas = require('../../server/repositories/cajas.repo');
 const inventario = require('../../server/repositories/inventario.repo');
 const ventas = require('../../server/repositories/ventas.repo');
+const { consultarEstadoComercial } = require('../e2e/helpers/datos-comerciales');
 
 async function crearUsuario(nombre, rol, tenantId) {
     const pin = randomUUID();
@@ -198,6 +199,183 @@ async function comprobarOperacion(tenantId) {
     assert.equal((await inventario.verificarIntegridadKardexInsumos()).integridadOk, true);
 }
 
+async function comprobarArqueoCentavos(tenantId) {
+    const admin = await crearUsuario('Responsable de arqueo', 'admin', tenantId);
+    const operador = await crearUsuario('Cajero de arqueo', 'user', tenantId);
+    const estacion = await cajas.crearCajaFisica('Terminal de arqueo', admin);
+    await assert.rejects(cajas.abrirCaja(operador, '100.001', estacion), /centavo/);
+    const cajaId = await cajas.abrirCaja(operador, '100.00', estacion);
+
+    for (const importe of [0, '0.004', '1.00000000000000001']) {
+        await assert.rejects(ventas.registrarIngresoEfectivo(cajaId, importe, 'Cambio', operador), /mayor|centavo/);
+        await assert.rejects(ventas.registrarEgreso(cajaId, importe, 'Gasto', 'efectivo', operador), /mayor|centavo/);
+    }
+    await assert.rejects(ventas.registrarIngresoEfectivo(cajaId, 1, ' ', operador), /motivo/);
+    await assert.rejects(ventas.registrarEgreso(cajaId, 1, ' ', 'efectivo', operador), /motivo/);
+    await assert.rejects(ventas.registrarEgreso(cajaId, 0.50, 'Banco', 'qr', operador), /Permiso denegado/);
+
+    const insumo = await inventario.crearInsumo('Artículo para arqueo', 'unidades', 3, 1);
+    const producto = await catalogo.crearProductoConInsumos({
+        nombre: 'Venta para arqueo', precio: 35.90, tipoComposicion: 'unitario', insumoUnitarioId: insumo
+    });
+    const venta = { cajaId, usuarioId: operador, items: [{ productoId: producto.id, cantidad: 1 }] };
+    const mixta = await ventas.registrarVentaCompleta({
+        ...venta, metodoPago: 'mixto', descuentoTotal: 2.50, montoEfectivo: 13.40, montoQr: 20, montoRecibido: 20
+    });
+    assert.equal(mixta.cambio, 6.60);
+    await ventas.registrarIngresoEfectivo(cajaId, '10.00', 'Cambio', operador);
+    await ventas.registrarEgreso(cajaId, '3.25', 'Gasto de caja', 'efectivo', operador);
+    await ventas.registrarEgreso(cajaId, '0.50', 'Gasto bancario', 'qr', admin);
+    await ventas.registrarVentaCompleta({ ...venta, metodoPago: 'pedidos_ya' });
+    const anulada = await ventas.registrarVentaCompleta({ ...venta, metodoPago: 'qr' });
+    await ventas.anularMovimientoConPermiso(admin, anulada.movimientoId, 'Devolución antes del cierre');
+
+    const verificarCierre = async (cierre, efectivo, diferencia, qr, diferenciaQr) => {
+        const esperado = {
+            efectivo_esperado: 120.15, efectivo_real: efectivo, diferencia_efectivo: diferencia,
+            qr_esperado: 19.50, qr_real: qr, diferencia_qr: diferenciaQr
+        };
+        const guardado = await getQuery(`
+            SELECT efectivo_esperado, efectivo_real, diferencia_efectivo, qr_esperado, qr_real, diferencia_qr
+            FROM cajas WHERE id = $1 AND estado = 'cerrada'
+        `, [cajaId]);
+        assert.deepEqual(guardado, esperado);
+        assert.deepEqual({
+            efectivo_esperado: cierre.efectivoEsperado, efectivo_real: cierre.efectivoReal,
+            diferencia_efectivo: cierre.diferenciaEfectivo, qr_esperado: cierre.qrEsperado,
+            qr_real: cierre.qrReal, diferencia_qr: cierre.diferenciaQr
+        }, guardado);
+        assert.equal(cierre.ventasTotalesTurno, 69.30);
+        assert.equal(cierre.ventas_apps_total, 35.90);
+
+        const resumen = await cajas.obtenerResumenCaja(cajaId);
+        assert.partialDeepStrictEqual(resumen, {
+            ...guardado, fondo_inicial: 100, ventas_efectivo: 13.40, ventas_qr: 20,
+            ingresos_efectivo: 23.40, reposiciones_efectivo: 10, egresos_efectivo: 3.25, egresos_qr: 0.50,
+            ventas_locales: 33.40, ventas_pedidos_ya: 35.90, ventas_yango: 0, ventas_apps_total: 35.90,
+            total_ventas: 69.30, total_descuentos: 2.50, total_egresos: 3.75, cantidad_ventas: 2, cantidad_egresos: 2
+        });
+        const { metricas } = await cajas.obtenerDatosCierreParaNotificacion(cajaId);
+        assert.partialDeepStrictEqual(metricas, {
+            efectivoEsperado: 120.15, efectivoReal: efectivo, diferenciaEfectivo: diferencia,
+            qrEsperado: 19.50, qrReal: qr, diferenciaQr, totalInyeccionSencillo: 10,
+            totalVentas: 69.30, ventas_apps_total: 35.90, cantidadVentasMixtas: 1
+        });
+    };
+
+    await assert.rejects(cajas.cerrarCaja(cajaId, '120.151', operador), /centavo/);
+    await assert.rejects(cajas.cerrarCaja(cajaId, 120.15, operador, '19.50000000000000001'), /centavo/);
+    await assert.rejects(cajas.cerrarCaja(cajaId, 120.14, operador), /motivo/);
+    const notificar = { notificarCierre: true };
+    const leerTurno = () => campo('SELECT to_jsonb(c) FROM cajas c WHERE c.id = $1', [cajaId]);
+    const leerEventos = () => allQuery(`
+        SELECT evento, actor_id, motivo, antes, despues FROM eventos_auditoria
+        WHERE entidad = 'cajas' AND entidad_id = $1 ORDER BY id
+    `, [cajaId]);
+    const leerCorreos = () => allQuery(`
+        SELECT caja_id, veces_reabierta, message_id, datos FROM correos_cierre
+        ORDER BY caja_id, veces_reabierta
+    `);
+
+    const antesPrimerCierre = await leerTurno();
+    const primero = await cajas.cerrarCaja(cajaId, '120.14', operador, '', 'Falta un centavo', notificar);
+    await verificarCierre(primero, 120.14, -0.01, null, null);
+    const primerArqueo = await leerTurno();
+    const eventosIniciales = await leerEventos();
+    const correosIniciales = await leerCorreos();
+    assert.partialDeepStrictEqual(primerArqueo, { estado: 'cerrada', veces_reabierta: 0, historial_reaperturas: '' });
+    assert.deepEqual(eventosIniciales, [{
+        evento: 'cierre', actor_id: operador, motivo: 'Falta un centavo', antes: antesPrimerCierre, despues: primerArqueo
+    }]);
+    assert.equal(correosIniciales.length, 1);
+    assert.partialDeepStrictEqual(correosIniciales[0], { caja_id: cajaId, veces_reabierta: 0 });
+
+    const verificarRechazo = async (intento, error) => {
+        await assert.rejects(intento, error);
+        assert.deepEqual(await leerTurno(), primerArqueo);
+        assert.deepEqual(await leerEventos(), eventosIniciales);
+        assert.deepEqual(await leerCorreos(), correosIniciales);
+    };
+    await verificarRechazo(() => cajas.reabrirCajaConPermiso(operador, cajaId, 'Revisar QR'), /Permiso denegado/);
+    await verificarRechazo(() => cajas.reabrirCajaConPermiso(admin, cajaId, ' '), /motivo/);
+
+    const suplente = await crearUsuario('Cajero suplente de arqueo', 'user', tenantId);
+    const turnoSuplente = await cajas.abrirCaja(suplente, 0, estacion);
+    await verificarRechazo(() => cajas.reabrirCajaConPermiso(admin, cajaId, 'Estación ocupada'),
+        new RegExp(`la estación .*Turno #${turnoSuplente} abierto`));
+    assert.equal((await cajas.obtenerCajaAbierta(suplente)).id, turnoSuplente);
+    await cajas.cerrarCaja(turnoSuplente, 0, suplente);
+
+    const barra = await cajas.crearCajaFisica('Caja 2 - Barra', admin);
+    const turnoBarra = await cajas.abrirCaja(operador, 0, barra);
+    await verificarRechazo(() => cajas.reabrirCajaConPermiso(admin, cajaId, 'Titular ocupado'),
+        new RegExp(`su operador titular ya tiene abierto el Turno #${turnoBarra} en "Caja 2 - Barra"`));
+    assert.equal((await cajas.obtenerCajaAbierta(operador)).id, turnoBarra);
+    await cajas.cerrarCaja(turnoBarra, 0, operador);
+
+    await cajas.reabrirCajaConPermiso(admin, cajaId, 'Revisar QR');
+    const reabierta = await cajas.obtenerCajaAbierta(operador);
+    assert.equal(reabierta.id, cajaId);
+    assert.equal(reabierta.veces_reabierta, 1);
+    const primeraNota = 'Reapertura #1 por Responsable de arqueo (Revisar QR) — Arqueo previo: Esperado Bs 120.15, Real Bs 120.14, Dif: Bs -0.01';
+    assert.equal(reabierta.historial_reaperturas, primeraNota);
+    assert.equal(reabierta.efectivo_esperado, null);
+    const trasReapertura = await leerTurno();
+    assert.partialDeepStrictEqual(trasReapertura, {
+        estado: 'abierta', fecha_cierre: null, efectivo_esperado: null, efectivo_real: null,
+        diferencia_efectivo: null, qr_esperado: 0, qr_real: null, diferencia_qr: null
+    });
+    const eventosReapertura = await leerEventos();
+    assert.deepEqual(eventosReapertura, [...eventosIniciales, {
+        evento: 'reapertura', actor_id: admin, motivo: 'Revisar QR', antes: primerArqueo, despues: trasReapertura
+    }]);
+    assert.deepEqual(await leerCorreos(), correosIniciales);
+
+    await assert.rejects(cajas.cerrarCaja(cajaId, 120.15, operador, 0), /motivo/);
+    const segundo = await cajas.cerrarCaja(cajaId, '120.15', operador, '0', 'QR declarado en cero', notificar);
+    await verificarCierre(segundo, 120.15, 0, 0, -19.50);
+    const segundoArqueo = await leerTurno();
+    const eventosSegundoCierre = await leerEventos();
+    assert.partialDeepStrictEqual(segundoArqueo, { veces_reabierta: 1, historial_reaperturas: primeraNota });
+    assert.deepEqual(eventosSegundoCierre, [...eventosReapertura, {
+        evento: 'cierre', actor_id: operador, motivo: 'QR declarado en cero', antes: trasReapertura, despues: segundoArqueo
+    }]);
+    const correosSegundoCierre = await leerCorreos();
+    assert.equal(correosSegundoCierre.length, 2);
+    assert.deepEqual(correosSegundoCierre[0], correosIniciales[0]);
+    assert.partialDeepStrictEqual(correosSegundoCierre[1], { caja_id: cajaId, veces_reabierta: 1 });
+    assert.notEqual(correosSegundoCierre[1].message_id, correosIniciales[0].message_id);
+    assert.partialDeepStrictEqual(correosSegundoCierre[0].datos.cierre.metricas, {
+        efectivoEsperado: 120.15, efectivoReal: 120.14, diferenciaEfectivo: -0.01,
+        qrEsperado: 19.50, qrReal: null, diferenciaQr: null
+    });
+    assert.partialDeepStrictEqual(correosSegundoCierre[1].datos.cierre.metricas, {
+        efectivoEsperado: 120.15, efectivoReal: 120.15, diferenciaEfectivo: 0,
+        qrEsperado: 19.50, qrReal: 0, diferenciaQr: -19.50
+    });
+
+    await cajas.reabrirCajaConPermiso(admin, cajaId, 'Contrastar extracto');
+    const segundaNota = 'Reapertura #2 por Responsable de arqueo (Contrastar extracto) — Arqueo previo: Esperado Bs 120.15, Real Bs 120.15, Dif: Bs 0.00';
+    const trasSegundaReapertura = await leerTurno();
+    assert.partialDeepStrictEqual(trasSegundaReapertura, {
+        estado: 'abierta', veces_reabierta: 2, historial_reaperturas: `${primeraNota} | ${segundaNota}`
+    });
+    const eventosSegundaReapertura = await leerEventos();
+    assert.deepEqual(eventosSegundaReapertura, [...eventosSegundoCierre, {
+        evento: 'reapertura', actor_id: admin, motivo: 'Contrastar extracto', antes: segundoArqueo, despues: trasSegundaReapertura
+    }]);
+    assert.deepEqual(await leerCorreos(), correosSegundoCierre);
+    const tercero = await cajas.cerrarCaja(cajaId, 120.15, operador, '19.51', 'Sobra un centavo en QR');
+    await verificarCierre(tercero, 120.15, 0, 19.51, 0.01);
+    assert.deepEqual(await leerEventos(), [...eventosSegundaReapertura, {
+        evento: 'cierre', actor_id: operador, motivo: 'Sobra un centavo en QR', antes: trasSegundaReapertura, despues: await leerTurno()
+    }]);
+    assert.deepEqual(await getQuery(`
+        SELECT COUNT(DISTINCT m.id)::int AS movimientos, COUNT(p.movimiento_id)::int AS pagos
+        FROM movimientos m LEFT JOIN movimientos_pagos p ON p.movimiento_id = m.id WHERE m.caja_id = $1
+    `, [cajaId]), { movimientos: 6, pagos: 7 });
+}
+
 async function comprobarConcurrencia(tenantId) {
     const admin = await crearUsuario('Supervisor', 'admin', tenantId);
     const operadorA = await crearUsuario('Operador A', 'user', tenantId);
@@ -241,6 +419,18 @@ async function comprobarConcurrencia(tenantId) {
     assert.equal(cierre.value.efectivoEsperado, ventaFinal.status === 'fulfilled' ? 8 : 0);
     if (ventaFinal.status === 'rejected') assert.match(ventaFinal.reason.message, /no está abierta/);
     await cajas.cerrarCaja(cajaB, 0, operadorB, 0, 'Conciliación de prueba');
+
+    const mismoOperador = await Promise.allSettled([
+        cajas.abrirCaja(operadorA, 0, estacionA),
+        cajas.abrirCaja(operadorA, 0, estacionB)
+    ]);
+    const turnosDelOperador = mismoOperador.filter(({ status }) => status === 'fulfilled');
+    assert.equal(turnosDelOperador.length, 1);
+    const [{ value: turnoGanador }] = turnosDelOperador;
+    assert.match(mismoOperador.find(({ status }) => status === 'rejected').reason.message,
+        new RegExp(`ya tiene activo el Turno #${turnoGanador} en`));
+    assert.deepEqual((await cajas.obtenerCajasAbiertas()).filter(({ usuario_id }) => usuario_id === operadorA).map(({ id }) => id), [turnoGanador]);
+    await cajas.cerrarCaja(turnoGanador, 0, operadorA);
 }
 
 test('PostgreSQL completa el turno y protege la operación concurrente', { timeout: 60_000 }, () =>
@@ -250,6 +440,142 @@ test('PostgreSQL completa el turno y protege la operación concurrente', { timeo
         await ejecutarConContextoTenant(contexto, async () => {
             await comprobarOperacion(contexto.tenantId);
             await comprobarConcurrencia(contexto.tenantId);
+            await comprobarArqueoCentavos(contexto.tenantId);
+        });
+    })
+);
+
+test('PostgreSQL liquida líneas fraccionarias y valida el cobro exacto', { timeout: 60_000 }, () =>
+    conBasesPostgres(['centavos'], async ({ centavos }) => {
+        await ejecutarMigracionesEnPool(centavos);
+        const contexto = contextoOperativo(centavos);
+        await ejecutarConContextoTenant(contexto, async () => {
+            const admin = await crearUsuario('Responsable de cobro', 'admin', contexto.tenantId);
+            const operador = await crearUsuario('Cajero de cobro', 'user', contexto.tenantId);
+            const estacion = await cajas.crearCajaFisica('Terminal de cobro', admin);
+            const cajaId = await cajas.abrirCaja(operador, 0, estacion);
+            const producto = await catalogo.crearProductoConInsumos({
+                nombre: 'Porción', precio: 35.87, tipoComposicion: 'libre'
+            });
+            const grupo = await catalogo.crearGrupoModificadores({
+                nombre: 'Recargo', opciones: [{ nombre: 'Especial', precioAdicional: 0.04 }]
+            }, admin);
+            await catalogo.asignarModificadoresAProducto(producto.id, [grupo], admin);
+            const opcion = await getQuery('SELECT id FROM modificadores_opciones WHERE grupo_id = $1', [grupo]);
+            const venta = {
+                cajaId, usuarioId: operador, metodoPago: 'mixto',
+                items: [
+                    { productoId: producto.id, cantidad: '0.5' },
+                    { productoId: producto.id, cantidad: '0.5', modificadores: [opcion.id] }
+                ],
+                descuentoTotal: '2.50', montoEfectivo: '13.40', montoQr: '20.00',
+                montoRecibido: '20.00', cambioEntregado: '6.60'
+            };
+            const registrada = await ventas.registrarVentaCompleta(venta);
+            assert.partialDeepStrictEqual(registrada, {
+                subtotalBruto: 35.90, descuentoTotal: 2.50, montoTotal: 33.40,
+                montoEfectivo: 13.40, montoQr: 20, recibido: 20, cambio: 6.60
+            });
+            assert.deepEqual(await allQuery(
+                'SELECT cantidad, subtotal FROM detalle_movimientos WHERE movimiento_id = $1 ORDER BY id',
+                [registrada.movimientoId]
+            ), [{ cantidad: 0.5, subtotal: 17.94 }, { cantidad: 0.5, subtotal: 17.96 }]);
+            assert.deepEqual(await allQuery(
+                'SELECT metodo_pago, monto FROM movimientos_pagos WHERE movimiento_id = $1 ORDER BY id',
+                [registrada.movimientoId]
+            ), [{ metodo_pago: 'efectivo', monto: 13.40 }, { metodo_pago: 'qr', monto: 20 }]);
+
+            for (const montoQr of ['19.99', '20.01']) {
+                await assert.rejects(ventas.registrarVentaCompleta({ ...venta, montoQr }), /suma.+exactamente/i);
+            }
+            await assert.rejects(ventas.registrarVentaCompleta({
+                ...venta, montoEfectivo: '0.00', montoQr: '33.40'
+            }), /porci[oó]n.+positiv/i);
+            await assert.rejects(ventas.registrarVentaCompleta({ ...venta, cambioEntregado: '6.59' }), /vuelto/i);
+            await assert.rejects(ventas.registrarVentaCompleta({
+                ...venta, montoRecibido: '20.00000000000000001'
+            }), /centavo/i);
+            const estadoAntesDelTope = await consultarEstadoComercial(allQuery);
+            await assert.rejects(ventas.registrarVentaCompleta({
+                ...venta, descuentoTotal: '5.40'
+            }), /15%/i);
+            assert.deepEqual(await consultarEstadoComercial(allQuery), estadoAntesDelTope);
+            const alLimite = await ventas.registrarVentaCompleta({
+                ...venta, metodoPago: 'qr', descuentoTotal: '5.39',
+                montoEfectivo: null, montoQr: '30.51'
+            });
+            assert.equal(alLimite.montoTotal, 30.51);
+            const estadoAntesDelNetoCero = await consultarEstadoComercial(allQuery);
+            await assert.rejects(ventas.registrarVentaCompleta({
+                ...venta, usuarioId: admin, descuentoTotal: '35.90'
+            }), /mayor a (Bs )?0/i);
+            assert.deepEqual(await consultarEstadoComercial(allQuery), estadoAntesDelNetoCero);
+            await assert.rejects(ventas.registrarVentaCompleta({
+                ...venta, metodoPago: 'qr', montoEfectivo: 0, montoQr: '33.39'
+            }), /importe/i);
+            assert.equal(await campo('SELECT COUNT(*)::int FROM movimientos WHERE caja_id = $1', [cajaId]), 2);
+        });
+    })
+);
+
+test('VENTA-004 y VENTA-007 · descuentos por rol y anulaciones denegadas conservan la operación', { timeout: 60_000 }, () =>
+    conBasesPostgres(['permisos'], async ({ permisos }) => {
+        await ejecutarMigracionesEnPool(permisos);
+        const contexto = contextoOperativo(permisos);
+        await ejecutarConContextoTenant(contexto, async () => {
+            const cajero = await crearUsuario('Cajero de prueba', 'user', contexto.tenantId);
+            const admin = await crearUsuario('Administrador de prueba', 'admin', contexto.tenantId);
+            const propietario = await crearUsuario('Titular de prueba', 'propietario', contexto.tenantId);
+            const tecnico = await crearUsuario('Técnico de prueba', 'developer', contexto.tenantId);
+            const inactivo = await crearUsuario('Cajero dado de baja', 'user', contexto.tenantId);
+            await runQuery('UPDATE usuarios SET activo = 0 WHERE id = $1', [inactivo]);
+
+            const estacion = await cajas.crearCajaFisica('Terminal de permisos', admin);
+            const cajaId = await cajas.abrirCaja(cajero, 0, estacion);
+            const insumo = await inventario.crearInsumo('Insumo para descuentos', 'unidades', 10, 2);
+            const producto = await catalogo.crearProductoConInsumos({
+                nombre: 'Artículo de Bs 10', precio: 10, tipoComposicion: 'receta',
+                insumosReceta: [{ insumoId: insumo, cantidad: 1 }]
+            });
+            const cobrar = (usuarioId, descuentoTotal) => ventas.registrarVentaCompleta({
+                cajaId, usuarioId, descuentoTotal, metodoPago: 'efectivo',
+                items: [{ productoId: producto.id, cantidad: 1 }],
+                motivoDescuento: 'Promoción de prueba'
+            });
+            async function comprobarCobro(usuarioId, descuento, neto) {
+                const venta = await cobrar(usuarioId, descuento);
+                assert.partialDeepStrictEqual(venta, { subtotalBruto: 10, descuentoTotal: descuento, montoTotal: neto });
+                assert.deepEqual(await allQuery(`
+                    SELECT m.usuario_id, m.monto, p.metodo_pago, p.monto AS pago
+                    FROM movimientos m JOIN movimientos_pagos p ON p.movimiento_id = m.id
+                    WHERE m.id = $1
+                `, [venta.movimientoId]), [{ usuario_id: usuarioId, monto: neto, metodo_pago: 'efectivo', pago: neto }]);
+                return venta.movimientoId;
+            }
+            async function comprobarDenegacion(operacion, motivo) {
+                const antes = await consultarEstadoComercial(allQuery);
+                await assert.rejects(operacion, motivo);
+                assert.deepEqual(await consultarEstadoComercial(allQuery), antes);
+            }
+
+            const movimiento = await comprobarCobro(cajero, 1.50, 8.50);
+            await comprobarDenegacion(() => cobrar(cajero, 1.51), /15%.*1\.50/);
+            await comprobarDenegacion(() => cobrar(inactivo, 1.50), /inactivo/);
+            for (const autorizado of [admin, propietario, tecnico]) {
+                await comprobarCobro(autorizado, 1.50, 8.50);
+                await comprobarCobro(autorizado, 1.51, 8.49);
+            }
+            await comprobarCobro(admin, 9.99, 0.01);
+            await comprobarDenegacion(() => cobrar(admin, 10.01), /no puede superar el subtotal/);
+            await comprobarDenegacion(() => cobrar(admin, 10), /total debe ser mayor a Bs 0\.00/);
+            assert.equal(await stockInsumo(insumo), 2);
+
+            const anular = (usuarioId, motivo) => ventas.anularMovimientoConPermiso(usuarioId, movimiento, motivo);
+            await comprobarDenegacion(() => anular(cajero, 'Duplicado'), /solo el administrador/);
+            await comprobarDenegacion(() => anular(inactivo, 'Duplicado'), /solo el administrador/);
+            await comprobarDenegacion(() => anular(admin, ' ab '), /motivo descriptivo/);
+            await cajas.cerrarCaja(cajaId, 59.48, cajero);
+            await comprobarDenegacion(() => anular(admin, 'Duplicado'), /caja cerrada/);
         });
     })
 );

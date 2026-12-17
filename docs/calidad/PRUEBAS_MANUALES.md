@@ -22,7 +22,8 @@ PR. Los comandos y el aislamiento están en [Pruebas](../PRUEBAS.md).
 | --- | --- | --- |
 | Proxy de prueba confiable con una IP válida. | En un intervalo de 15 minutos, hacer cinco intentos de credenciales incorrectas desde esa IP y probar credenciales válidas desde ella. | El nuevo intento queda bloqueado durante 15 minutos. |
 | Proxy deshabilitado y cuenta de prueba. | Hacer veinte intentos fallidos para la misma cuenta en 15 minutos. Probar la clave correcta durante el bloqueo y después del vencimiento. | La cuenta queda bloqueada durante 15 minutos y vuelve a admitir el acceso al vencer. Los límites de canje POS tienen su propia [referencia](../SEGURIDAD.md#límites-de-emparejamiento-pos). |
-| Cuentas propias de cajero, administrador y perfil técnico. | Revisar el selector y acceder con el nombre técnico escrito. Como cajero, abrir `/admin`. En una operación autenticada de prueba, comprobar el contrato de identidad del servidor cuando el cuerpo declara otro ID de prueba. | El perfil técnico permanece oculto en el selector y acepta sus credenciales. El cajero queda fuera del panel. La operación usa la identidad de la cookie HttpOnly y los permisos de esa sesión. |
+| AUTH-004. Cuentas propias de cajero, administrador y perfil técnico. | Revisar el selector y acceder con el nombre técnico escrito. Como cajero, abrir `/admin`. En un cobro de prueba, declarar otro ID de prueba y cotejar el operador persistido. | El perfil técnico permanece oculto en el selector y acepta sus credenciales. El cajero queda fuera del panel. El movimiento guarda al operador de la cookie HttpOnly. |
+| AUTH-004. Turno abierto y cobro preparado por el cajero. | Desde una sesión administrativa separada, dar de baja al cajero. Confirmar el cobro que seguía abierto y consultar la operación en la base de prueba. | La acción rechaza la sesión del cajero inactivo. Se conservan venta, detalle, pagos, stock, Kardex y auditoría comercial. |
 | Terminal de prueba emparejada y sesión de cajero abierta. | Revocar la terminal desde administración y volver a operar desde ella. | La interfaz identifica la terminal revocada y el servidor rechaza el acceso de esa sesión. |
 | Cuenta propia de prueba y formulario de alta de administrador. | Cambiar la contraseña propia sin clave actual y probar alta de administrador con menos de ocho caracteres. | Se exige la clave actual y se rechaza el alta con contraseña corta. |
 
@@ -62,8 +63,9 @@ PR. Los comandos y el aislamiento están en [Pruebas](../PRUEBAS.md).
 
 | Precondiciones | Acciones | Resultado esperado |
 | --- | --- | --- |
-| Turno abierto, venta con receta y saldos iniciales anotados. | Cambiar la receta o el CPP después de vender. Intentar anular como cajero y como administrador con motivo de menos de tres caracteres. Anular con motivo válido y repetir. Comparar historial, reporte y arqueo. | Solo la anulación autorizada se registra. Restaura el consumo original una vez, deja ejecutor, fecha y motivo, y excluye el cobro de arqueos, ventas, ganancias y gráficos. |
-| Turno cerrado con venta y administrador habilitado. | Intentar anular sin reabrir. Probar reapertura con la estación ocupada y con el titular ocupado en otra estación. Liberar ambos, reabrir con motivo y revisar la auditoría. | Se rechaza la anulación en turno cerrado y las dos reaperturas incompatibles. La reapertura válida conserva arqueo previo, ejecutor y motivo, y aumenta `veces_reabierta`. |
+| VENTA-007. Turno abierto, venta con receta y saldos iniciales anotados. | Cambiar la receta o el CPP después de vender. Verificar que el cajero carece del botón de anular y confirmar con su sesión un formulario que seguía abierto en el perfil administrativo. Como administrador, probar un motivo de dos caracteres rodeados por espacios. Anular con motivo válido y repetir. | Cada rechazo conserva venta, detalle, pagos, stock, Kardex y auditoría. La anulación autorizada restaura el consumo original una vez, guarda ejecutor, fecha y motivo, y excluye el cobro de arqueos, ventas, ganancias y gráficos. |
+| VENTA-007. Turno con venta y administrador habilitado. | Preparar una anulación en administración y cerrar el turno desde el POS. Confirmar la anulación pendiente. Abrir otro turno en la misma estación con otro cajero e intentar reabrir el turno cerrado. Cerrar el turno de ese cajero. Abrir un turno para el titular original en otra estación e intentar reabrir de nuevo. Cerrar el turno que genera el segundo conflicto. | La anulación se rechaza y conserva venta, detalle, pagos, stock, Kardex y auditoría tras el cierre. Cada reapertura incompatible deja intacto el turno cerrado, su contador, su historial, sus eventos de auditoría y sus trabajos de correo. El turno que causa el conflicto sigue abierto. |
+| Turno original cerrado y libre de ambas colisiones. Dos sesiones administrativas independientes. | Preparar la reapertura del mismo turno en ambas sesiones con motivos distintos y confirmar a la vez. En el POS del titular, volver a cerrar el turno con un conteo distinto. Comparar la bitácora, el historial del turno y los trabajos de correo. | Una sola sesión confirma la reapertura y el contador aumenta una vez. El evento guarda al ejecutor y su motivo. Se conservan ambos arqueos y sus diferencias. Hay un trabajo de correo por cierre. La reapertura y su rechazo producen cero trabajos adicionales. |
 
 <a id="m08"></a>
 ### M08 · Multicaja
@@ -71,6 +73,7 @@ PR. Los comandos y el aislamiento están en [Pruebas](../PRUEBAS.md).
 | Precondiciones | Acciones | Resultado esperado |
 | --- | --- | --- |
 | Administrador y dos cajeros en perfiles distintos. | Crear «Caja 2 - Barra» en administración. Abrir turnos simultáneos en dos estaciones y operar en ambas. Intentar desactivar una estación ocupada. Tras cerrar, reducir a una estación activa e intentar desactivarla. | Los turnos registran sus propios movimientos. Se bloquea desactivar una estación ocupada o la última activa. |
+| Dos perfiles de cajero emparejados. Caja principal con fondo de Bs 100 y «Caja 2 - Barra» con Bs 40. | Cobrar Bs 30 mixtos en Principal (Bs 10 efectivo y Bs 20 QR) y Bs 25 en efectivo en Barra. Cerrar Principal con Bs 109,99 en efectivo y QR sin declarar. Cobrar otros Bs 30 en efectivo en Barra y cerrarla con Bs 95 en efectivo y QR cero. | Principal espera Bs 110 en efectivo y Bs 20 en QR, con falta de Bs 0,01 en efectivo y QR real y diferencia sin declarar. Barra sigue operativa después del cierre de Principal, espera Bs 95 en efectivo y Bs 0 en QR, y cierra con diferencia cero. Cada cobro queda ligado a su turno y operador. |
 
 <a id="m09"></a>
 ### M09 · Reportes y exportaciones
@@ -118,7 +121,9 @@ PR. Los comandos y el aislamiento están en [Pruebas](../PRUEBAS.md).
 | Precondiciones | Acciones | Resultado esperado |
 | --- | --- | --- |
 | Ticket de Bs 30. | Cobrar Bs 10 en efectivo y Bs 20 en QR con Bs 50 recibidos. Probar también un desglose que difiera un centavo. | Se muestra Bs 40 de cambio y se guardan ambas porciones con el mismo ID de movimiento. El desglose incorrecto se rechaza. |
-| Ticket de tres precios distintos, subtotal Bs 40 y cuentas de cajero y administrador. | Aplicar Bs 5 de descuento, cotejar netos en el detalle del Excel y probar Bs 6 y Bs 6,01 como cajero, y más de Bs 6 y más del bruto como administrador. | Los descuentos reparten Bs 5 y los ingresos suman Bs 35. El cajero admite Bs 6 y rechaza Bs 6,01. El administrador admite más de Bs 6 sin superar el bruto. |
+| VENTA-004. Turno abierto, ticket bruto de Bs 10,00 y cuentas de cajero y administrador. | Probar Bs 1,50 y Bs 1,51 con ambos roles. Como administrador, probar también descuentos de Bs 9,99, Bs 10,00 y Bs 10,01. Comparar venta, detalle, pagos, stock, Kardex y auditoría antes y después de cada rechazo. | El cajero puede cobrar Bs 8,50 y recibe el aviso del tope para Bs 1,51. Administración puede cobrar Bs 8,50, Bs 8,49 y Bs 0,01. El descuento de Bs 10,00 deja neto cero y el cobro ordinario exige un neto positivo. El descuento de Bs 10,01 excede el bruto. Cada rechazo deja el estado comercial intacto. |
+| VENTA-004. Ticket bruto de Bs 35,90 y cajero. | Probar Bs 5,39 y Bs 5,40 como descuentos. | El 15 % equivale a Bs 5,385. El redondeo permite Bs 5,39 y se rechaza Bs 5,40 sin cambios comerciales. |
+| Ticket de tres precios distintos, subtotal Bs 40. | Aplicar Bs 5 de descuento y cotejar los netos en el detalle del Excel. | Los descuentos reparten Bs 5 y los ingresos suman Bs 35. |
 
 <a id="m16"></a>
 ### M16 · Kardex e integridad
@@ -154,38 +159,93 @@ PR. Los comandos y el aislamiento están en [Pruebas](../PRUEBAS.md).
 
 | Precondiciones | Acciones | Resultado esperado |
 | --- | --- | --- |
-| Propietario, administrador y perfil técnico del negocio de prueba. | Revisar navegación del propietario y abrir configuración contable, fiscal y de delivery. Revisar los formularios normales de usuarios con los roles habilitados. | La barra muestra «Propietario(a)» y el propietario dispone de esas opciones. El formulario normal no permite crear ni modificar el perfil técnico. |
+| AUTH-004. Propietario, administrador y perfil técnico del negocio de prueba. | Revisar navegación del propietario y abrir configuración contable, fiscal y de delivery. Revisar el selector de roles, el directorio y los formularios de baja y cambio de clave. | La barra muestra «Propietario(a)» y el propietario dispone de esas opciones. El perfil técnico queda fuera del directorio y de las opciones de alta. La jerarquía protege su cuenta contra la baja y el cambio de clave por roles comerciales. |
 
 <a id="m24"></a>
 ### M24 · Recuperación offline
 
+Usa un perfil de prueba y conserva los datos del sitio. Los [fallos controlados en Chromium](../../tests/e2e/offline.spec.js#L448) se retiran al dispararse. Registra por separado cada ensayo manual, incluido el de dos terminales.
+
 | Precondiciones | Acciones | Resultado esperado |
 | --- | --- | --- |
+| OFF-001. Turno abierto sin red, dos cafés de Bs 25 con vainilla de Bs 1 por unidad, un jugo de Bs 20 y descuento de Bs 2,50 con motivo. | Ensayar por separado un fallo de apertura de IndexedDB, cuota agotada y aborto de la transacción después del éxito de la solicitud. Confirmar el cobro, comprobar el carrito, retirar el fallo y repetir en el mismo modal. Reconectar. | Tras el fallo siguen las dos líneas, cantidades, vainilla, descuento y motivo, sin aviso de guardado ni fila nueva. El reintento conserva la clave y vacía el carrito solo tras guardar una fila. Se confirma un movimiento de Bs 69,50, un pago y consumos de dos cafés y un jugo. |
+| OFF-001. Mismo pedido, escritura confirmada en IndexedDB con respuesta perdida para el modal. | Revisar la cola y reintentar primero con otro descuento y luego con el original. Reconectar. | El intento modificado se bloquea. El original recupera la única fila con su clave, fecha y contenido intactos. Se descuenta el stock una sola vez. |
+| OFF-002. Turno abierto con conexión y sin pendientes visibles. | Interrumpir la lectura de pendientes al declarar el arqueo y restaurarla después del intento. | Se informa el error, no se envía el cierre y el turno continúa abierto. |
 | Turno y sesión abiertos, dos terminales y datos de prueba. | Cobrar sin red en una terminal. Intentar cerrar allí, cerrar desde la otra terminal, reconectar la primera y revisar tickets locales. Reabrir el turno original con autorización y reintentar el ticket sin cambiar su contenido. | El guardado local se confirma antes de vaciar el carrito. El arqueo local se bloquea y el cierre remoto deja el ticket en revisión. Tras reabrir se confirma una vez con el movimiento y el turno originales, siguiendo la [guía de recuperación](../VENTAS_OFFLINE.md#uso-y-recuperación). |
+
+<a id="m25"></a>
+### M25 · Recibos térmicos en navegador y en papel
+
+Usa un negocio y un turno de prueba, sin servicios fiscales externos. Prepara ventas sintéticas distintas y pon en otra fila del historial una referencia fácil de reconocer. Para comprobar privacidad, usa marcadores diferentes para comprador, documento, teléfono, dirección, costo y motivo del descuento en los datos de prueba que los admitan. Registra el movimiento confirmado de cada venta.
+
+| Caso | Preparación | Qué debe aparecer en 58 y 80 mm |
+| --- | --- | --- |
+| A · Efectivo exacto | Una línea de Bs 25,00, cobrada en línea con Bs 25,00 recibidos. Abre **Imprimir** en **Último Ticket** antes del primer intento. | Una sola línea, efectivo y recibido Bs 25,00, cambio Bs 0,00. El primer intento va sin la marca **COPIA**. Desde el historial lleva esa marca. |
+| B · Mixto con descuento y conceptos largos | 36 productos distintos, una unidad por línea y subtotal de Bs 10,00 por línea con el adicional incluido. Usa «Ají de maní con piñón y limón» en 34 líneas, «Ají y piñón» seguido de 12 repeticiones de «Ñandú» con adicional Bs 0,04 en la penúltima y «Última opción con limón» en la última. En la penúltima usa precio base Bs 9,96. Registra bruto Bs 360,00, descuento Bs 2,50 con motivo sintético, efectivo aplicado Bs 157,50, QR Bs 200,00 y recibido Bs 160,00. Selecciona **Reimprimir**. | **COPIA**, 36 líneas en orden, modificadores legibles, descuento −Bs 2,50 una vez, total Bs 357,50 y cambio Bs 2,50. Busca el último modificador y comprueba que los importes, acentos y la ñ se conservan al paginar. |
+| C · QR | Una línea de Bs 20,00, con un modificador de Bs 0,00 que contenga tildes y ñ, cobrada íntegramente por QR. Abre **Reimprimir**. Para el histórico sin número de recibo ni ID de producto, usa el caso de presentación [unitario](../../tests/unit/ticket-termico.test.js#L81) para obtener datos equivalentes de prueba. | **COPIA** y QR Bs 20,00, sin efectivo, recibido ni cambio. QR es una etiqueta de pago. En el histórico se ven el movimiento y el respaldo «Línea #…». La fecha de origen se muestra en hora de La Paz, incluso si la sincronización es posterior. |
+
+1. En **Papel**, selecciona 58 mm y pulsa **Imprimir ahora**. Elige **Guardar como PDF** en el diálogo. Selecciona el ancho de hoja que corresponda y 100 % de escala, con encabezados y pies desactivados. Registra tamaño y márgenes del diálogo. Para comparar con el ensayo aislado, usa alto de 200 mm y márgenes de página cero si la vista del navegador lo permite. Reabre desde el historial para repetir en 80 mm. Para volver a observar un primer original en el otro perfil, usa una venta sintética nueva del caso A.
+2. Recorre todas las páginas del PDF. Coteja movimiento, fecha, cantidades, subtotales, pagos y total. Verifica que haya contenido en cada página y que la última incluya el final del ticket. Busca los marcadores privados y la referencia de la otra venta. Deben quedar fuera junto con el selector de papel, botones, avisos, navegación y filas del historial. Revisa que cifras y palabras largas quepan en el ancho y que ningún salto pierda líneas ni separe un modificador de su concepto cuando el conjunto cabe en una hoja.
+3. En otra venta A, cancela el primer diálogo. Usa **Preparar copia** y verifica la marca y el mismo movimiento. Si la vista sigue esperando el diálogo, usa **Cerrar vista previa** y recupera **Reimprimir** en el historial. Repite tras elegir otra venta y confirma que solo se prepara la fila seleccionada. Coteja que imprimir, cancelar y reimprimir conservan la cantidad de movimientos, pagos y consumos de cada venta.
+4. Con sesión y turno abiertos, corta la red en el perfil de prueba y guarda una venta. Comprueba el aviso local y la ausencia de un ticket imprimible. Reconecta y, hasta que el servidor confirme, conserva la misma venta en la cola. Después de confirmarse debe ofrecer **COPIA** con el movimiento definitivo. Si queda en revisión, sigue [M24](#m24). Ante una lectura fallida con conexión restablecida, usa **Reintentar consulta** o abre la copia desde el historial.
+5. Prueba la copia con cajero titular y venta propia, y con administrador o propietario del mismo negocio. Comprueba el rechazo con otro cajero, otro negocio o el perfil técnico. Repite con aporte, egreso, venta anulada y turno cerrado. Para comprobar la segunda lectura, deja una vista abierta, anula la venta de prueba desde otra sesión autorizada y pulsa **Imprimir ahora** en la primera. El diálogo no debe abrirse. Los [casos de integración](../../tests/integration/postgres-tickets.test.js#L157) y [el recorrido E2E](../../tests/e2e/tickets-termicos.spec.js#L156) detallan los límites de acceso y la revalidación.
+
+#### Ficha de piloto por equipo
+
+Completa una fila por combinación de estación, impresora, navegador y perfil. Cuando el operador solicite la prueba y facilite acceso, elige la impresora en el diálogo, selecciona el tamaño del rollo y envía una sola copia sintética por intento. Empieza con la copia B para ver importes, modificadores y saltos. Anota las opciones usadas, mide ancho de rollo, ancho útil y márgenes reales a izquierda y derecha, y comprueba legibilidad, números completos, continuidad del papel, espacio de arrastre y corte final. Comprueba A y C con una copia de cada caso cuando el operador autorice esos intentos. Registra fecha, casos y referencia a la copia de prueba, y marca **Validado**, **Con incidencia** o **Pendiente**. Si falta equipo o acceso, deja **Pendiente** y continúa las ventas. Una copia se puede recuperar mientras la venta y el turno sigan vigentes.
+
+| Equipo, estación y conexión | SO, navegador y versión | Controlador y versión | Perfil, rollo medido y ancho útil | Márgenes y escala | Legibilidad, saltos y corte | Fecha, evidencia y resultado |
+| --- | --- | --- | --- | --- | --- | --- |
+| Por identificar | Por registrar | Por registrar | 58 mm nominal. Ancho útil por medir | Por medir en papel | Por comprobar | Pendiente de equipo y copia física |
+| Por identificar | Por registrar | Por registrar | 80 mm nominal. Ancho útil por medir | Por medir en papel | Por comprobar | Pendiente de equipo y copia física |
+
+El contenido del POS reserva 5 mm por lado en 58 mm y 4 mm por lado en 80 mm, con 48 y 72 mm útiles de diseño, respectivamente. La hoja y los márgenes del controlador se seleccionan en el diálogo. La vista previa PDF comprueba el contenido y la paginación del navegador. La ficha en papel acredita la combinación concreta de terminal y controlador.
 
 ## SMTP externo
 
-Usa buzones de prueba y un proveedor SMTP de pruebas. Para un ensayo en un
-entorno desplegado, configura `SMTP_USER`, `SMTP_PASS` y
-`SMTP_ENCRYPTION_KEY` mediante el mecanismo cloud aprobado. En local pueden
-venir de `.env.local`.
+Usa un entorno aislado, un proveedor SMTP de pruebas y buzones controlados.
+Antes de enviar, aprueba explícitamente el entorno, los destinos exactos, el
+remitente, el contenido sintético, la cantidad de mensajes y los reintentos.
+Restringe la salida SMTP a los destinos aprobados y aplica el límite de envíos
+en el entorno de ensayo. Configura `SMTP_USER`, `SMTP_PASS` y
+`SMTP_ENCRYPTION_KEY` mediante el mecanismo de secretos del entorno. En la
+evidencia usa alias para las direcciones y omite credenciales y códigos.
 
 <a id="m10"></a>
 ### M10 · Envío, cierre y fallos SMTP
 
 | Precondiciones | Acciones | Resultado esperado |
 | --- | --- | --- |
-| Destinatarios activos y verificados, inactivos y pendientes, con buzones controlados. | Revisar estado de credenciales y destinatarios. Enviar correo de prueba, cerrar un turno y reenviar su informe desde historial. Abrir el HTML y `Reporte_Turno_<id>_<fecha>.xlsx`. | Llega el correo de prueba. El arqueo se guarda y la pantalla responde antes del envío. Solo destinatarios activos y verificados del negocio reciben el reporte del turno, cuyos movimientos y totales cuadran también en el reenvío. |
-| Contraseña que el proveedor de prueba rechaza. | Probar el envío, cerrar el turno, revisar el error, corregir las credenciales y reenviar. | Se informa fallo de autenticación sin divulgar contraseña. El cierre queda guardado y el reenvío llega tras corregir el acceso. |
-| Servidor de prueba que demora el saludo SMTP. | Probar envío y cierre durante el retraso. Revisar los registros del contenedor y reenviar tras recuperar el servidor. | El envío de prueba termina por timeout, el registro identifica el fallo SMTP y el cierre queda guardado antes de que termine el intento. Tras la recuperación llega el reporte reenviado. |
+| NOT-001 y NOT-002. Un turno sintético y un único buzón activo y verificado. Los registros pendiente e inactivo usan alias sintéticos fuera de la lista permitida. | Con la ficha aprobada, usar «Probar Conectividad SMTP» con el buzón indicado, cerrar el turno y verificar el reporte automático antes de reenviarlo una vez desde el historial. Revisar en el transporte de ensayo los destinatarios de cada intento. Identificar el reenvío como manual en la evidencia y asociar ambos reportes al mismo turno mediante sus identificadores de mensaje. | Los intentos apuntan únicamente al buzón autorizado y allí se observan el correo de prueba, el reporte y el reenvío. El arqueo queda persistido antes del procesamiento de la cola y el cierre responde sin esperar la entrega. Los dos adjuntos se abren, cuadran con el arqueo sintético y pertenecen al mismo turno. |
+| NOT-001 y NOT-003. Transporte local simulado. | Simular autenticación rechazada y timeout en el correo de prueba. En el cierre, interrumpir el proceso de ensayo tras la aceptación simulada y devolver un rechazo parcial al procesar otro arqueo. | Se informa cada error simulado. El cierre queda guardado, la reserva se recupera y solo el destinatario rechazado figura en el reintento parcial. |
+
+La ficha inicial de M10 propone tres mensajes a un solo buzón, con un reenvío
+manual incluido y cero reintentos automáticos autorizados. Si un intento falla
+o queda incierto, consulta el proveedor y el buzón antes de autorizar otro.
+Confirma que la cola de prueba quede sin envíos pendientes antes de cerrar el
+ensayo.
+
+| Evidencia externa de M10 | Registro requerido | Estado |
+| --- | --- | --- |
+| Aceptación SMTP | Hora con zona, identificador de mensaje y aceptación del proveedor para el destino autorizado, incluido el reenvío. Guardar también las marcas de cierre y respuesta del POS. | Pendiente |
+| Llegada al buzón | Hora real de llegada, carpeta y coincidencia del identificador para cada mensaje. Marcar el reenvío manual y calcular el tiempo de aceptación a llegada. | Pendiente |
+| Contenido del Excel | Descargar y abrir los dos `Reporte_Turno_<id>_<fecha>.xlsx` recibidos. Cotejar turno, hojas «Arqueos de Caja» y «Movimientos», conteos y totales contra los datos sintéticos aprobados. | Pendiente |
+
+La comprobación con un proveedor ante autenticación rechazada o demora del
+saludo, y su recuperación posterior, sigue pendiente de un ensayo propio.
 
 <a id="m20"></a>
 ### M20 · Configuración y destinatarios
 
 | Precondiciones | Acciones | Resultado esperado |
 | --- | --- | --- |
-| Dos negocios y una cuenta SMTP de prueba. | Guardar parámetros en un negocio y enviar desde ambos sin reiniciar. Revisar la máscara en la UI y el formato persistido. | La nueva configuración se usa en el siguiente envío del negocio editado. El otro conserva su configuración. La UI enmascara la contraseña y la base guarda el cifrado. |
-| Un destinatario nuevo con buzón controlado. | Darlo de alta. Probar un código erróneo, verificar el contador y usar un código válido. Repetir con otro destinatario después de 15 minutos. | El correo trae cuatro cifras. El intento erróneo incrementa el contador sin activar. El válido cambia el estado a «Verificado» y habilita reportes. El vencido se rechaza. |
+| NOT-003. Dos negocios sintéticos, configuraciones SMTP distinguibles y destinos aprobados. | Enviar una prueba desde cada negocio. Guardar parámetros nuevos en uno y repetir ambos envíos sin reiniciar. Revisar el formulario tras recargar y comprobar el cifrado persistido mediante una consulta que devuelva solo el resultado de la comprobación. | El siguiente envío del negocio editado usa los parámetros nuevos y el otro conserva los suyos. El formulario mantiene la contraseña guardada oculta. |
+| NOT-002. Dos destinatarios nuevos con buzones o alias controlados y autorizados. | Dar de alta el primero, comprobar que llega el código, probar uno erróneo y luego el válido. Para el segundo, esperar más de 15 minutos antes de introducir su código. | El correo trae cuatro cifras. El intento erróneo incrementa el contador y conserva el estado pendiente. El válido cambia a «Verificado» y habilita reportes. El vencido se rechaza. |
+
+Los recorridos con proveedor y con interfaz siguen pendientes. Los casos
+locales de [vigencia y contador](../../tests/integration/postgres-correos-cierre.test.js#L157)
+y [recarga por negocio](../../tests/integration/postgres-correos-cierre.test.js#L228)
+usan dobles y quedan pendientes de ejecución en esta revisión.
 
 ## Proveedor fiscal externo
 
@@ -214,8 +274,12 @@ venir de `.env.local`.
 
 | Precondiciones | Acciones | Resultado esperado |
 | --- | --- | --- |
-| Entorno de ensayo autorizado con SMTP y destinatarios verificados. | Reemplazar la tarea de prueba durante un envío, comprobar el turno tras el reinicio, cerrar otro y reenviar desde historial si procede. | La tarea nueva puede descifrar la configuración, conserva destinatarios, envía el nuevo Excel y permite recuperar el informe interrumpido. Ambos cierres quedan guardados. |
+| NOT-001 y NOT-003. Instancia desechable del procesador, base y proveedor SMTP de ensayo autorizados. | Interrumpir solo la instancia de prueba durante un envío. Con otra instancia de ensayo y la misma clave de cifrado, comprobar el turno, recuperar el trabajo al vencer la reserva y cerrar un segundo turno. Conciliar con el proveedor y el buzón antes de un reenvío adicional autorizado. | La instancia de reemplazo descifra la configuración, conserva destinatarios, recupera el trabajo del primer arqueo y envía el nuevo Excel. Ambos cierres quedan guardados. La evidencia identifica las posibles recepciones duplicadas tras una aceptación incierta. |
 | Dos copias aisladas de negocios con v11 y respaldos de prueba. | Aplicar v12 y las pendientes. Ensayar la recuperación de cada copia siguiendo [Contabilidad D](../CONTABILIDAD_D_V12.md#antes-de-aplicar-la-v12) y el [procedimiento de respaldos](../RESPALDOS_S3.md#ensayo-aislado-de-restauración). Comparar prefijo, versión, SHA-256, historial, conteos y datos representativos. | Se valida versión y objeto de cada negocio. La restauración recupera su versión y sus datos esperados sin intercambiar negocios. Se registra el alcance del despliegue pendiente por base. |
+
+La [prueba local de cola y recuperación](../../tests/integration/postgres-correos-cierre.test.js#L27)
+interrumpe un subproceso con transporte simulado. La recuperación en un
+entorno externo con SMTP sigue pendiente de autorización y ejecución.
 
 ## Capacidades reservadas
 
