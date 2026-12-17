@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { agruparItemsVenta, planificarLineaConsumo } = require('../../server/domain/consumo');
+const { agruparItemsVenta, planificarLineaConsumo, finalizarConsumos } = require('../../server/domain/consumo');
 
 const productoReceta = { id: 10, nombre: 'Receta', tipo_inventario: 'receta', precio: 10, costo: 2, limite_maximo_activo: 0 };
 const recetaBase = [{ insumo_id: 1, cantidad_requerida: 1, nombre: 'Base', unidad_medida: 'unidades', costo_por_unidad: 2 }];
@@ -75,4 +75,58 @@ test('f) un tipo de inventario no admitido se rechaza en línea y combo', () => 
         prod: { id: 20, tipo_inventario: 'combo', precio: 10, costo: 0 },
         componentesCombo: [{ componente_producto_id: 31, componente_nombre: 'Artículo', componente_tipo: 'directo', cantidad: 1 }]
     }), /Tipo de inventario no admitido para el componente/);
+});
+
+test('100 g a Bs 0,007500 y porciones subcentavo conservan el costo sin afectar el cobro', () => {
+    for (const [cantidadTotal, gramos, cpp, costo, subtotal] of [
+        [1, 100, '0.007500', 0.75, 10], [10, 1, 0.004, 0.004, 100], [3, 1, 0.0075, 0.0075, 30]
+    ]) {
+        const plan = planificarLineaConsumo({
+            itemAgrupado: { cantidadTotal }, prod: productoReceta,
+            recetaBase: [{ ...recetaBase[0], cantidad_requerida: gramos, costo_por_unidad: cpp }]
+        });
+        assert.equal(plan.lineaProcesada.costoUnitario, costo);
+        assert.equal(plan.lineaProcesada.subtotal, subtotal);
+        assert.equal(plan.consumoAcumuladoInsumos[1].cantidadTotalRequerida, cantidadTotal * gramos);
+    }
+    assert.throws(() => agruparItemsVenta([{ productoId: 1, cantidad: '1.00001' }]), /4 decimales/);
+});
+
+test('el delta negativo y la receta se redondean por separado al sustituir y agregar', () => {
+    const plan = linea(2, [
+        { ...reemplazo, cantidad_insumo: 0, insumo_costo: 1.99995, precio_adicional: 0.1 },
+        { ...extra, cantidad_insumo: 0.0001, insumo_costo: 0.6, precio_adicional: 0.2 }
+    ]);
+    const { modificadoresDetalle, precioUnitario, subtotal, costoUnitario } = plan.lineaProcesada;
+    assert.deepEqual(modificadoresDetalle.map((m) => m.costoAdicional), [-0.0001, 0.0001]);
+    assert.deepEqual([precioUnitario, subtotal, costoUnitario], [10.3, 20.6, 2]);
+    assert.deepEqual(Object.keys(plan.consumoAcumuladoInsumos), ['2', '3']);
+    assert.equal(plan.consumoAcumuladoInsumos[2].cantidadTotalRequerida, 0.0002);
+    assert.equal(plan.consumoAcumuladoInsumos[3].cantidadTotalRequerida, 2);
+});
+
+test('el combo suma las recetas sin multiplicar el costo redondeado del componente', () => {
+    const plan = planificarLineaConsumo({
+        itemAgrupado: { cantidadTotal: 2 }, prod: { ...productoReceta, tipo_inventario: 'combo' },
+        componentesCombo: [{ componente_producto_id: 11, componente_tipo: 'receta', componente_costo: 0.0001, cantidad: 3 }],
+        recetasComponentes: new Map([[11, [1, 2].map((insumo_id) => ({
+            insumo_id, cantidad_requerida: 1, costo_por_unidad: 0.00004
+        }))]])
+    });
+    // Dos ingredientes de 0,00004 y tres porciones dan 0,00024 por combo.
+    assert.equal(plan.lineaProcesada.componentesDetalleCombo[0].costoUnitario, 0.0001);
+    assert.equal(plan.lineaProcesada.costoUnitario, 0.0002);
+    assert.equal(plan.consumoAcumuladoInsumos[1].cantidadTotalRequerida, 6);
+});
+
+test('dos aportes de 0,00003 se acumulan antes de validar el movimiento físico', () => {
+    const datos = {
+        itemAgrupado: { cantidadTotal: 0.3 }, prod: productoReceta,
+        recetaBase: [{ ...recetaBase[0], cantidad_requerida: 0.0001 }]
+    };
+    const primero = planificarLineaConsumo(datos, { diferirRedondeo: true });
+    const segundo = planificarLineaConsumo({ ...datos, opcionesModificadores: [presentacion] },
+        { ...primero, diferirRedondeo: true });
+    assert.throws(() => finalizarConsumos(primero.consumoAcumuladoInsumos), /queda en cero/);
+    assert.equal(finalizarConsumos(segundo.consumoAcumuladoInsumos)[1].cantidadTotalRequerida, 0.0001);
 });

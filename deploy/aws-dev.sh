@@ -9,7 +9,7 @@ DB_ID=programa-cajas-dev-db
 APP_SECRET_NAME=programa-cajas/dev/app
 CLOUDFLARED_TOKEN_SECRET_NAME=programa-cajas/dev/cloudflared-token
 TENANT_SECRET_PREFIX=programa-cajas/dev/tenants
-# Usar el dominio y sus subdominios al habilitar la ruta pública en Cloudflare.
+PUBLIC_DOMAIN=admicash.com
 TENANT_HOST_SUFFIX=pos.test
 ALLOWED_ORIGINS="pos.test,*.pos.test"
 DEFAULT_TENANT=cafeteria
@@ -90,8 +90,9 @@ ecs_outputs() {
     exit "$result"
   }
   read -r cluster service alb_dns <<< "$outputs"
-  [[ -n $cluster && $cluster != None && -n $service && $service != None && -n $alb_dns && $alb_dns != None ]] \
+  [[ -n $cluster && $cluster != None && -n $service && $service != None ]] \
     || die "Faltan outputs de ECS. Espera a que termine el despliegue."
+  if [[ $alb_dns == None ]]; then alb_dns=; fi
 }
 
 network_output() {
@@ -112,7 +113,12 @@ service_details() {
 }
 
 cdk_context() {
-  local tag=$1 secret_arn rds_master_secret_arn cidr
+  local tag=$1 tunnel_secret_arn=${2-} secret_arn rds_master_secret_arn cidr
+  local host_suffix=$TENANT_HOST_SUFFIX allowed_origins=$ALLOWED_ORIGINS
+  if [[ -n $tunnel_secret_arn ]]; then
+    host_suffix=$PUBLIC_DOMAIN
+    allowed_origins="$PUBLIC_DOMAIN,*.$PUBLIC_DOMAIN"
+  fi
   cidr=$(public_cidr) || exit 1
   secret_arn=$(aws secretsmanager describe-secret --secret-id "$APP_SECRET_NAME" \
     --query ARN --output text 2>/dev/null) || die "No se pudo obtener el ARN del secreto de la aplicación."
@@ -122,19 +128,22 @@ cdk_context() {
   [[ $rds_master_secret_arn == arn:* ]] || die "Secrets Manager no devolvió un ARN válido para el secreto maestro de RDS."
   cdk_args=(--app 'node infra/bin/app.js'
     -c "imageTag=$tag" -c "appSecretArn=$secret_arn" -c "rdsMasterSecretArn=$rds_master_secret_arn" -c "allowedCidr=$cidr"
-    -c "tenantHostSuffix=$TENANT_HOST_SUFFIX" -c "allowedOrigins=$ALLOWED_ORIGINS"
+    -c "tenantHostSuffix=$host_suffix" -c "allowedOrigins=$allowed_origins"
     -c "backupBucketName=$BACKUP_BUCKET")
+  if [[ -n $tunnel_secret_arn ]]; then
+    cdk_args+=(-c "cloudflaredTokenSecretArn=$tunnel_secret_arn")
+  fi
   if [[ -n ${RESTORE_PROBE_SECRET_NAME-} ]]; then
     cdk_args+=(-c "restoreProbeSecretName=$RESTORE_PROBE_SECRET_NAME")
   fi
 }
 
-add_cloudflared_context() {
+cloudflared_secret_arn() {
   local result
   if result=$(aws secretsmanager describe-secret --secret-id "$CLOUDFLARED_TOKEN_SECRET_NAME" \
     --query ARN --output text 2>&1); then
     [[ $result == arn:* ]] || die "Secrets Manager no devolvió un ARN válido para cloudflared."
-    cdk_args+=(-c "cloudflaredTokenSecretArn=$result")
+    printf '%s\n' "$result"
   elif [[ $result != *'(ResourceNotFoundException)'* ]]; then
     die "No se pudo consultar el secreto de cloudflared en Secrets Manager."
   fi
@@ -174,10 +183,11 @@ ensure_image() {
 }
 
 up() {
-  local version tag alb_ip host cluster service alb_dns task_definition desired running
+  local version tag alb_ip host cluster service alb_dns task_definition desired running tunnel_secret_arn
+  local alb_mode=${AWS_DEV_ALB_MODE:-auto} deployed_alb result
   local -a cdk_args
   [[ $# == 0 || ( $# == 2 && $1 == --version ) ]] || die "Uso: up [--version X.Y.Z]"
-  require_commands aws node npx docker curl getent awk sort
+  require_commands aws node npx docker curl
   version=$(package_version) || exit 1
   if [[ $# == 2 ]]; then version=$2; fi
   [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "La versión debe tener el formato X.Y.Z."
@@ -185,12 +195,35 @@ up() {
 
   aws sts get-caller-identity >/dev/null || die "No se pudieron verificar las credenciales de AWS."
   docker info >/dev/null 2>&1 || die "Docker no responde en WSL."
-  cdk_context "$tag"
-  add_cloudflared_context
+  tunnel_secret_arn=$(cloudflared_secret_arn) || exit 1
+  case "$alb_mode" in
+    auto)
+      if deployed_alb=$(stack_query "$ECS_STACK" "Stacks[0].Outputs[?OutputKey=='AlbDnsName'].OutputValue | [0]"); then
+        if [[ -n $deployed_alb && $deployed_alb != None ]]; then
+          alb_mode=enabled
+        else
+          alb_mode=disabled
+        fi
+      else
+        result=$?
+        [[ $result == 1 ]] || exit "$result"
+        alb_mode=enabled
+        if [[ -n $tunnel_secret_arn ]]; then alb_mode=disabled; fi
+      fi ;;
+    enabled|disabled) ;;
+    *) die "AWS_DEV_ALB_MODE debe ser auto, enabled o disabled." ;;
+  esac
+  if [[ $alb_mode == disabled && -z $tunnel_secret_arn ]]; then
+    die "El despliegue sin ALB requiere el secreto del túnel de Cloudflare."
+  fi
+  [[ -n $tunnel_secret_arn ]] || require_commands getent awk sort
+  cdk_context "$tag" "$tunnel_secret_arn"
+  if [[ $alb_mode == disabled ]]; then cdk_args+=(-c disableDevAlb=true); fi
   wait_for_rds
   ensure_image "$tag"
   npx cdk deploy "$ECS_STACK" "${cdk_args[@]}" \
     --parameters "$ECS_STACK:TenantSecretPrefix=$TENANT_SECRET_PREFIX" \
+    --exclusively \
     --require-approval never \
     || die "Falló el despliegue de $ECS_STACK."
 
@@ -202,6 +235,11 @@ up() {
     aws ecs wait services-stable --cluster "$cluster" --services "$service" \
       || die "El servicio ECS no se estabilizó tras reanudarse."
   fi
+  if [[ -n $tunnel_secret_arn ]]; then
+    printf 'URL de prueba: https://%s.%s\n' "$DEFAULT_TENANT" "$PUBLIC_DOMAIN"
+    return
+  fi
+
   host="$DEFAULT_TENANT.$TENANT_HOST_SUFFIX"
   printf 'URL de prueba: http://%s\n' "$host"
   alb_ip=$(getent ahostsv4 "$alb_dns" | awk '{print $1}' | sort -u | awk 'NR == 1 {print}') \
@@ -241,7 +279,7 @@ down() {
 }
 
 status() {
-  local version state cluster service alb_dns task_definition desired running task_settings image pool_max tag group cidr rules
+  local version state cluster service alb_dns task_definition desired running task_settings image pool_max cpu memory tag group cidr rules
   [[ $# == 0 ]] || die "Uso: status"
   require_commands aws node curl
   version=$(package_version) || exit 1
@@ -253,17 +291,19 @@ status() {
   fi
   service_details
   task_settings=$(aws ecs describe-task-definition --task-definition "$task_definition" \
-    --query "taskDefinition.containerDefinitions[?name=='App'] | [0].[image, (environment[?name=='PG_POOL_MAX'].value | [0])]" --output text) \
+    --query "taskDefinition.[cpu, memory, (containerDefinitions[?name=='App'].image | [0]), (containerDefinitions[?name=='App'].environment[] | [?name=='PG_POOL_MAX'].value | [0])]" --output text) \
     || die "No se pudo consultar la imagen de la definición de tarea."
-  read -r image pool_max <<< "$task_settings"
+  read -r cpu memory image pool_max <<< "$task_settings"
   [[ -n $image && $image != None ]] || die "La definición de tarea no tiene imagen para el contenedor App."
   if [[ $pool_max == None ]]; then pool_max=; fi
   tag=${image##*:}
-  printf 'Imagen: %s\nTareas deseadas/en ejecución: %s/%s\nDNS del ALB: %s\n' "$tag" "$desired" "$running" "$alb_dns"
+  printf 'Imagen: %s\nTareas deseadas/en ejecución: %s/%s\nDNS del ALB: %s\n' "$tag" "$desired" "$running" "${alb_dns:-—}"
   printf 'PG_POOL_MAX en la definición de tarea: %s\n' "${pool_max:-no configurado}"
+  printf 'Tamaño de la tarea web: %s unidades de CPU, %s MiB\n' "$cpu" "$memory"
   if [[ $tag != "v$version" ]]; then
     printf 'Aviso: la versión local difiere de la imagen desplegada.\n'
   fi
+  [[ -n $alb_dns ]] || return 0
   group=$(network_output LoadBalancerSecurityGroupId) || exit 1
   cidr=$(public_cidr) || exit 1
   rules=$(aws ec2 describe-security-groups --group-ids "$group" \

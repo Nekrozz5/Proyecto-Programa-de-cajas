@@ -1,6 +1,6 @@
 'use client';
 
-import { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
+import { createContext, useContext, useState, useEffect, useCallback, useLayoutEffect, useRef, useMemo } from 'react';
 import { useCarrito } from '../_hooks/useCarrito';
 import { useInactividad } from '../_hooks/useInactividad';
 import { useConectividad } from '../_hooks/useConectividad';
@@ -9,6 +9,10 @@ import { guardarCatalogoCache, obtenerCatalogoCache } from '../_lib/offline-db';
 import { cambiarPasswordAction } from '@/server/actions/admin.actions';
 
 const CajaContext = createContext(null);
+
+function esIdMovimiento(id) {
+    return /^[1-9]\d*$/.test(String(id));
+}
 
 export function CajaProvider({ children }) {
     const [cargando, setCargando] = useState(true);
@@ -32,7 +36,8 @@ export function CajaProvider({ children }) {
 
     // Comprobante de cierre ciego y último ticket
     const [confirmacionCierreCiego, setConfirmacionCierreCiego] = useState(null);
-    const [ultimoTicket, setUltimoTicket] = useState(null);
+    const [registroTicket, setRegistroTicket] = useState(null);
+    const [cerrandoSesion, setCerrandoSesion] = useState(false);
 
     // Cambio de PIN propio para cajeros
     const [mostrarFormPin, setMostrarFormPin] = useState(false);
@@ -70,23 +75,56 @@ export function CajaProvider({ children }) {
     // Conectividad y sincronización offline
     const { estaOffline, ultimaVerificacion } = useConectividad();
     const tenantId = usuarioActual?.tenantId ?? null;
-    const sincronizacion = useOfflineSync(tenantId, usuarioActual?.id, Boolean(ultimaVerificacion) && !estaOffline);
+    const operadorId = usuarioActual?.id;
+    const cajaId = cajaAbierta?.id;
+    const rol = usuarioActual?.rol;
+    const conectado = Boolean(ultimaVerificacion) && !estaOffline;
+    const sincronizacion = useOfflineSync(tenantId, operadorId, conectado);
     const cargaActual = useRef(0);
     const sinConfirmar = useRef(new Set());
+    const secuenciaTicket = useRef(0);
+    const ambitoTicket = useMemo(() => {
+        if (cerrandoSesion || !tenantId || !operadorId || !cajaId) return null;
+        return { clave: JSON.stringify([tenantId, operadorId, cajaId, rol]) };
+    }, [cerrandoSesion, tenantId, operadorId, cajaId, rol]);
+    const ambitoVigente = useRef(null);
+
+    useLayoutEffect(() => {
+        ambitoVigente.current = ambitoTicket;
+        return () => { ambitoVigente.current = null; };
+    }, [ambitoTicket]);
 
     useEffect(() => {
-        setUltimoTicket(null);
-    }, [tenantId, usuarioActual?.id]);
+        setRegistroTicket(actual => actual?.ambito === ambitoTicket ? actual : null);
+    }, [ambitoTicket]);
 
+    const ultimoRegistro = registroTicket?.ambito === ambitoTicket ? registroTicket : null;
+    const ticketCola = ultimoRegistro?.local && sincronizacion.tickets.find(v =>
+        v.claveVenta === ultimoRegistro.claveVenta && String(v.cajaId) === String(cajaId)
+    );
+    const movimientoConfirmado = ticketCola?.estado === 'sincronizada'
+        ? ticketCola.movimientoId
+        : null;
+    const movimientoEnHistorial = ticketCola?.estado === 'sincronizada' && !esIdMovimiento(movimientoConfirmado)
+        ? movimientos.find(m => m.clave_venta === ultimoRegistro.claveVenta &&
+            String(m.usuario_id) === String(operadorId) && String(m.caja_id) === String(cajaId) &&
+            m.tipo === 'ingreso' && m.categoria_contable === 'venta' && m.estado === 'completado')
+        : null;
+    const idRecuperado = esIdMovimiento(movimientoConfirmado) ? movimientoConfirmado : movimientoEnHistorial?.id;
+    const movimientoId = ultimoRegistro?.movimientoId ?? idRecuperado;
+    const ultimoTicket = ultimoRegistro && {
+        ...ultimoRegistro,
+        movimientoId,
+        estadoLocal: ticketCola?.estado ?? (sincronizacion.error ? 'sin_verificar' : 'pendiente')
+    };
+
+    // Una vez asociado el movimiento, conservarlo aunque falle una lectura posterior de IndexedDB.
     useEffect(() => {
-        if (!ultimoTicket?.offline) return;
-        const ticket = sincronizacion.tickets.find(v => v.claveVenta === ultimoTicket.claveVenta);
-        if (ticket?.estado === 'sincronizada') {
-            setUltimoTicket({ ...ultimoTicket, offline: false, movimientoId: ticket.movimientoId });
-        } else if (ticket?.estado === 'con_error') {
-            setUltimoTicket(null);
-        }
-    }, [ultimoTicket, sincronizacion.tickets]);
+        if (!esIdMovimiento(idRecuperado)) return;
+        setRegistroTicket(actual => actual === ultimoRegistro && !actual.movimientoId
+            ? { ...actual, movimientoId: idRecuperado }
+            : actual);
+    }, [idRecuperado, ultimoRegistro]);
 
     const cargarDatos = useCallback(async ({ enSegundoPlano = false } = {}) => {
         const carga = ++cargaActual.current;
@@ -160,6 +198,9 @@ export function CajaProvider({ children }) {
 
     async function cerrarSesion() {
         limpiarAlertas();
+        ambitoVigente.current = null;
+        setCerrandoSesion(true);
+        setRegistroTicket(null);
         try {
             await fetch('/api/auth', {
                 method: 'POST',
@@ -170,6 +211,7 @@ export function CajaProvider({ children }) {
             console.error('Error al cerrar sesión:', err);
         }
         setUsuarioActual(null);
+        setCerrandoSesion(false);
         carritoHook.vaciarCarrito();
     }
 
@@ -208,9 +250,26 @@ export function CajaProvider({ children }) {
 
     // Callbacks de éxito
     async function handleVentaExitosa(datosVenta) {
-        setUltimoTicket({ ...datosVenta, operador: usuarioActual?.nombre || 'Cajero' });
+        if (!ambitoTicket || ambitoVigente.current !== ambitoTicket) return;
+        const local = Boolean(datosVenta.offline);
+        const idConfirmado = !local && esIdMovimiento(datosVenta.movimientoId) ? datosVenta.movimientoId : null;
+        setRegistroTicket({
+            ambito: ambitoTicket,
+            secuencia: ++secuenciaTicket.current,
+            claveVenta: datosVenta.claveVenta,
+            movimientoId: idConfirmado,
+            local,
+            ejemplar: local || datosVenta.repetida ? 'copia' : 'original',
+            montoTotal: datosVenta.montoTotal ?? datosVenta.monto,
+            descuentoTotal: datosVenta.descuentoTotal ?? datosVenta.descuento,
+            metodoPago: datosVenta.metodoPago,
+            montoEfectivo: datosVenta.montoEfectivo,
+            montoQr: datosVenta.montoQr,
+            recibido: datosVenta.recibido ?? datosVenta.montoRecibido,
+            cambio: datosVenta.cambio
+        });
         carritoHook.vaciarCarrito();
-        if (datosVenta.offline) {
+        if (local) {
             setMensaje('Venta guardada localmente. Se enviará al servidor cuando vuelva la conexión.');
             // No recargamos datos del servidor — estamos offline
             return;
@@ -222,7 +281,15 @@ export function CajaProvider({ children }) {
         await cargarDatos();
     }
 
+    function marcarIntentoOriginal(secuencia) {
+        setRegistroTicket(actual => actual?.secuencia === secuencia
+            ? { ...actual, ejemplar: 'copia' }
+            : actual);
+    }
+
     async function handleCierreExitoso(datosArqueo) {
+        setRegistroTicket(null);
+        setCajaAbierta(null);
         setConfirmacionCierreCiego(datosArqueo);
         carritoHook.vaciarCarrito();
         setMensaje('Caja cerrada con Arqueo Ciego. Los resultados de diferencias fueron enviados a Administración.');
@@ -235,6 +302,7 @@ export function CajaProvider({ children }) {
     }
 
     async function handleTurnoAbierto(cajaId, msg) {
+        setRegistroTicket(null);
         setConfirmacionCierreCiego(null);
         setMensaje(msg);
         await cargarDatos();
@@ -288,6 +356,7 @@ export function CajaProvider({ children }) {
         limpiarAlertas,
         // Offline
         estaOffline,
+        conectado,
         sincronizacion,
         ultimaVerificacion,
         // Modales y sus configuraciones
@@ -309,7 +378,8 @@ export function CajaProvider({ children }) {
         confirmacionCierreCiego,
         setConfirmacionCierreCiego,
         ultimoTicket,
-        setUltimoTicket,
+        ambitoTicket: ambitoTicket?.clave ?? null,
+        marcarIntentoOriginal,
         // PIN cajero
         mostrarFormPin,
         setMostrarFormPin,

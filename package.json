@@ -1,6 +1,6 @@
 {
   "name": "programa-cajas",
-  "version": "3.9.2",
+  "version": "3.10.1",
   "description": "Sistema POS y Control de Cajas en AWS con Next.js y PostgreSQL",
   "scripts": {
     "test": "npm run test:unit",
@@ -71,6 +71,9 @@
     "exceljs": {
       "unzipper": "0.12.5",
       "uuid": "11.1.1"
+    },
+    "archiver-utils": {
+      "glob": "14.0.6"
     }
   }
 }

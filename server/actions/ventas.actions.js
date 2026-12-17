@@ -38,25 +38,12 @@ export async function registrarVentaAction(datos) {
             (datos.tenantId !== usuario.tenantId || String(datos.usuarioId) !== String(usuario.id))) {
             throw Object.assign(new Error('Inicia sesión con el operador y negocio originales.'), { status: 403 });
         }
-        const montoRecibido = datos.montoRecibido !== undefined && datos.montoRecibido !== null && datos.montoRecibido !== ''
-            ? Number(datos.montoRecibido)
-            : null;
-        const cambioEntregado = datos.cambioEntregado !== undefined && datos.cambioEntregado !== null && datos.cambioEntregado !== ''
-            ? Number(datos.cambioEntregado)
-            : null;
-
         const opcionesExtra = {
             pagos: datos.pagos || null,
-            montoEfectivo: datos.montoEfectivo !== undefined && datos.montoEfectivo !== null && datos.montoEfectivo !== ''
-                ? Number(datos.montoEfectivo)
-                : null,
-            montoQr: datos.montoQr !== undefined && datos.montoQr !== null && datos.montoQr !== ''
-                ? Number(datos.montoQr)
-                : null,
+            montoEfectivo: datos.montoEfectivo,
+            montoQr: datos.montoQr,
             referenciaQr: datos.referenciaQr || null,
-            descuento: datos.descuento !== undefined && datos.descuento !== null && datos.descuento !== ''
-                ? Number(datos.descuento)
-                : 0,
+            descuento: datos.descuento,
             conFactura: Boolean(datos.conFactura),
             tipoComprobante: datos.tipoComprobante || (datos.conFactura ? 'factura' : 'recibo'),
             nroFactura: null,
@@ -80,14 +67,15 @@ export async function registrarVentaAction(datos) {
             Number(datos.cajaId),
             datos.items,
             datos.metodoPago,
-            montoRecibido,
+            datos.montoRecibido,
             datos.descripcion,
             usuario.id,
-            cambioEntregado,
+            datos.cambioEntregado,
             opcionesExtra
         ).catch(error => {
-            // Las validaciones de venta lanzan Error. Conservar los códigos de infraestructura y sesión.
-            if (opcionesExtra.origen_offline && error.constructor === Error && !error.code && !error.status) {
+            // Conservar los códigos de infraestructura y sesión.
+            if (opcionesExtra.origen_offline &&
+                (error.constructor === Error || error instanceof RangeError) && !error.code && !error.status) {
                 error.status = 422;
             }
             throw error;

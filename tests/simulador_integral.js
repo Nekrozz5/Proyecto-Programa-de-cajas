@@ -588,9 +588,9 @@ async function ejecutarSimulador(base) {
         'efectivo', 20, 'Venta con cantidad inválida', ctx.cajeroId
     );
     await simularPaso('cantidad-negativa', 'ROBUSTEZ', 'Rechazo de cantidad negativa', () => venderCantidad(-2),
-        { esperaError: /cantidad.+mayor a 0/i });
+        { esperaError: /cantidad.+debe ser al menos 0\.0001/i });
     await simularPaso('cantidad-cero', 'ROBUSTEZ', 'Rechazo de cantidad cero', () => venderCantidad(0),
-        { esperaError: /cantidad.+mayor a 0/i });
+        { esperaError: /cantidad.+debe ser al menos 0\.0001/i });
 
     await simularPaso('ultima-caja', 'ROBUSTEZ', 'Rechazo: Intentar desactivar la única caja física activa restante', async () => {
         await assert.rejects(q.desactivarCajaFisica(ctx.cajaFisicaPrincipalId, ctx.adminId), /turno.+abierto/i);

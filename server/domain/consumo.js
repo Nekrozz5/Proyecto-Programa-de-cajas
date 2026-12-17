@@ -3,8 +3,46 @@
  * El repositorio carga las filas y conserva las validaciones y escrituras SQL.
  */
 
-const { redondear2 } = require('./costos');
-const { numeroPositivo } = require('./numeros');
+const { validarCantidadBase, validarCostoInsumo, sumarCantidades } = require('./costos');
+const { bolivianosACentavos, centavosABolivianos, sumarCentavos, proporcionRedondeadaCentavos } = require('../../lib/dinero');
+
+// Cantidades a 4 y CPP a 6. Solo se convierten a enteros valores ya validados.
+const UNIDAD = 10_000n;
+const MILLON = 1_000_000n;
+const ESCALA_CONSUMO = UNIDAD * UNIDAD;
+function escalar(valor, decimales) {
+    const [entero, fraccion = ''] = String(valor).split('.');
+    return BigInt(entero + fraccion.padEnd(decimales, '0'));
+}
+const cantidad4 = (valor) => escalar(validarCantidadBase(valor, 'La cantidad', 0), 4);
+const costo6 = (valor) => escalar(validarCostoInsumo(valor), 6);
+const cantidadExactaConsumo = (insumo) =>
+    insumo?.cantidadExacta ?? cantidad4(insumo?.cantidadTotalRequerida ?? 0) * ESCALA_CONSUMO;
+
+function redondearA4(producto, divisor) {
+    const magnitud = producto < 0n ? -producto : producto;
+    const entero = (magnitud + divisor / 2n) / divisor;
+    const valor = Number(entero) / 10000;
+    if (!Number.isSafeInteger(Number(entero)) || escalar(valor, 4) !== entero) {
+        throw new RangeError('El resultado pierde precisión a cuatro decimales.');
+    }
+    return producto < 0n && entero !== 0n ? -valor : valor;
+}
+
+// Tres factores de escala 4: cantidad de venta, componente e ingrediente.
+// Se conserva el producto completo hasta reunir todo el ticket por insumo.
+function finalizarConsumos(consumos) {
+    const resultado = {};
+    for (const [id, { cantidadExacta, ...insumo }] of Object.entries(consumos)) {
+        const exacta = cantidadExacta ?? cantidadExactaConsumo(insumo);
+        const cantidadTotalRequerida = redondearA4(exacta, ESCALA_CONSUMO);
+        if (exacta > 0n && cantidadTotalRequerida === 0) {
+            throw new RangeError(`El consumo de ${insumo.nombre} queda en cero a cuatro decimales.`);
+        }
+        resultado[id] = { ...insumo, cantidadTotalRequerida };
+    }
+    return resultado;
+}
 
 function agruparItemsVenta(items) {
     const mapaItemsAgrupados = new Map();
@@ -16,7 +54,7 @@ function agruparItemsVenta(items) {
         if (!Number.isFinite(prodId) || prodId <= 0) {
             throw new Error('ID de producto inválido.');
         }
-        const cant = numeroPositivo(item.cantidad, `La cantidad del producto ID ${prodId}`);
+        const cant = validarCantidadBase(item.cantidad, `La cantidad del producto ID ${prodId}`);
         const modsNormalizados = Array.isArray(item.modificadores)
             ? item.modificadores
                 .map((m) => (typeof m === 'object' && m !== null ? Number(m.id || m.opcionId) : Number(m)))
@@ -32,7 +70,7 @@ function agruparItemsVenta(items) {
             });
         }
         const agrupado = mapaItemsAgrupados.get(claveAgrupacion);
-        agrupado.cantidadTotal = Number((agrupado.cantidadTotal + cant).toFixed(4));
+        agrupado.cantidadTotal = sumarCantidades(agrupado.cantidadTotal, cant);
     }
     return mapaItemsAgrupados;
 }
@@ -54,8 +92,18 @@ function validarVigenciaCombo(prod, ahora) {
 }
 
 function planificarLineaConsumo({ itemAgrupado, prod, recetaBase = [], opcionesModificadores = [], componentesCombo = [], recetasComponentes = new Map() }, acumulado = {}) {
-    const { cantidadTotal } = itemAgrupado;
-    const consumoAcumuladoInsumos = Object.fromEntries(Object.entries(acumulado.consumoAcumuladoInsumos || {}).map(([id, req]) => [id, { ...req }]));
+    const cantidadTotal = validarCantidadBase(itemAgrupado.cantidadTotal);
+    const unidades = cantidad4(cantidadTotal);
+    const consumos = { ...acumulado.consumoAcumuladoInsumos };
+
+    function acumular(ins, componentes = UNIDAD) {
+        const anterior = cantidadExactaConsumo(consumos[ins.insumoId]);
+        consumos[ins.insumoId] = {
+            insumoId: ins.insumoId, nombre: ins.nombre, unidad: ins.unidad,
+            costoUnitario: ins.costoUnitario,
+            cantidadExacta: anterior + cantidad4(ins.cantidad) * componentes * unidades
+        };
+    }
     if (!['libre', 'receta', 'combo'].includes(prod.tipo_inventario)) {
         throw new Error(`Tipo de inventario no admitido: ${prod.tipo_inventario || 'sin definir'}.`);
     }
@@ -64,64 +112,40 @@ function planificarLineaConsumo({ itemAgrupado, prod, recetaBase = [], opcionesM
     for (const ing of recetaBase) {
         mapaInsumosPorUnidad.set(ing.insumo_id, {
             insumoId: ing.insumo_id,
-            cantidad: ing.cantidad_requerida,
+            cantidad: validarCantidadBase(ing.cantidad_requerida),
             nombre: ing.nombre,
             unidad: ing.unidad_medida,
-            costoUnitario: Number(ing.costo_por_unidad || 0)
+            costoUnitario: validarCostoInsumo(ing.costo_por_unidad)
         });
     }
 
-    let precioUnitario = redondear2(prod.precio);
-    let costoUnitario = Number(prod.costo || 0);
+    let precioCentavos = bolivianosACentavos(prod.precio);
     const modificadoresDetalle = [];
     const textoModificadores = [];
 
     for (const modOp of opcionesModificadores) {
-        const recargo = redondear2(modOp.precio_adicional || 0);
-        precioUnitario = redondear2(precioUnitario + recargo);
+        const adicional = bolivianosACentavos(modOp.precio_adicional ?? 0);
+        const recargo = centavosABolivianos(adicional);
+        precioCentavos = sumarCentavos(precioCentavos, adicional);
         textoModificadores.push(recargo > 0 ? `${modOp.nombre} (+Bs ${recargo.toFixed(2)})` : modOp.nombre);
 
         let costoDelta = 0;
         if (modOp.insumo_id) {
-            const cantMod = Number(modOp.cantidad_insumo || 0);
-            const costoInsumoMod = Number(modOp.insumo_costo || 0);
-            if (modOp.insumo_reemplazado_id) {
-                const estabaEnReceta = mapaInsumosPorUnidad.has(modOp.insumo_reemplazado_id);
-                const cantReemplazada = estabaEnReceta
-                    ? mapaInsumosPorUnidad.get(modOp.insumo_reemplazado_id).cantidad
-                    : cantMod;
-                const costoReemplazado = estabaEnReceta ? Number(modOp.insumo_reemplazado_costo || 0) : 0;
-                if (estabaEnReceta) mapaInsumosPorUnidad.delete(modOp.insumo_reemplazado_id);
-
-                const cantEfectiva = cantMod > 0 ? cantMod : cantReemplazada;
-                const actual = mapaInsumosPorUnidad.get(modOp.insumo_id);
-                if (actual) {
-                    actual.cantidad = Number((actual.cantidad + cantEfectiva).toFixed(4));
-                } else {
-                    mapaInsumosPorUnidad.set(modOp.insumo_id, {
-                        insumoId: modOp.insumo_id,
-                        cantidad: cantEfectiva,
-                        nombre: modOp.insumo_nombre,
-                        unidad: modOp.insumo_unidad,
-                        costoUnitario: costoInsumoMod
-                    });
-                }
-                costoDelta = Number((cantEfectiva * costoInsumoMod - cantReemplazada * costoReemplazado).toFixed(4));
-            } else {
-                const actual = mapaInsumosPorUnidad.get(modOp.insumo_id);
-                if (actual) {
-                    actual.cantidad = Number((actual.cantidad + cantMod).toFixed(4));
-                } else {
-                    mapaInsumosPorUnidad.set(modOp.insumo_id, {
-                        insumoId: modOp.insumo_id,
-                        cantidad: cantMod,
-                        nombre: modOp.insumo_nombre,
-                        unidad: modOp.insumo_unidad,
-                        costoUnitario: costoInsumoMod
-                    });
-                }
-                costoDelta = Number((cantMod * costoInsumoMod).toFixed(4));
-            }
+            const cantidad = validarCantidadBase(modOp.cantidad_insumo ?? 0, 'La cantidad del modificador', 0);
+            const costo = validarCostoInsumo(modOp.insumo_costo);
+            const retirado = mapaInsumosPorUnidad.get(modOp.insumo_reemplazado_id);
+            if (retirado) mapaInsumosPorUnidad.delete(modOp.insumo_reemplazado_id);
+            const efectiva = cantidad || retirado?.cantidad || 0;
+            const anterior = mapaInsumosPorUnidad.get(modOp.insumo_id);
+            mapaInsumosPorUnidad.set(modOp.insumo_id, {
+                insumoId: modOp.insumo_id,
+                cantidad: sumarCantidades(anterior?.cantidad ?? 0, efectiva),
+                nombre: modOp.insumo_nombre,
+                unidad: modOp.insumo_unidad,
+                costoUnitario: costo
+            });
+            const costoRetirado = retirado ? cantidad4(retirado.cantidad) * costo6(retirado.costoUnitario) : 0n;
+            costoDelta = redondearA4(cantidad4(efectiva) * costo6(costo) - costoRetirado, MILLON);
         }
 
         modificadoresDetalle.push({
@@ -136,65 +160,53 @@ function planificarLineaConsumo({ itemAgrupado, prod, recetaBase = [], opcionesM
     }
 
     const componentesDetalleCombo = [];
-    if (prod.tipo_inventario === 'combo') {
-        let costoCalculadoCombo = 0;
-        for (const comp of componentesCombo) {
-            const cantTotalComp = Number((comp.cantidad * cantidadTotal).toFixed(4));
-            componentesDetalleCombo.push({
-                componenteProductoId: comp.componente_producto_id,
-                cantidadUnitaria: comp.cantidad,
-                cantidadTotal: cantTotalComp,
-                costoUnitario: Number(comp.componente_costo || 0)
-            });
-            costoCalculadoCombo += comp.cantidad * Number(comp.componente_costo || 0);
+    // Escala 10 para una receta y 14 al multiplicarla por la cantidad del componente.
+    let costoReceta = 0n;
+    for (const ins of mapaInsumosPorUnidad.values()) {
+        acumular(ins);
+        costoReceta += cantidad4(ins.cantidad) * costo6(ins.costoUnitario);
+    }
 
+    let costoUnitario;
+    if (prod.tipo_inventario === 'combo') {
+        let costoCombo = costoReceta * UNIDAD;
+        for (const comp of componentesCombo) {
             if (!['libre', 'receta'].includes(comp.componente_tipo)) {
                 throw new Error(`Tipo de inventario no admitido para el componente "${comp.componente_nombre || 'sin nombre'}".`);
             }
+            const cantidadUnitaria = validarCantidadBase(comp.cantidad);
+            const componentes = cantidad4(cantidadUnitaria);
+            let costoComponente = 0n;
             if (comp.componente_tipo === 'receta') {
                 for (const ing of recetasComponentes.get(comp.componente_producto_id) || []) {
-                    const cantInsumoTotal = Number((ing.cantidad_requerida * cantTotalComp).toFixed(4));
-                    if (!consumoAcumuladoInsumos[ing.insumo_id]) {
-                        consumoAcumuladoInsumos[ing.insumo_id] = {
-                            insumoId: ing.insumo_id,
-                            nombre: ing.nombre,
-                            unidad: ing.unidad_medida,
-                            costoUnitario: Number(ing.costo_por_unidad || 0),
-                            cantidadTotalRequerida: 0
-                        };
-                    }
-                    consumoAcumuladoInsumos[ing.insumo_id].cantidadTotalRequerida = Number(
-                        (consumoAcumuladoInsumos[ing.insumo_id].cantidadTotalRequerida + cantInsumoTotal).toFixed(4)
-                    );
+                    const ins = {
+                        insumoId: ing.insumo_id, nombre: ing.nombre, unidad: ing.unidad_medida,
+                        cantidad: validarCantidadBase(ing.cantidad_requerida),
+                        costoUnitario: validarCostoInsumo(ing.costo_por_unidad)
+                    };
+                    acumular(ins, componentes);
+                    costoComponente += cantidad4(ins.cantidad) * costo6(ins.costoUnitario);
                 }
+            } else {
+                costoComponente = costo6(comp.componente_costo ?? 0) * UNIDAD;
             }
+            costoCombo += componentes * costoComponente;
+            componentesDetalleCombo.push({
+                componenteProductoId: comp.componente_producto_id,
+                cantidadUnitaria,
+                cantidadTotal: redondearA4(componentes * unidades, UNIDAD),
+                costoUnitario: redondearA4(costoComponente, MILLON)
+            });
         }
-        costoUnitario = redondear2(costoCalculadoCombo);
+        costoUnitario = redondearA4(costoCombo, MILLON * UNIDAD);
+    } else {
+        if (prod.tipo_inventario === 'libre') costoReceta += costo6(prod.costo ?? 0) * UNIDAD;
+        costoUnitario = redondearA4(costoReceta, MILLON);
     }
 
-    if (prod.tipo_inventario === 'receta') {
-        let costoCalculado = 0;
-        for (const ins of mapaInsumosPorUnidad.values()) costoCalculado += ins.cantidad * ins.costoUnitario;
-        costoUnitario = redondear2(costoCalculado);
-    }
-
-    for (const ins of mapaInsumosPorUnidad.values()) {
-        const requeridoTotalItem = Number((ins.cantidad * cantidadTotal).toFixed(4));
-        if (!consumoAcumuladoInsumos[ins.insumoId]) {
-            consumoAcumuladoInsumos[ins.insumoId] = {
-                insumoId: ins.insumoId,
-                nombre: ins.nombre,
-                unidad: ins.unidad,
-                costoUnitario: ins.costoUnitario,
-                cantidadTotalRequerida: 0
-            };
-        }
-        consumoAcumuladoInsumos[ins.insumoId].cantidadTotalRequerida = Number(
-            (consumoAcumuladoInsumos[ins.insumoId].cantidadTotalRequerida + requeridoTotalItem).toFixed(4)
-        );
-    }
-
-    const subtotalLinea = redondear2(cantidadTotal * precioUnitario);
+    const precioUnitario = centavosABolivianos(precioCentavos);
+    // El costo y su reparto no intervienen en el subtotal cobrado.
+    const subtotalLinea = centavosABolivianos(proporcionRedondeadaCentavos(precioCentavos, Number(unidades), Number(UNIDAD)));
     return {
         lineaProcesada: {
             productoId: prod.id,
@@ -209,8 +221,8 @@ function planificarLineaConsumo({ itemAgrupado, prod, recetaBase = [], opcionesM
             componentesDetalleCombo,
             limiteMaximoActivo: Number(prod.limite_maximo_activo) === 1
         },
-        consumoAcumuladoInsumos
+        consumoAcumuladoInsumos: acumulado.diferirRedondeo ? consumos : finalizarConsumos(consumos)
     };
 }
 
-module.exports = { agruparItemsVenta, validarVigenciaCombo, planificarLineaConsumo };
+module.exports = { agruparItemsVenta, validarVigenciaCombo, planificarLineaConsumo, finalizarConsumos };

@@ -34,15 +34,11 @@ export async function abrirTurnoAction(datos) {
 export async function cerrarTurnoAction(datos) {
     return ejecutarAction(ROLES_OPERADORES, async (usuario) => {
         const cajaIdNum = Number(datos.cajaId);
-        const qrReal = datos.qrReal !== undefined && datos.qrReal !== null && datos.qrReal !== ''
-            ? Number(datos.qrReal)
-            : null;
-
         const arqueo = await cerrarCaja(
             cajaIdNum,
             datos.efectivoReal,
             usuario.id,
-            qrReal,
+            datos.qrReal,
             datos.observacionesCierre || '',
             { notificarCierre: true }
         );

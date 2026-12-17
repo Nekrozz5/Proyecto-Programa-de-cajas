@@ -52,6 +52,10 @@ Para recorrer el flujo comercial, usa `npm run simular`. Los informes
 escenarios ejecutados, aprobados, fallidos y omitidos. Un escenario obligatorio
 omitido, repetido o fallido hace que el proceso termine con error. El simulador
 compara importes finales en centavos y conserva la precisión del stock y del CPP.
+Para un rechazo esperado, el simulador comprueba también el motivo devuelto.
+Una excepción con otro mensaje puede fallar aunque la operación se rechace.
+Si una suite falla, ejecuta las suites siguientes por separado para conocer
+su resultado. Con `npm run test:all` quedan sin ejecutar tras el primer fallo.
 
 Los ejecutores de Node descubren recursivamente archivos `*.test.js`, ordenan
 sus rutas y devuelven un error si la suite está vacía. La integración ejecuta
@@ -71,6 +75,13 @@ falla antes de ejecutar la suite si `POSTGRES_TEST_URL` falta, está vacía o
 contiene solo espacios.
 Para E2E, instala Chromium con
 `npx playwright install chromium`.
+
+Para verificar un árbol de trabajo en una copia temporal, incluye los archivos
+nuevos de la fase y las dependencias dentro de la raíz de Next. Turbopack
+puede rechazar un enlace a `node_modules` que apunte fuera de esa raíz.
+Usa la URL del clúster aislado e inicia la copia sin los archivos de entorno
+operativos. Los dobles HTTP fiscales y los recibos internos de Chromium
+permiten comprobar los recorridos locales con datos sintéticos.
 
 ```bash
 npm run test:all
@@ -115,6 +126,28 @@ npm run build
 ```
 
 Las [pruebas de la cola](VENTAS_OFFLINE.md#pruebas) cubren recarga, pérdida de respuesta, reintento, sesión, aislamiento, concurrencia, stock negativo, reportes y anulación. Chromium trabaja con datos generados, dos pestañas y un reloj controlado para los reintentos. Se usan recibos internos en el navegador. La prueba fiscal de concurrencia se detiene en la solicitud registrada en PostgreSQL.
+
+### Conciliación de importes y costos
+
+- Las [unitarias de dinero](../tests/unit/dinero.test.js) comprueban escala,
+  empates y reversibilidad. Las de [CPP](../tests/unit/costos-cpp.test.js),
+  [consumo](../tests/unit/consumo-domain.test.js) y [prorrateo](../tests/unit/costos-prorrateo.test.js)
+  comprueban factores, acumulación por insumo, costos fraccionarios y desempates.
+- La [integración de operación](../tests/integration/postgres-operacion.test.js)
+  contrasta líneas fraccionarias, pagos, aportes, egresos, cierre y reapertura. La de
+  [inventario](../tests/integration/postgres-inventario-fase1.test.js) verifica
+  compras, corrección, conteo, saldo con signo y persistencia del Kardex.
+- La [integración de reportes](../tests/integration/postgres-reportes.test.js)
+  contrasta turno, Excel y CSV, con descuentos de pocos centavos,
+  costos congelados, CMV por ticket, cambios de CPP y anulaciones.
+- [Cobros en Chromium](../tests/e2e/cobros.spec.js) usa líneas de cantidad
+  entera para comparar el carrito con cabecera, detalle y pagos. La prueba de
+  [ventas offline](../tests/e2e/offline.spec.js) coteja el ticket con IndexedDB
+  y PostgreSQL, incluida la revisión por cambio de precio y el reintento.
+  El fixture `consultar` usa transacciones de solo lectura para aserciones.
+  `fijarPrecio` escribe solo el precio de un producto en la base temporal
+  del escenario con una transacción explícita de escritura.
+  Un cobro con descuento exige completar el motivo antes de enviar el formulario.
 
 ### Migraciones y aprovisionamiento
 

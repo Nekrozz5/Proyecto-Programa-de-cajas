@@ -18,6 +18,7 @@
 
 - Solo se encolan ventas. Cada clave identifica una venta del negocio, operador y turno originales. El servidor valida la sesión y los permisos vigentes. Reenviar un ticket confirmado recupera el movimiento sin duplicar pagos, inventario ni solicitud fiscal.
 - Un cierre impide incorporar ventas nuevas a ese turno. El operador conserva el ticket para revisión y eventual reintento tras una reapertura autorizada. Si cambia el importe respecto al cobrado, la venta queda en revisión.
+- El carrito, el comprobante local y la cola usan importes en Bs. Un reintento conserva la clave y los importes originales. El servidor contrasta el importe enviado con el recalculado a partir del catálogo antes de registrar una venta nueva.
 - **Excepción de inventario.** Una venta offline ya cobrada puede dejar negativo el stock físico al sincronizarse. La venta en línea conserva el control de disponibilidad y los cupos de combos siguen vigentes en ambos casos. Solo `consumo_venta` descuenta unidades. El nuevo `ajuste_offline` identifica el conflicto con cantidad cero y la anulación repone el consumo una vez.
 
 Consulta el [procedimiento de recuperación de tickets](VENTAS_OFFLINE.md#uso-y-recuperación).
@@ -29,6 +30,8 @@ Consulta el [procedimiento de recuperación de tickets](VENTAS_OFFLINE.md#uso-y-
   - Cálculo: `efectivo_esperado = monto_inicial + ventas_efectivo + inyecciones_de_cambio - egresos_efectivo`; en ventas mixtas, `ventas_efectivo` es la porción de la venta pagada en efectivo (`movimientos_pagos.monto`), no el efectivo recibido antes de entregar el vuelto. Los pagos de apps no ingresan al cajón.
   - Inyecciones de sencillo (`ingreso_efectivo`): incrementan efectivo físico esperado; no computan en ventas ni en utilidades.
   - Conciliación de QR (`qr_esperado`) desacoplada del cajón físico.
+  - El cierre suma y resta centavos enteros a partir de pagos registrados en movimientos completados. El QR esperado descuenta los egresos QR. Un QR real omitido deja nulos el conteo y la diferencia. Declarar cero compara cero con el esperado. Un faltante o sobrante requiere observaciones.
+  - El fondo y los conteos nuevos admiten cero. Aportes de cambio y egresos requieren importes positivos. El repositorio rechaza fracciones significativas de centavo. En históricos sin desglose, el resumen conserva el respaldo de cabecera y el cierre usa los pagos existentes. La política de conciliación para esos tickets sigue abierta.
 - **Reaperturas Auditadas de Caja:**
   - `admin`, `propietario` y `developer` pueden reabrir un turno cerrado con motivo no vacío (o el motivo predeterminado si se omite), si la estación física y el operador titular no tienen otro turno abierto. La reapertura incrementa `veces_reabierta`, conserva en `historial_reaperturas` ejecutor, motivo y arqueo previo, y vuelve a abrir el turno.
 
@@ -37,6 +40,8 @@ Consulta el [procedimiento de recuperación de tickets](VENTAS_OFFLINE.md#uso-y-
 - **Inventario, Kardex y Costo Promedio Ponderado (NIC 2):**
   - `insumos.stock_actual` es el único saldo físico. La reventa se modela como producto de receta 1:1 con un insumo; también existen productos `libre`, recetas de varios insumos y combos.
   - Las compras de insumos recalculan el costo unitario ponderado y propagan en cascada a recetas y combos vinculados. `stock_seguridad` es el mínimo del insumo.
+  - Las operaciones de inventario trabajan con hasta cuatro decimales para cantidades y factores, seis para precio unitario de compra y CPP, y dos para importes. Los envases se cuentan en enteros. Los cálculos redondean al resultado de su escala con empates alejados de cero y rechazan fracciones significativas fuera de escala en las entradas que validan.
+  - El CPP pondera existencias positivas y la compra entrante. Con saldo previo cero o negativo usa el costo de entrada. El saldo físico conserva su signo y la compra congela el saldo previo en `stock_antes`.
   - El vencimiento es informativo: `insumos.fecha_vencimiento` conserva la fecha más próxima declarada al comprar con saldo, o la nueva fecha al comprar sin saldo. No hay lotes ni salida FEFO.
   - `detalle_movimientos` congela `precio_unitario` y `costo_unitario` al momento exacto de la venta.
   - El Kardex físico único registra compras, ventas, mermas y anulaciones en `movimientos_insumos`, con `stock_resultante` y `costo_promedio_resultante`.
@@ -47,19 +52,29 @@ Consulta el [procedimiento de recuperación de tickets](VENTAS_OFFLINE.md#uso-y-
 - **Grupos de Modificadores y Sustitución de Insumos:**
   - En un reemplazo de receta (`insumo_reemplazado_id`), retira del consumo de la línea el insumo reemplazado y agrega el sustituto. Usa la cantidad configurada en la opción cuando es positiva y, en los demás casos, la cantidad del insumo retirado. Calcula el costo de la receta con el consumo resultante y aplica los descuentos de stock en la misma transacción de venta.
   - Adicionales y variantes operativas congelan costo y precio adicional en `detalle_movimientos_modificadores`.
+  - El costo unitario de producto, de componente y el delta de modificador se congelan a cuatro decimales. El combo valora los ingredientes de sus componentes. El consumo físico reúne cantidades de todo el ticket por insumo y redondea una vez a cuatro decimales. Un consumo positivo que redondea a cero se rechaza. El Kardex valora cada insumo y la anulación reutiliza la cantidad y el valor del asiento original cuando están disponibles.
 
 ## Pagos, importes y anulaciones
 
 - **Cálculo Financiero y Prorrateo de Descuentos:**
-  - Para `user` (cajero), el descuento máximo es 15 % del subtotal bruto, con el máximo redondeado al centavo más cercano; los roles administrativos pueden superar ese límite sin superar el subtotal.
+  - Para `user` (cajero), el descuento máximo es 15 % del subtotal bruto, redondeado al centavo más cercano con empates alejados de cero. Los roles administrativos pueden superar el 15 % si dejan un neto de al menos un centavo.
   - `Ventas Totales = SUM(monto)` de ventas completadas.
-  - `CMV = SUM(cantidad * costo_unitario)` congelado.
+  - El CMV suma los costos de tickets completados. Cada ticket suma los productos de cantidad por costo unitario congelado y redondea una vez a centavos. El detalle y la rentabilidad asignan esos centavos desde el piso de cada costo de línea, por resto descendente y `detalle_id` ascendente en empate. Dos líneas de Bs 0,004 en un ticket reciben Bs 0,01 y Bs 0,00. Si pertenecen a dos tickets, ambos costos redondean a cero.
   - `Ganancia Bruta = Ventas Totales - CMV`.
-  - `Flujo Neto = Ganancia Bruta - Egresos`.
-  - `movimientos.monto` y `movimientos.descuento_total`, `detalle_movimientos.precio_unitario` y `detalle_movimientos.costo_unitario`, y `cajas.efectivo_esperado` son `NUMERIC` en PostgreSQL; el cierre suma pagos con `SUM` en SQL y redondea en JS, mientras el prorrateo usa `Number` y `Math.round((n + Number.EPSILON) * 100) / 100` a dos decimales, con residuo en la última línea, sin centavos enteros.
-  - Prorrateo de descuentos: distribuye `descuento_total` proporcionalmente entre las líneas de venta absorbiendo el residuo en la última línea, garantizando `SUM(ingresos_netos) === Ventas Totales`.
-  - Pagos mixtos (`metodo_pago = 'mixto'`): desglose exacto en `movimientos_pagos`. Vuelto calculado exclusivamente sobre el efectivo.
+  - `Flujo Neto = Ganancia Bruta - Egresos`. El resultado operativo estimado resta solo gastos operativos. El flujo neto de caja suma los aportes a las ventas y resta egresos.
+  - El turno y Excel reparten el descuento de cada ticket en centavos enteros, en proporción al subtotal bruto de cada línea. Asignan primero la parte entera de cada cuota y distribuyen los centavos pendientes por resto de mayor a menor, uno por línea. En empate tiene prioridad el `detalle_id` numérico ascendente. El descuento de cada línea queda entre cero y su subtotal. En un ticket conciliable, la suma de descuentos coincide con la cabecera y los ingresos netos suman el neto cobrado.
+  - Para cuatro líneas de Bs 10, 10, 10 y 5, en orden ascendente de `detalle_id`, un descuento de Bs 0,02 deja netos de Bs 9,99, 9,99, 10,00 y 5,00. La anulación sigue visible en el detalle de Excel con su estado y queda fuera de las ventas completadas y de la rentabilidad por producto.
+  - Al regenerar informes de cualquier fecha, el reparto de descuentos puede cambiar el ingreso atribuido a cada producto. La liquidación del CMV por ticket puede cambiar el costo, el margen y el flujo del turno. La lectura usa las cantidades y los costos congelados, incluido un costo cero. Si los importes o identificadores impiden conciliar el descuento, se conserva la cabecera y el CMV global del ticket, se excluyen sus líneas del desglose por producto y se registra un aviso en el servidor.
+  - El carrito y el servidor agrupan por producto y opciones y liquidan cada línea al centavo, con empates alejados de cero. El servidor admite cantidades positivas de hasta cuatro decimales y la edición del carrito por teclado admite enteros. El modal requiere un motivo si hay descuento. El modal y el servidor exigen un neto positivo y, en mixto, dos porciones positivas cuya suma coincida con el neto. El vuelto se calcula sobre el efectivo. Si se declara un vuelto, debe coincidir con el calculado.
 - **Anulación de ventas:** Solo `admin`, `propietario` o `developer` pueden anular una venta, con motivo de al menos tres caracteres; no se permite anular movimientos de un turno cerrado sin reabrirlo antes. La anulación restituye insumos, registra `reingreso_anulacion` en `movimientos_insumos`, repone el cupo de combos y guarda ejecutor, fecha y motivo.
+
+## Recibos térmicos de caja
+
+- El ticket es un **recibo interno sin valor fiscal**. La lectura usa la venta confirmada, sus líneas y sus pagos persistidos. Muestra las referencias del movimiento, la fecha de venta en hora de La Paz, identificadores de producto y modificadores guardados. Un histórico sin número de recibo se identifica por el movimiento. QR identifica el medio de pago y su importe. El recibo excluye datos de comprador, entrega, costos y campos fiscales.
+- Se requiere conexión, sesión vigente y una venta completada de un turno abierto del mismo negocio. El cajero puede consultar sus propias ventas en su turno. Administrador y propietario pueden consultar ventas de turnos abiertos del negocio. El perfil técnico queda fuera. Aportes, egresos, ventas anuladas y registros que no concilian quedan sin ticket.
+- En **Último Ticket**, **Imprimir** abre la vista previa de una venta nueva confirmada en línea. En el historial del turno, **Reimprimir** abre una **COPIA** con el mismo movimiento y los mismos importes. Los cobros recuperados por reintento y las ventas sincronizadas también se presentan como **COPIA**. Mientras la venta exista solo en el dispositivo, espera la confirmación sin repetir el cobro. Si está en revisión, sigue el [procedimiento de ventas sin conexión](VENTAS_OFFLINE.md#uso-y-recuperación).
+- **Imprimir ahora** vuelve a consultar la venta y abre el diálogo por acción del operador. Si cambia el contenido, se muestra una vista actualizada para revisar. El intento de abrir el diálogo consume la condición de original en memoria. Tras cancelar o si el diálogo falla, usa **Preparar copia** o vuelve al historial. Si el navegador omite el aviso de fin del diálogo, usa **Cerrar vista previa** y vuelve a abrir el ticket. Consultar o imprimir no vuelve a registrar el cobro, descontar inventario ni emitir una factura.
+- **Papel** ajusta el contenido a 58 u 80 mm. El tamaño de hoja, la escala, el área imprimible y el corte dependen del navegador, el controlador y el equipo. El aviso de fin de diálogo solo acredita que el diálogo terminó. Confirma la salida en papel por equipo con el [procedimiento de prueba](calidad/PRUEBAS_MANUALES.md#m25). Si el equipo falta, continúa registrando ventas y recupera el recibo como copia mientras el turno siga abierto.
 
 ## Fiscalidad
 

@@ -1,6 +1,13 @@
 /** Construcción de los libros Excel a partir de datos preparados por reportes.repo. */
 const ExcelJS = require('exceljs');
 const { redondear2 } = require('../repositories/db');
+const { bolivianosACentavos, centavosABolivianos, sumarCentavos, restarCentavos, proporcionRedondeadaCentavos } = require('../../lib/dinero');
+
+const centavos = (importe) => bolivianosACentavos(importe, { permitirNegativos: true });
+const sumarImportes = (a, b) => centavosABolivianos(sumarCentavos(centavos(a), centavos(b)));
+const restarImportes = (a, b) => centavosABolivianos(restarCentavos(centavos(a), centavos(b)));
+const margenPorcentaje = (ganancia, ingreso) => ingreso > 0
+    ? proporcionRedondeadaCentavos(centavos(ganancia), 10000, centavos(ingreso)) / 100 : 0;
 
 const ZONA_REPORTES = 'America/La_Paz';
 
@@ -89,7 +96,7 @@ async function generarReporteExcelDesdeDatos({
         const efNum = Number(m.monto_efectivo || 0);
         const qrNum = Number(m.monto_qr || 0);
         const costoNum = esVentaCompletada ? redondear2(m.costo_cmv) : 0;
-        const utilidadNum = esVentaCompletada ? redondear2(montoNum - costoNum) : 0;
+        const utilidadNum = esVentaCompletada ? restarImportes(montoNum, costoNum) : 0;
 
         const tieneSnapshot = m.regimen_tributario !== null && m.regimen_tributario !== undefined;
         let ivaNum = 0;
@@ -107,16 +114,16 @@ async function generarReporteExcelDesdeDatos({
         if (esVentaCompletada) {
             sumSubtotalVentas = redondear2(sumSubtotalVentas + subtotalNum);
             sumDescuentoVentas = redondear2(sumDescuentoVentas + descNum);
-            sumMontoVentas = redondear2(sumMontoVentas + montoNum);
+            sumMontoVentas = sumarImportes(sumMontoVentas, montoNum);
             sumEfectivoVentas = redondear2(sumEfectivoVentas + efNum);
             sumQrVentas = redondear2(sumQrVentas + qrNum);
-            sumCostoVentas = redondear2(sumCostoVentas + costoNum);
-            sumUtilidadVentas = redondear2(sumUtilidadVentas + utilidadNum);
+            sumCostoVentas = sumarImportes(sumCostoVentas, costoNum);
+            sumUtilidadVentas = sumarImportes(sumUtilidadVentas, utilidadNum);
             sumIvaVentas = redondear2(sumIvaVentas + ivaNum);
             sumItVentas = redondear2(sumItVentas + itNum);
         } else if (esCompletado && m.tipo === 'egreso') {
-            sumEgresos = redondear2(sumEgresos + montoNum);
-            if (m.categoria_contable === 'gasto_operativo') sumGastosOperativos = redondear2(sumGastosOperativos + montoNum);
+            sumEgresos = sumarImportes(sumEgresos, montoNum);
+            if (m.categoria_contable === 'gasto_operativo') sumGastosOperativos = sumarImportes(sumGastosOperativos, montoNum);
         } else if (esCompletado && m.tipo === 'ingreso' && m.categoria_contable === 'aporte_cambio') {
             sumAportesCambio = redondear2(sumAportesCambio + montoNum);
         }
@@ -284,7 +291,8 @@ async function generarReporteExcelDesdeDatos({
         estiloTotales(filaTotDet);
     }
     hojaDet.getColumn('J').numFmt = '#,##0.00##';
-    ['K', 'L', 'M', 'N', 'O', 'P', 'Q'].forEach((col) => {
+    hojaDet.getColumn('O').numFmt = '#,##0.0000##';
+    ['K', 'L', 'M', 'N', 'P', 'Q'].forEach((col) => {
         hojaDet.getColumn(col).numFmt = '#,##0.00';
     });
 
@@ -308,7 +316,7 @@ async function generarReporteExcelDesdeDatos({
     estiloCabecera(hojaRent.getRow(1), 'FF7C3AED');
 
     for (const r of rentabilidadPorProducto) {
-        const margen = r.ingreso_neto > 0 ? Number(((r.ganancia_bruta / r.ingreso_neto) * 100).toFixed(2)) : 0;
+        const margen = margenPorcentaje(r.ganancia_bruta, r.ingreso_neto);
         hojaRent.addRow({
             producto_id: Number(r.producto_id),
             producto_nombre: r.producto_nombre,
@@ -324,7 +332,7 @@ async function generarReporteExcelDesdeDatos({
         });
     }
     if (rentabilidadPorProducto.length > 0) {
-        const margenGlobal = sumMontoVentas > 0 ? Number(((sumUtilidadVentas / sumMontoVentas) * 100).toFixed(2)) : 0;
+        const margenGlobal = margenPorcentaje(sumUtilidadVentas, sumMontoVentas);
         const filaTotRent = hojaRent.addRow({
             producto_id: 'TOTAL',
             producto_nombre: `${rentabilidadPorProducto.length} producto(s) comercializado(s)`,
@@ -622,7 +630,8 @@ async function generarReporteExcelDesdeDatos({
     hojaRes.addRow({ concepto: '(-) Costo de Mercadería Vendida (CMV - NIC 2 CPP)', valor: sumCostoVentas });
     hojaRes.addRow({ concepto: '(=) UTILIDAD / GANANCIA BRUTA EN VENTAS', valor: sumUtilidadVentas });
     hojaRes.addRow({ concepto: '(-) Gastos Operativos', valor: sumGastosOperativos });
-    hojaRes.addRow({ concepto: '(=) RESULTADO OPERATIVO ESTIMADO', valor: redondear2(sumUtilidadVentas - sumGastosOperativos) });
+    hojaRes.addRow({ concepto: '(=) RESULTADO OPERATIVO ESTIMADO', valor: restarImportes(sumUtilidadVentas, sumGastosOperativos) });
+    hojaRes.addRow({ concepto: 'Flujo neto (ganancia bruta - egresos)', valor: restarImportes(sumUtilidadVentas, sumEgresos) });
     hojaRes.addRow({ concepto: '(i) Aportes de Cambio / Sencillo (No son ingreso de venta)', valor: sumAportesCambio });
     hojaRes.addRow({ concepto: '(i) Compras de Inventario del Periodo (Inventario)', valor: sumMontoCompras });
     hojaRes.addRow({ concepto: '(i) Mermas de Inventario del Periodo (Inventario)', valor: sumMontoMermas });
@@ -755,7 +764,7 @@ async function construirPaqueteMensualExcel({
     };
     const completadas = ventas.filter((v) => v.estado === 'completado');
     const totalVentas = redondear2(completadas.reduce((s, v) => s + Number(v.monto), 0));
-    const cmv = redondear2(detallesVentas.filter((d) => d.estado === 'completado').reduce((s, d) => s + Number(d.costo_total), 0));
+    const cmv = detallesVentas.filter((d) => d.estado === 'completado').reduce((s, d) => sumarImportes(s, d.costo_total), 0);
     const gastos = redondear2(egresos.filter((e) => e.estado === 'completado' && e.categoria_contable === 'gasto_operativo').reduce((s, e) => s + Number(e.monto), 0));
     const egresosCaja = redondear2(egresos.filter((e) => e.estado === 'completado').reduce((s, e) => s + Number(e.monto), 0));
     const totalPagos = redondear2(pagos.reduce((s, p) => s + Number(p.monto), 0));

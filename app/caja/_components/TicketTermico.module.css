@@ -1,0 +1,150 @@
+.ticket {
+    --papel: 58mm;
+    box-sizing: border-box;
+    width: var(--papel);
+    max-width: 100%;
+    margin-inline: auto;
+    padding: 3mm var(--margen-derecho) 3mm var(--margen-izquierdo);
+    background: #fff;
+    color: #111;
+    box-shadow: 0 0 0 1px #cbd5e1;
+    font: 11px/1.35 system-ui, sans-serif;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+}
+
+.ancho80 {
+    --papel: 80mm;
+    font-size: 12px;
+}
+
+.cabecera {
+    text-align: center;
+    margin-bottom: 2mm;
+    break-inside: avoid;
+}
+
+.cabecera h2 {
+    margin: 0;
+    font-size: 1.3em;
+    font-weight: 700;
+}
+
+.cabecera p {
+    margin: 0;
+}
+
+.cabecera .copia {
+    margin-bottom: 1mm;
+    font-size: 1.45em;
+    font-weight: 800;
+    letter-spacing: 0.08em;
+}
+
+.cabecera .negocio {
+    margin-top: 1mm;
+    font-weight: 600;
+}
+
+.referencias {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4mm 2mm;
+    break-inside: avoid;
+}
+
+.referencias time {
+    flex-basis: 100%;
+}
+
+.lineas,
+.bloque {
+    margin: 2mm 0 0;
+    padding: 2mm 0 0;
+    border-top: 1px dashed currentColor;
+}
+
+.lineas,
+.modificadores {
+    list-style: none;
+}
+
+.linea {
+    break-inside: avoid;
+}
+
+.linea + .linea,
+.modificadores {
+    margin-top: 1mm;
+}
+
+.modificadores {
+    padding-inline-start: 1.5mm;
+}
+
+.ancho80 .cabeceraLinea {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+    column-gap: 1.5mm;
+}
+
+.fila {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: baseline;
+    column-gap: 1.5mm;
+    break-inside: avoid;
+}
+
+.fila > :first-child {
+    flex: 1 1 9ch;
+    min-width: 0;
+}
+
+.importe {
+    flex: none;
+    max-width: 100%;
+    margin: 0 0 0 auto;
+    text-align: right;
+}
+
+.bloque {
+    break-inside: avoid;
+}
+
+.total {
+    margin-top: 1mm;
+    font-size: 1.16em;
+    font-weight: 750;
+}
+
+@media print {
+    /* Quitar las ramas ajenas al ticket, incluidos overlays y controles. */
+    :global(body):has(.ticket) > :not(.ticket, :has(.ticket)),
+    :global(body) :has(.ticket) > :not(.ticket, :has(.ticket)) {
+        display: none !important;
+    }
+
+    /* Liberar al recibo de la altura, posición y recorte de sus contenedores. */
+    :global(html):has(.ticket),
+    :global(body):has(.ticket),
+    :global(body) :has(.ticket) {
+        all: unset !important;
+        display: block !important;
+        font-size: 0 !important;
+    }
+
+    :global(body):has(.ticket)::before,
+    :global(body):has(.ticket)::after,
+    :global(body) :has(.ticket)::before,
+    :global(body) :has(.ticket)::after {
+        content: none !important;
+    }
+
+    .ticket {
+        margin: 0;
+        box-shadow: none;
+        color: #000;
+    }
+}

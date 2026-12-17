@@ -1,6 +1,42 @@
 'use client';
 
 import { useState, useRef, useMemo, useCallback } from 'react';
+import {
+    bolivianosACentavos,
+    centavosABolivianos,
+    proporcionRedondeadaCentavos,
+    restarCentavos,
+    sumarCentavos
+} from '@/lib/dinero';
+
+export function leerImporteCentavos(valor) {
+    try {
+        return bolivianosACentavos(valor, { permitirComa: true });
+    } catch {
+        return null;
+    }
+}
+
+function cantidadEnDiezMilesimas(cantidad) {
+    const partes = /^(\d+)(?:\.(\d{1,4})0*)?$/.exec(String(cantidad));
+    if (!partes) return null;
+    const escalada = Number(partes[1] + (partes[2] || '').padEnd(4, '0'));
+    return Number.isSafeInteger(escalada) ? escalada : null;
+}
+
+export function subtotalLineaCentavos({ precio, cantidad }) {
+    const diezMilesimas = cantidadEnDiezMilesimas(cantidad);
+    if (diezMilesimas === null) return null;
+    try {
+        return proporcionRedondeadaCentavos(bolivianosACentavos(precio), diezMilesimas, 10000);
+    } catch {
+        return null;
+    }
+}
+
+export function cantidadInvalida(item) {
+    return item.cantidadTexto === '' || !(cantidadEnDiezMilesimas(item.cantidad) > 0);
+}
 
 /**
  * Hook para la gestión integral del estado del carrito de ventas en el POS.
@@ -28,11 +64,17 @@ export function useCarrito({ onError, onLimpiarAlertas } = {}) {
         const sortedModIds = opcionesElegidas.map((o) => o.id).sort((a, b) => a - b);
         const itemKey = `${prod.id}__${sortedModIds.join('_')}`;
 
-        const sumaAdicionales = opcionesElegidas.reduce(
-            (sum, o) => sum + (Number(o.precio_adicional) || 0),
-            0
-        );
-        const precioUnitario = Math.round((Number(prod.precio) + sumaAdicionales) * 100) / 100;
+        let precioUnitario;
+        try {
+            const precioCentavos = opcionesElegidas.reduce((total, opcion) => sumarCentavos(
+                total, bolivianosACentavos(opcion.precio_adicional ?? 0, { permitirNegativos: true })
+            ), bolivianosACentavos(prod.precio));
+            if (precioCentavos < 0) throw new RangeError();
+            precioUnitario = centavosABolivianos(precioCentavos);
+        } catch {
+            emitError(`El precio de "${prod.nombre}" no se puede cobrar en centavos.`);
+            return;
+        }
 
         setCarrito((prev) => {
             const existe = prev.find((item) => (item.itemKey || String(item.productoId)) === itemKey);
@@ -145,10 +187,10 @@ export function useCarrito({ onError, onLimpiarAlertas } = {}) {
                 );
             }
 
-            const num = parseInt(valor, 10);
+            const num = /^\d+$/.test(valor) ? Number(valor) : NaN;
 
-            if (isNaN(num) || num <= 0) {
-                emitError(`Ingresa una cantidad numérica mayor a 0 para "${item.nombre}".`);
+            if (cantidadEnDiezMilesimas(num) === null || num <= 0) {
+                emitError(`Ingresa una cantidad entera mayor a 0 para "${item.nombre}".`);
                 return prev.map((i) =>
                     (i.itemKey || String(i.productoId)) === String(itemKey)
                         ? { ...i, cantidadTexto: '', cantidad: 0 }
@@ -224,31 +266,34 @@ export function useCarrito({ onError, onLimpiarAlertas } = {}) {
     }, []);
 
     // Cálculos monetarios y validaciones reactivas
-    const subtotalBrutoCarrito = useMemo(() => {
-        return Number(
-            carrito.reduce((acc, item) => acc + (Number(item.precio) || 0) * (Number(item.cantidad) || 0), 0).toFixed(2)
-        );
+    const subtotalCentavos = useMemo(() => {
+        // Agregar al carrito ya agrupa por producto y opciones ordenadas.
+        let total = 0;
+        try {
+            for (const item of carrito) {
+                const subtotal = subtotalLineaCentavos(item);
+                if (subtotal === null) return null;
+                total = sumarCentavos(total, subtotal);
+            }
+        } catch {
+            return null;
+        }
+        return total;
     }, [carrito]);
-
-    const descuentoAplicadoNum = useMemo(() => {
-        return descuentoVenta !== '' && !isNaN(Number(descuentoVenta))
-            ? Number(Number(descuentoVenta).toFixed(2))
-            : 0;
-    }, [descuentoVenta]);
-
-    const descuentoInvalido = useMemo(() => {
-        return descuentoAplicadoNum < 0 || (descuentoAplicadoNum > 0 && descuentoAplicadoNum >= subtotalBrutoCarrito);
-    }, [descuentoAplicadoNum, subtotalBrutoCarrito]);
-
-    const totalCarrito = useMemo(() => {
-        return descuentoInvalido
-            ? subtotalBrutoCarrito
-            : Math.max(0, Number((subtotalBrutoCarrito - descuentoAplicadoNum).toFixed(2)));
-    }, [descuentoInvalido, subtotalBrutoCarrito, descuentoAplicadoNum]);
-
-    const hayCantidadInvalida = useMemo(() => {
-        return carrito.some((i) => !i.cantidad || Number(i.cantidad) <= 0);
-    }, [carrito]);
+    const descuentoCentavos = String(descuentoVenta ?? '').trim() === '' ? 0 : leerImporteCentavos(descuentoVenta);
+    const subtotalBrutoCarrito = centavosABolivianos(subtotalCentavos ?? 0);
+    const descuentoAplicadoNum = centavosABolivianos(descuentoCentavos ?? 0);
+    let descuentoInvalido = descuentoCentavos === null ||
+        (subtotalCentavos !== null && descuentoCentavos > subtotalCentavos);
+    let totalCarrito = subtotalBrutoCarrito;
+    if (!descuentoInvalido && subtotalCentavos !== null) {
+        try {
+            totalCarrito = centavosABolivianos(restarCentavos(subtotalCentavos, descuentoCentavos));
+        } catch {
+            descuentoInvalido = true;
+        }
+    }
+    const hayCantidadInvalida = carrito.some(cantidadInvalida);
 
     return {
         carrito,

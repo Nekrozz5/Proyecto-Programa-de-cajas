@@ -97,10 +97,10 @@ export async function GET(request) {
         const { searchParams } = new URL(request.url);
         const cajaAuditadaParam = searchParams.get('cajaAuditadaId');
 
-        const [usuarioFresco, cajaUsuario, cajasAbiertas, cajasFisicas, historialCajas, productos, insumos, presentacionesStock, prediccionInsumos, gruposModificadores, kardexDetallado] = await Promise.all([
+        const [usuarioFresco, cajaUsuario, cajasAdministracion, cajasFisicas, historialCajas, productos, insumos, presentacionesStock, prediccionInsumos, gruposModificadores, kardexDetallado] = await Promise.all([
             obtenerUsuarioPorId(usuarioSesion.id),
             obtenerCajaAbierta(usuarioSesion.id),
-            obtenerCajasAbiertas(),
+            esAdmin ? obtenerCajasAbiertas() : Promise.resolve([]),
             obtenerCajasFisicas(!esAdmin),
             esAdmin ? obtenerHistorialCajas() : Promise.resolve([]),
             obtenerProductos(),
@@ -113,7 +113,8 @@ export async function GET(request) {
 
         const usuarioSesionEnriquecido = usuarioFresco ? { ...usuarioSesion, ...usuarioFresco } : usuarioSesion;
 
-        const cajaActiva = cajaUsuario || (cajasAbiertas.length > 0 ? cajasAbiertas[0] : null);
+        const cajasAbiertas = esAdmin ? cajasAdministracion : cajaUsuario ? [cajaUsuario] : [];
+        const cajaActiva = cajaUsuario ?? cajasAdministracion[0] ?? null;
         const cajaElegidaHist = cajaAuditadaParam
             ? historialCajas.find((c) => Number(c.id) === Number(cajaAuditadaParam))
             : null;

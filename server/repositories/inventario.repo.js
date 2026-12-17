@@ -10,7 +10,6 @@ const {
     allQuery,
     enTransaccion,
     redondear2,
-    numeroPositivo,
     numeroNoNegativo
 } = require('./db');
 const {
@@ -19,8 +18,13 @@ const {
 const { exigirContextoTenant } = require('../tenancy/tenant-context');
 const { crearInsumoEnTransaccion } = require('./crear-insumo');
 const { validarFormatoFechaYYYYMMDD } = require('../domain/fechas');
+const { bolivianosACentavos, centavosABolivianos } = require('../../lib/dinero');
+const {
+    validarCantidadBase, validarCostoInsumo, validarEnvases, sumarCantidades,
+    calcularCantidadBase, calcularFactorBase, calcularCostoPromedioPonderado,
+    valorarCantidad, valorarReversoCompra
+} = require('../domain/costos');
 
-const redondearSql = (expresion, decimales) => `ROUND(CAST(${expresion} AS numeric), ${decimales})::double precision`;
 const horaLocal = (columna) => `(${columna} AT TIME ZONE 'America/La_Paz')`;
 const fechaLocal = (columna) => `${horaLocal(columna)}::date`;
 const fechaHoraLocal = (columna) => `TO_CHAR(${horaLocal(columna)}, 'YYYY-MM-DD HH24:MI:SS')`;
@@ -43,16 +47,33 @@ async function obtenerPresentacionesStock() {
                      WHERE p.activo = 1 ORDER BY i.nombre, p.nombre`);
 }
 
-// Se ejecuta dentro de la transacción de compra o merma; el saldo siempre queda en unidad base.
+// El saldo existente puede incluir déficits de sincronización offline.
+function leerSaldo(valor, campo) {
+    return validarCantidadBase(valor, campo, -Infinity);
+}
+
+// Leer los decimales antes del parser Number de db.js. Normalizar también la
+// notación exponencial de costos pequeños si la columna es de punto flotante.
+async function bloquearInsumo(insumoId) {
+    const insumo = await getQuery(
+        `SELECT id, nombre, unidad_medida, fecha_vencimiento, stock_seguridad, tiempo_entrega_dias,
+                stock_actual::text AS stock_actual, costo_por_unidad::text::numeric::text AS costo_por_unidad
+         FROM insumos WHERE id = $1 AND activo = 1 FOR NO KEY UPDATE`, [insumoId]
+    );
+    if (!insumo) throw new Error('Insumo no encontrado.');
+    insumo.stock_actual = leerSaldo(insumo.stock_actual, 'El stock actual');
+    insumo.costo_por_unidad = validarCostoInsumo(insumo.costo_por_unidad);
+    return insumo;
+}
+
+// Se ejecuta dentro de la transacción de compra o merma. El saldo siempre queda en unidad base.
 async function resolverCantidadBase(insumoId, cantidadBase, presentacion = null) {
     if (!presentacion) {
-        const cantidad = Number(numeroPositivo(cantidadBase, 'La cantidad en unidad base').toFixed(4));
-        if (cantidad <= 0) throw new Error('La cantidad en unidad base debe ser al menos 0.0001.');
+        const cantidad = validarCantidadBase(cantidadBase, 'La cantidad en unidad base');
         return { cantidad, presentacionId: null, cantidadPresentaciones: null, factorBase: null, nombrePresentacion: null };
     }
 
-    const envases = numeroPositivo(presentacion.cantidadPresentaciones, 'La cantidad de envases');
-    if (!Number.isSafeInteger(envases)) throw new Error('La cantidad de envases debe ser un número entero.');
+    const envases = validarEnvases(presentacion.cantidadPresentaciones);
     if (presentacion.presentacionId && presentacion.nuevaPresentacion) {
         throw new Error('Selecciona una presentación existente o crea una nueva, no ambas.');
     }
@@ -60,7 +81,7 @@ async function resolverCantidadBase(insumoId, cantidadBase, presentacion = null)
     let fila;
     if (presentacion.presentacionId) {
         fila = await getQuery(
-            `SELECT id, nombre, cantidad_base FROM presentaciones_stock
+            `SELECT id, nombre, cantidad_base::text AS cantidad_base FROM presentaciones_stock
              WHERE id = $1 AND insumo_id = $2 AND activo = 1 FOR SHARE`,
             [presentacion.presentacionId, insumoId]
         );
@@ -68,30 +89,22 @@ async function resolverCantidadBase(insumoId, cantidadBase, presentacion = null)
     } else if (presentacion.nuevaPresentacion) {
         const nombre = String(presentacion.nuevaPresentacion.nombre || '').trim();
         if (!nombre || nombre.length > 100) throw new Error('Indica un nombre de presentación de hasta 100 caracteres.');
-        const nominalIngresado = numeroPositivo(presentacion.nuevaPresentacion.cantidadBase, 'El contenido nominal del envase');
-        const factorNominal = Number(nominalIngresado.toFixed(4));
-        if (factorNominal <= 0 || Math.abs(nominalIngresado - factorNominal) > 0.0000001) {
-            throw new Error('El contenido nominal debe ser al menos 0.0001 y tener hasta cuatro decimales.');
-        }
+        const factorNominal = validarCantidadBase(presentacion.nuevaPresentacion.cantidadBase, 'El contenido nominal del envase');
         fila = await getQuery(
             `INSERT INTO presentaciones_stock (insumo_id, nombre, cantidad_base)
-             VALUES ($1, $2, $3) RETURNING id, nombre, cantidad_base`,
+             VALUES ($1, $2, $3) RETURNING id, nombre, cantidad_base::text AS cantidad_base`,
             [insumoId, nombre, factorNominal]
         );
     } else {
         throw new Error('Selecciona o crea una presentación.');
     }
 
-    const nominal = Number(fila.cantidad_base);
-    const base = presentacion.cantidadBaseReal === null || presentacion.cantidadBaseReal === undefined || presentacion.cantidadBaseReal === ''
-        ? envases * nominal
-        : numeroPositivo(presentacion.cantidadBaseReal, 'La cantidad base real');
-    const cantidad = Number(base.toFixed(4));
-    if (!Number.isFinite(cantidad) || cantidad <= 0 || Math.abs(base - cantidad) > 0.0000001) {
-        throw new Error('La cantidad base real debe ser positiva y tener hasta cuatro decimales.');
-    }
-    const factorBase = Number((cantidad / envases).toFixed(4));
-    if (factorBase <= 0) throw new Error('El contenido real por envase debe ser al menos 0.0001.');
+    const nominal = validarCantidadBase(fila.cantidad_base, 'El contenido nominal');
+    const real = presentacion.cantidadBaseReal;
+    const cantidad = real == null || real === ''
+        ? calcularCantidadBase(envases, nominal)
+        : validarCantidadBase(real, 'La cantidad base real');
+    const factorBase = calcularFactorBase(cantidad, envases);
     return {
         cantidad, presentacionId: fila.id, cantidadPresentaciones: envases,
         factorBase, nombrePresentacion: fila.nombre
@@ -100,19 +113,20 @@ async function resolverCantidadBase(insumoId, cantidadBase, presentacion = null)
 
 // Compra de insumo con Costo Promedio Ponderado (CPP) y actualización en cascada de recetas
 async function registrarCompraInsumo(insumoId, cantidadComprada, costoTotalCompra, motivo = 'Compra a proveedor', distribuidora = null, datosFiscales = {}, fechaVencimiento = null, presentacion = null) {
-    const costoValidado = redondear2(numeroNoNegativo(costoTotalCompra, 'El costo total de compra'));
+    const costoValidado = centavosABolivianos(bolivianosACentavos(costoTotalCompra));
     const fechaDeclarada = validarFormatoFechaYYYYMMDD(fechaVencimiento);
 
     return await enTransaccion(async () => {
-        const insumo = await getQuery(`SELECT * FROM insumos WHERE id = $1 AND activo = 1 FOR NO KEY UPDATE`, [insumoId]);
-        if (!insumo) throw new Error('Insumo no encontrado.');
+        const insumo = await bloquearInsumo(insumoId);
         const entrada = await resolverCantidadBase(insumoId, cantidadComprada, presentacion);
         const cantValidada = entrada.cantidad;
-
-        const stockAnterior = Math.max(0, Number(insumo.stock_actual || 0));
-        const cppAnterior = Number(insumo.costo_por_unidad || 0);
-        const valorAnterior = stockAnterior * cppAnterior;
-        const nuevoStock = Number((Number(insumo.stock_actual || 0) + cantValidada).toFixed(4));
+        const cppAnterior = insumo.costo_por_unidad;
+        const {
+            stockAnterior, nuevoStock, costoUnitarioCompra: costoUnitCompra, costoPromedioResultante: cppResultante
+        } = calcularCostoPromedioPonderado({
+            stockActual: insumo.stock_actual, costoActual: cppAnterior,
+            cantidadComprada: cantValidada, costoTotalCompra: costoValidado, decimales: 6
+        });
         let fechaActual = null;
         try {
             fechaActual = validarFormatoFechaYYYYMMDD(insumo.fecha_vencimiento);
@@ -120,14 +134,7 @@ async function registrarCompraInsumo(insumoId, cantidadComprada, costoTotalCompr
             // Una fecha histórica mal formada no debe bloquear la compra.
         }
         const fechaResultante = !fechaDeclarada ? fechaActual
-            : (stockAnterior === 0 || !fechaActual ? fechaDeclarada : (fechaActual < fechaDeclarada ? fechaActual : fechaDeclarada));
-
-        // Fórmula de Costo Promedio Ponderado (NIC 2) con precisión de 6 decimales para unidades métricas (g / ml)
-        const nuevoCostoUnitario = nuevoStock > 0
-            ? (valorAnterior + costoValidado) / (stockAnterior + cantValidada)
-            : (costoValidado / cantValidada);
-        const cppResultante = Number(nuevoCostoUnitario.toFixed(6));
-        const costoUnitCompra = Number((costoValidado / cantValidada).toFixed(6));
+            : (stockAnterior <= 0 || !fechaActual ? fechaDeclarada : (fechaActual < fechaDeclarada ? fechaActual : fechaDeclarada));
 
         await runQuery(
             `UPDATE insumos SET stock_actual = $1, costo_por_unidad = $2, fecha_vencimiento = $3 WHERE id = $4`,
@@ -222,16 +229,19 @@ async function corregirCompraInsumo({ insumoId, compraId, cantidadNueva, costoNu
     const motivoLimpio = String(motivo || '').trim();
     if (!Number.isSafeInteger(id) || id <= 0 || !Number.isSafeInteger(compra) || compra <= 0) throw new Error('Insumo o compra inválidos.');
     if (motivoLimpio.length < 3) throw new Error('Debes indicar el motivo de la corrección (mínimo 3 caracteres).');
-    const cantidadNuevaValidada = Number(numeroPositivo(cantidadNueva, 'La nueva cantidad').toFixed(4));
-    if (cantidadNuevaValidada <= 0) throw new Error('La cantidad corregida debe ser mayor a cero; no se admiten anulaciones con esta operación.');
-    const costoNuevoValidado = redondear2(numeroNoNegativo(costoNuevo, 'El nuevo costo total'));
+    const cantidadNuevaValidada = validarCantidadBase(cantidadNueva, 'La nueva cantidad');
+    const costoNuevoValidado = centavosABolivianos(bolivianosACentavos(costoNuevo));
 
     return enTransaccion(async () => {
-        const insumo = await getQuery('SELECT id, nombre, stock_actual, costo_por_unidad FROM insumos WHERE id = $1 AND activo = 1 FOR NO KEY UPDATE', [id]);
-        if (!insumo) throw new Error('Insumo no encontrado.');
-        const original = await getQuery("SELECT * FROM movimientos_insumos WHERE id = $1 AND insumo_id = $2 AND tipo = 'compra' FOR UPDATE", [compra, id]);
+        const insumo = await bloquearInsumo(id);
+        const original = await getQuery(
+            `SELECT cantidad::text AS cantidad, stock_antes::text AS stock_antes, cpp_antes::text::numeric::text AS cpp_antes,
+                    presentacion_id, nombre_presentacion_snapshot, cantidad_presentaciones::text AS cantidad_presentaciones,
+                    proveedor_nombre, proveedor_nit, nro_factura_compra, tipo_compra
+             FROM movimientos_insumos WHERE id = $1 AND insumo_id = $2 AND tipo = 'compra' FOR UPDATE`, [compra, id]
+        );
         if (!original) throw new Error('La compra no existe para este insumo.');
-        if (original.stock_antes === null || original.cpp_antes === null) throw new Error('Esta compra no tiene el snapshot de CPP requerido y no puede corregirse automáticamente.');
+        if (original.stock_antes == null || original.cpp_antes == null) throw new Error('Esta compra no tiene el snapshot de CPP requerido y no puede corregirse automáticamente.');
 
         const reemplazoPrevio = await getQuery("SELECT id FROM movimientos_insumos WHERE tipo = 'compra' AND movimiento_origen_id = $1 LIMIT 1", [compra]);
         if (reemplazoPrevio) throw new Error('Esta compra ya fue corregida; selecciona su reemplazo vigente en el Kardex.');
@@ -244,29 +254,29 @@ async function corregirCompraInsumo({ insumoId, compraId, cantidadNueva, costoNu
         );
         if (posterior) throw new Error('No se puede corregir: existe una compra o ajuste de costo posterior. Corrige el costo manualmente con un ajuste motivado.');
 
-        const cantidadOriginal = Number(original.cantidad);
-        const stockActual = Number(insumo.stock_actual);
-        const deltaCantidad = Number((cantidadNuevaValidada - cantidadOriginal).toFixed(4));
+        const cantidadOriginal = validarCantidadBase(original.cantidad, 'La cantidad original');
+        const stockActual = insumo.stock_actual;
+        const deltaCantidad = sumarCantidades(cantidadNuevaValidada, -cantidadOriginal);
         if (deltaCantidad < 0 && stockActual < -deltaCantidad) {
             throw new Error(`Stock insuficiente para reducir la compra: se necesitan ${-deltaCantidad} y quedan ${stockActual}.`);
         }
-        const stockFinal = Number((stockActual + deltaCantidad).toFixed(4));
+        const stockFinal = sumarCantidades(stockActual, deltaCantidad);
         if (stockFinal < 0) throw new Error('La corrección dejaría el stock en negativo.');
-        const stockAntes = Number(original.stock_antes);
-        const cppAntes = Number(original.cpp_antes);
-        const denominador = Number((stockAntes + cantidadNuevaValidada).toFixed(4));
-        if (denominador <= 0) throw new Error('La corrección no puede reconstruir el CPP con saldo previo y compra iguales a cero.');
-        const cppFinal = Number(((stockAntes * cppAntes + costoNuevoValidado) / denominador).toFixed(6));
-        const cppProvisional = Number(insumo.costo_por_unidad || 0);
-        const cantidadUnitNueva = Number((costoNuevoValidado / cantidadNuevaValidada).toFixed(6));
-        const stockIntermedio = Number((stockActual + cantidadNuevaValidada).toFixed(4));
+
+        // La foto previa determina el promedio. Las salidas posteriores ya están en el saldo actual.
+        const cppAntes = validarCostoInsumo(original.cpp_antes);
+        const {
+            stockAnterior: stockAntes, costoPromedioResultante: cppFinal, costoUnitarioCompra: costoUnitarioNuevo
+        } = calcularCostoPromedioPonderado({
+            stockActual: original.stock_antes, costoActual: cppAntes,
+            cantidadComprada: cantidadNuevaValidada, costoTotalCompra: costoNuevoValidado, decimales: 6
+        });
+        const cppProvisional = insumo.costo_por_unidad;
+        const stockIntermedio = sumarCantidades(stockActual, cantidadNuevaValidada);
+        const montoReverso = valorarReversoCompra(cantidadOriginal, cantidadNuevaValidada, costoNuevoValidado);
         const usuario = usuarioId ? Number(usuarioId) : null;
-        const presentacion = original.presentacion_id ? {
-            id: original.presentacion_id,
-            nombre: original.nombre_presentacion_snapshot,
-            cantidad: original.cantidad_presentaciones,
-            factor: original.factor_base_snapshot
-        } : null;
+        const envases = original.presentacion_id ? validarEnvases(original.cantidad_presentaciones) : null;
+        const factor = envases ? calcularFactorBase(cantidadNuevaValidada, envases) : null;
 
         const reemplazo = await getQuery(
             `INSERT INTO movimientos_insumos (
@@ -278,20 +288,19 @@ async function corregirCompraInsumo({ insumoId, compraId, cantidadNueva, costoNu
                 nombre_presentacion_snapshot, movimiento_origen_id
              ) VALUES ($1,$2,'compra',$3,$4,$5,$6,$7,$8,$9,$10,0,'','0',$11,$12,$13,$14,$15,$16,$17,$18,$19)
              RETURNING id`,
-            [id, usuario, cantidadNuevaValidada, stockIntermedio, cantidadUnitNueva, cppProvisional,
+            [id, usuario, cantidadNuevaValidada, stockIntermedio, costoUnitarioNuevo, cppProvisional,
                 `Corrección interna de compra #${compra}: ${motivoLimpio}`, original.proveedor_nombre,
                 original.proveedor_nit, original.nro_factura_compra, original.tipo_compra,
-                costoNuevoValidado, stockAntes, cppAntes, presentacion?.id || null,
-                presentacion?.cantidad || null, presentacion?.factor || null,
-                presentacion?.nombre || null, compra]
+                costoNuevoValidado, stockAntes, cppAntes, original.presentacion_id, envases, factor,
+                original.nombre_presentacion_snapshot, compra]
         );
         await runQuery(
             `INSERT INTO movimientos_insumos (
                 insumo_id, usuario_id, tipo, cantidad, stock_resultante, costo_unitario,
                 costo_promedio_resultante, monto_total_compra, motivo, movimiento_origen_id
              ) VALUES ($1,$2,'reverso_compra',$3,$4,$5,$6,$7,$8,$9)`,
-            [id, usuario, -cantidadOriginal, stockFinal, cantidadUnitNueva, cppFinal,
-                redondear2(-cantidadOriginal * cantidadUnitNueva), `Reverso de compra reemplazada #${compra}: ${motivoLimpio}`, reemplazo.id]
+            [id, usuario, -cantidadOriginal, stockFinal, costoUnitarioNuevo, cppFinal,
+                montoReverso, `Reverso de compra reemplazada #${compra}: ${motivoLimpio}`, reemplazo.id]
         );
         await runQuery('UPDATE insumos SET stock_actual = $1, costo_por_unidad = $2 WHERE id = $3', [stockFinal, cppFinal, id]);
 
@@ -308,23 +317,20 @@ async function registrarMermaInsumo(insumoId, cantidadPerdida, motivo, usuarioId
     }
 
     return await enTransaccion(async () => {
-        const insumo = await getQuery(`SELECT * FROM insumos WHERE id = $1 AND activo = 1 FOR NO KEY UPDATE`, [insumoId]);
-        if (!insumo) throw new Error('Insumo no encontrado.');
+        const insumo = await bloquearInsumo(insumoId);
         const salida = await resolverCantidadBase(insumoId, cantidadPerdida, presentacion);
         const cantValidada = salida.cantidad;
+        const nuevoStock = sumarCantidades(insumo.stock_actual, -cantValidada);
+        const costoCpp = insumo.costo_por_unidad;
+        const costoPerdida = valorarCantidad(cantValidada, costoCpp);
 
         const r = await runQuery(
-            `UPDATE insumos SET stock_actual = ${redondearSql('stock_actual - $1', 4)} WHERE id = $2 AND stock_actual >= $3`,
-            [cantValidada, insumoId, cantValidada]
+            'UPDATE insumos SET stock_actual = $1 WHERE id = $2 AND stock_actual >= $3',
+            [nuevoStock, insumoId, cantValidada]
         );
         if (r.changes === 0) {
             throw new Error(`Stock insuficiente para descontar ${cantValidada} ${insumo.unidad_medida} de ${insumo.nombre}. Stock actual: ${insumo.stock_actual}`);
         }
-
-        const insumoActualizado = await getQuery(`SELECT stock_actual, costo_por_unidad FROM insumos WHERE id = $1`, [insumoId]);
-        const nuevoStock = insumoActualizado ? Number(insumoActualizado.stock_actual) : Number((insumo.stock_actual - cantValidada).toFixed(4));
-        const costoCpp = Number(insumoActualizado?.costo_por_unidad ?? insumo.costo_por_unidad ?? 0);
-        const costoPerdida = redondear2(cantValidada * costoCpp);
 
         await runQuery(
             `INSERT INTO movimientos_insumos (
@@ -362,34 +368,24 @@ async function registrarMermaInsumo(insumoId, cantidadPerdida, motivo, usuarioId
 async function ajustarStockPorConteo(insumoId, { presentacionId = null, envasesCerrados = 0, sueltosBase = 0, motivo } = {}, usuarioId = null) {
     const motivoLimpio = String(motivo || '').trim();
     if (motivoLimpio.length < 3) throw new Error('El conteo requiere un motivo de al menos 3 caracteres.');
-    const envases = numeroNoNegativo(envasesCerrados, 'Los envases cerrados');
-    if (!Number.isSafeInteger(envases)) throw new Error('Los envases cerrados deben ser un número entero.');
-    const sueltos = numeroNoNegativo(sueltosBase, 'La cantidad suelta');
-    const sueltosRedondeados = Number(sueltos.toFixed(4));
-    if (Math.abs(sueltos - sueltosRedondeados) > 0.0000001) {
-        throw new Error('La cantidad suelta admite hasta cuatro decimales.');
-    }
+    const envases = validarEnvases(envasesCerrados, true);
+    const sueltos = validarCantidadBase(sueltosBase, 'La cantidad suelta', 0);
     if (envases > 0 && !presentacionId) throw new Error('Selecciona una presentación para contar envases cerrados.');
 
     return enTransaccion(async () => {
-        const insumo = await getQuery('SELECT id, nombre, unidad_medida, stock_actual, costo_por_unidad FROM insumos WHERE id = $1 AND activo = 1 FOR NO KEY UPDATE', [insumoId]);
-        if (!insumo) throw new Error('Insumo no encontrado.');
+        const insumo = await bloquearInsumo(insumoId);
         let presentacion = null;
         if (presentacionId) {
             presentacion = await getQuery(
-                'SELECT id, nombre, cantidad_base FROM presentaciones_stock WHERE id = $1 AND insumo_id = $2 AND activo = 1 FOR SHARE',
+                'SELECT id, nombre, cantidad_base::text AS cantidad_base FROM presentaciones_stock WHERE id = $1 AND insumo_id = $2 AND activo = 1 FOR SHARE',
                 [presentacionId, insumoId]
             );
             if (!presentacion) throw new Error('La presentación no pertenece al insumo seleccionado o está inactiva.');
         }
-        const factor = presentacion ? Number(presentacion.cantidad_base) : 0;
-        const totalSinRedondear = envases * factor + sueltosRedondeados;
-        const conteoBase = Number(totalSinRedondear.toFixed(4));
-        if (!Number.isFinite(conteoBase) || Math.abs(totalSinRedondear - conteoBase) > 0.0000001) {
-            throw new Error('El conteo excede la precisión de cuatro decimales.');
-        }
-        const stockAnterior = Number(insumo.stock_actual);
-        const delta = Number((conteoBase - stockAnterior).toFixed(4));
+        const factor = presentacion ? validarCantidadBase(presentacion.cantidad_base, 'El contenido nominal') : 0;
+        const conteoBase = calcularCantidadBase(envases, factor, sueltos);
+        const stockAnterior = insumo.stock_actual;
+        const delta = sumarCantidades(conteoBase, -stockAnterior);
         if (delta === 0) return { insumoId: Number(insumoId), stockAnterior, conteoBase, diferencia: 0, sinCambio: true };
 
         const actualizado = await runQuery(
@@ -397,7 +393,7 @@ async function ajustarStockPorConteo(insumoId, { presentacionId = null, envasesC
             [conteoBase, insumoId, delta < 0 ? -delta : 0]
         );
         if (actualizado.changes !== 1) throw new Error('El stock cambió durante el conteo; vuelve a intentarlo.');
-        const cpp = Number(insumo.costo_por_unidad || 0);
+        const cpp = insumo.costo_por_unidad;
         await runQuery(
             `INSERT INTO movimientos_insumos (
                 insumo_id, usuario_id, tipo, cantidad, stock_resultante,
@@ -406,8 +402,8 @@ async function ajustarStockPorConteo(insumoId, { presentacionId = null, envasesC
                 conteo_sueltos_base, conteo_factor_base_snapshot
              ) VALUES ($1, $2, 'ajuste', $3, $4, $5, $5, $6, $7, $8, $9, $10, $11, $12)`,
             [insumoId, usuarioId ? Number(usuarioId) : null, delta, conteoBase, cpp,
-                redondear2(delta * cpp), motivoLimpio, presentacion?.id || null,
-                presentacion?.nombre || null, envases, sueltosRedondeados,
+                valorarCantidad(delta, cpp), motivoLimpio, presentacion?.id || null,
+                presentacion?.nombre || null, envases, sueltos,
                 presentacion ? factor : null]
         );
         return { insumoId: Number(insumoId), stockAnterior, conteoBase, diferencia: delta, sinCambio: false };
@@ -421,19 +417,19 @@ async function verificarIntegridadKardexInsumos() {
         `SELECT i.id as insumo_id,
                 i.nombre,
                 i.unidad_medida,
-                ${redondearSql('COALESCE(i.stock_actual, 0)', 4)} as stock_insumo,
-                ${redondearSql(`COALESCE((
+                ROUND(COALESCE(i.stock_actual::text::numeric, 0), 4)::text as stock_insumo,
+                ROUND(COALESCE((
                     SELECT SUM(CASE
-                        WHEN mi.tipo IN ('inventario_inicial', 'compra', 'reingreso_anulacion', 'reverso_compra') THEN mi.cantidad
-                        WHEN mi.tipo IN ('consumo_venta', 'merma') THEN -mi.cantidad
-                        WHEN mi.tipo = 'ajuste' THEN mi.cantidad
+                        WHEN mi.tipo IN ('inventario_inicial', 'compra', 'reingreso_anulacion', 'reverso_compra', 'ajuste')
+                            THEN mi.cantidad::text::numeric
+                        WHEN mi.tipo IN ('consumo_venta', 'merma') THEN -mi.cantidad::text::numeric
                         ELSE 0
                     END)
                     FROM movimientos_insumos mi
                     WHERE mi.insumo_id = i.id
-                ), 0)`, 4)} as saldo_calculado_kardex,
+                ), 0), 4)::text as saldo_calculado_kardex,
                 (
-                    SELECT mi2.stock_resultante
+                    SELECT ROUND(mi2.stock_resultante::text::numeric, 4)::text
                     FROM movimientos_insumos mi2
                     WHERE mi2.insumo_id = i.id
                     ORDER BY mi2.id DESC
@@ -450,14 +446,11 @@ async function verificarIntegridadKardexInsumos() {
     );
 
     const detalles = filas.map((f) => {
-        const stockIns = Number(f.stock_insumo || 0);
-        const saldoCalc = Number(f.saldo_calculado_kardex || 0);
-        const ultResult = f.ultimo_stock_resultante !== null && f.ultimo_stock_resultante !== undefined
-            ? Number(f.ultimo_stock_resultante)
-            : 0;
-        const difCalculado = Number((stockIns - saldoCalc).toFixed(4));
-        const difUltimo = Number((stockIns - ultResult).toFixed(4));
-        const cuadra = Math.abs(difCalculado) < 0.001 && Math.abs(difUltimo) < 0.001;
+        const stockIns = leerSaldo(f.stock_insumo, 'El stock actual');
+        const saldoCalc = leerSaldo(f.saldo_calculado_kardex, 'El saldo del Kardex');
+        const ultResult = leerSaldo(f.ultimo_stock_resultante ?? 0, 'El último saldo');
+        const difCalculado = sumarCantidades(stockIns, -saldoCalc);
+        const cuadra = difCalculado === 0 && stockIns === ultResult;
         return {
             insumoId: f.insumo_id,
             nombre: f.nombre,
@@ -520,8 +513,8 @@ async function obtenerKardexDetallado({ insumoId = null, desde = null, hasta = n
                     mi.conteo_factor_base_snapshot,
                     mi.stock_resultante,
                     mi.costo_unitario,
-                    COALESCE(NULLIF(mi.costo_promedio_resultante, 0), mi.costo_unitario, i.costo_por_unidad, 0) as costo_promedio_resultante,
-                    COALESCE(mi.monto_total_compra, ${redondearSql('mi.cantidad * mi.costo_unitario', 2)}) as monto_total,
+                    COALESCE(mi.costo_promedio_resultante, mi.costo_unitario, i.costo_por_unidad, 0) as costo_promedio_resultante,
+                    COALESCE(mi.monto_total_compra, ROUND(mi.cantidad::text::numeric * mi.costo_unitario::text::numeric, 2)) as monto_total,
                     COALESCE(mi.proveedor_nombre, '') as proveedor_nombre,
                     COALESCE(mi.nro_factura_compra, '') as nro_factura_compra,
                     COALESCE(mi.nro_autorizacion_cuf, '') as nro_autorizacion_cuf,
@@ -603,10 +596,7 @@ async function actualizarInsumo(insumoId, datos = {}, usuarioId = null) {
     }
 
     return await enTransaccion(async () => {
-        const insumoActual = await getQuery(`SELECT * FROM insumos WHERE id = $1 AND activo = 1 FOR NO KEY UPDATE`, [id]);
-        if (!insumoActual) {
-            throw new Error('Insumo no encontrado o inactivo.');
-        }
+        const insumoActual = await bloquearInsumo(id);
 
         const nombreFinal = datos.nombre !== undefined ? String(datos.nombre).trim() : insumoActual.nombre;
         if (!nombreFinal) {
@@ -622,7 +612,7 @@ async function actualizarInsumo(insumoId, datos = {}, usuarioId = null) {
 
         const stockSeguridadInput = datos.stock_seguridad !== undefined ? datos.stock_seguridad : datos.stockSeguridad;
         const stockSeguridadFinal = stockSeguridadInput !== undefined
-            ? Number(numeroNoNegativo(stockSeguridadInput, 'El stock de seguridad').toFixed(4))
+            ? validarCantidadBase(stockSeguridadInput, 'El stock de seguridad', 0)
             : Number(insumoActual.stock_seguridad || 0);
 
         const tiempoEntregaInput = datos.tiempo_entrega_dias !== undefined ? datos.tiempo_entrega_dias : datos.tiempoEntregaDias;
@@ -649,18 +639,16 @@ async function actualizarInsumo(insumoId, datos = {}, usuarioId = null) {
                 ? datos.costoPorUnidad
                 : (datos.nuevoCosto !== undefined ? datos.nuevoCosto : (datos.ajusteCosto !== undefined ? datos.ajusteCosto : undefined)));
 
-        const hayAjusteStock = stockAjusteInput !== undefined && Number(stockAjusteInput) !== Number(insumoActual.stock_actual);
-        const hayAjusteCosto = costoAjusteInput !== undefined && Number(costoAjusteInput) !== Number(insumoActual.costo_por_unidad);
+        const nuevoStock = stockAjusteInput !== undefined
+            ? leerSaldo(stockAjusteInput, 'El stock del insumo')
+            : insumoActual.stock_actual;
+        const nuevoCosto = costoAjusteInput !== undefined
+            ? validarCostoInsumo(costoAjusteInput)
+            : insumoActual.costo_por_unidad;
 
-        if (hayAjusteStock || hayAjusteCosto) {
-            const nuevoStock = stockAjusteInput !== undefined
-                ? Number(numeroNoNegativo(stockAjusteInput, 'El stock del insumo').toFixed(4))
-                : Number(insumoActual.stock_actual || 0);
-            const nuevoCosto = costoAjusteInput !== undefined
-                ? Number(numeroNoNegativo(costoAjusteInput, 'El costo por unidad del insumo').toFixed(6))
-                : Number(insumoActual.costo_por_unidad || 0);
-
-            const diferenciaStock = Number((nuevoStock - Number(insumoActual.stock_actual || 0)).toFixed(4));
+        if (nuevoStock !== insumoActual.stock_actual || nuevoCosto !== insumoActual.costo_por_unidad) {
+            if (stockAjusteInput !== undefined && nuevoStock < 0) throw new Error('El stock del insumo no admite negativos.');
+            const diferenciaStock = sumarCantidades(nuevoStock, -insumoActual.stock_actual);
             const motivoAjuste = datos.motivo || datos.motivoAjuste || `Ajuste de calibración (Stock: ${insumoActual.stock_actual} -> ${nuevoStock}, Costo: ${insumoActual.costo_por_unidad} -> ${nuevoCosto})`;
 
             await runQuery(
@@ -683,7 +671,7 @@ async function actualizarInsumo(insumoId, datos = {}, usuarioId = null) {
                     nuevoStock,
                     nuevoCosto,
                     nuevoCosto,
-                    redondear2(nuevoStock * nuevoCosto),
+                    valorarCantidad(nuevoStock, nuevoCosto),
                     motivoAjuste
                 ]
             );

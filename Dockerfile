@@ -17,7 +17,36 @@ ENV NEXT_STANDALONE=false
 RUN --mount=type=cache,target=/app/.next/cache npm run build
 
 # Usar la misma versión de Alpine y musl que las dependencias nativas.
-FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS runner
+FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS alpine
+
+# Conservar los parches y la configuración de Alpine al desactivar solo wget.
+FROM alpine AS busybox-build
+ADD --checksum=sha256:7e3958c013c9013a99a91a1439878f03f74a50da126b5bba16370a9c4b2b20cb \
+    https://codeload.github.com/alpinelinux/aports/tar.gz/e46a92982a211e1b2266ec55590419b7d032dbc7 /tmp/aports.tar.gz
+WORKDIR /ports/main/busybox
+RUN apk add --no-cache alpine-sdk linux-headers openssl-dev perl utmps-dev utmps-static \
+    && tar -xzf /tmp/aports.tar.gz --strip-components=3 -C . \
+        aports-e46a92982a211e1b2266ec55590419b7d032dbc7/main/busybox \
+    && abuild -F fetch verify unpack prepare \
+    && cd src/build-dynamic \
+    && sed 's/^CONFIG_WGET=y$/# CONFIG_WGET is not set/' ../busyboxconfig > .config \
+    && make -C ../busybox-1.37.0 O="$PWD" oldconfig </dev/null \
+    && make -j4 CONFIG_EXTRA_CFLAGS="$(pkg-config --cflags --static libutmps)" \
+        CONFIG_EXTRA_LDLIBS="$(pkg-config --libs --static libutmps)" \
+    && install -m755 busybox /tmp/busybox
+
+FROM alpine AS runtime-os
+RUN apk upgrade --no-cache \
+    && apk add --no-cache 'busybox=1.37.0-r34' ca-certificates libstdc++ postgresql16-client tzdata utmps-libs \
+    && addgroup -g 1000 node \
+    && adduser -D -u 1000 -G node node
+COPY --from=busybox-build /tmp/busybox /bin/busybox
+RUN rm -f /usr/bin/wget \
+    && busybox --list-path > /etc/busybox-paths.d/busybox
+
+# Copiar el sistema final sin publicar las capas que contenían el wget original.
+FROM scratch AS runner
+COPY --from=runtime-os / /
 
 WORKDIR /app
 
@@ -26,11 +55,6 @@ ENV NEXT_TELEMETRY_DISABLED=1
 ENV PORT=3000
 ENV HOSTNAME=0.0.0.0
 ENV PG_SSL_CA=/etc/ssl/certs/rds-global-bundle.pem
-
-RUN apk upgrade --no-cache \
-    && apk add --no-cache ca-certificates libstdc++ postgresql16-client tzdata \
-    && addgroup -g 1000 node \
-    && adduser -D -u 1000 -G node node
 
 COPY --from=base /usr/local/bin/node /usr/local/bin/node
 
@@ -58,7 +82,9 @@ USER node
 RUN node -p "'Node.js ' + process.version + ', Next.js ' + require('next/package.json').version" \
     && node -e "require('sharp')" \
     && pg_dump --version && pg_restore --version \
-    && test -s "$PG_SSL_CA"
+    && test -s "$PG_SSL_CA" \
+    && test -z "$(command -v wget)" \
+    && test "$(busybox wget --help 2>&1 || true)" = "wget: applet not found"
 
 EXPOSE 3000
 

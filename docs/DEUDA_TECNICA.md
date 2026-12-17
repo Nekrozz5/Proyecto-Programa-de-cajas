@@ -5,42 +5,48 @@ problema. La cobertura que se puede ejecutar en el checkout está en [Pruebas](P
 
 ## Aritmética monetaria con Number
 
-- **Problema e impacto.** El cierre de caja, el total neto, el vuelto y el
-  prorrateo pasan por aritmética de punto flotante en JavaScript. Un error de
-  redondeo podría afectar la conciliación entre venta, pagos y reportes.
-- **Evidencia y estado.** El comportamiento sigue en
-  [cajas](../server/repositories/cajas.repo.js),
-  [ventas](../server/repositories/ventas.repo.js) y
-  [prorrateo](../server/domain/costos.js). El registro anterior documenta
-  cero discrepancias en 1,1 millones de casos generados de cierre, neto y
-  vuelto con entradas de dos decimales.
-- **Decisión pendiente.** Evaluar una representación monetaria precisa y
-  especificar el redondeo y la compatibilidad de los datos históricos.
+- **Cobro.** El cliente y el servidor liquidan subtotal, descuento, neto,
+  pagos y vuelto en centavos. Las porciones informadas deben coincidir con
+  el cálculo. La validación rechaza el neto cero antes de la escritura.
+  PostgreSQL conserva `movimientos_pagos_monto_ck`, que exige `monto > 0`.
+  La gratuidad y la edición de cantidades fraccionarias por teclado
+  siguen fuera del cobro ordinario. [Caso con líneas fraccionarias](../tests/integration/postgres-operacion.test.js#L348)
+- **Arqueo.** El repositorio opera con centavos y lee los agregados SQL como
+  texto. El formulario aún convierte montos a `Number` antes de enviarlos.
+  En históricos incompletos el resumen usa la cabecera como respaldo y el
+  cierre toma el desglose registrado. Sigue pendiente conciliar diferencias
+  entre ambas fuentes. [Cajas](../server/repositories/cajas.repo.js)
 
 ## Residuo del prorrateo
 
-- **Problema e impacto.** El residuo se asigna a la última línea. Esto puede
-  producir un descuento negativo en esa línea aunque el total del ticket cuadre.
-- **Evidencia y estado.** Se registraron 5 casos entre 100 000 tickets
-  generados con líneas desde un centavo y descuentos de hasta el 100 % del
-  bruto. Un descuento de 2 centavos sobre líneas de 2, 2, 2 y 1 centavos da
-  descuentos de 1, 1, 1 y −1 centavos. La
-  [prueba de caracterización](../tests/unit/costos-prorrateo.test.js) conserva
-  ese caso. El límite del cajero se documenta en [Reglas de negocio](REGLAS_NEGOCIO.md#pagos-importes-y-anulaciones).
-- **Decisión pendiente.** Definir cómo distribuir los centavos manteniendo el
-  total de la venta y evitando descuentos negativos por línea.
+- **Defecto corregido.** Asignar el residuo a la última línea podía darle un
+  descuento negativo. Dos centavos sobre líneas de 2, 2, 2 y 1 centavos se
+  distribuían como 1, 1, 1 y −1. El turno y Excel comparten ahora el reparto
+  por restos mayores con desempate por `detalle_id` ascendente, que asigna
+  1, 1, 0 y 0 en ese caso. [Pruebas del reparto](../tests/unit/costos-prorrateo.test.js)
+- **Cobertura residual.** Los tickets inconsistentes conservan sus cabeceras
+  y se excluyen del desglose por producto con aviso en servidor. El desglose
+  puede quedar por debajo del total de cabecera y las exportaciones actuales
+  carecen de un indicador de cobertura o versión del reparto.
+  [Regla de informes históricos](REGLAS_NEGOCIO.md#pagos-importes-y-anulaciones)
 
 ## Escala monetaria y cantidad
 
-- **Problema e impacto.** El detalle de venta combina precios, costos y
-  subtotales `NUMERIC` sin escala fija con cantidades `DOUBLE PRECISION`. La
-  precisión de entrada y la de almacenamiento pueden diferir.
-- **Evidencia y estado.** El esquema está en las
-  [migraciones del tenant](../database/migraciones-tenant.js). La función
-  `agruparItemsVenta` acepta cantidades positivas fraccionarias y redondea el
-  agrupado a cuatro decimales. [Dominio de consumo](../server/domain/consumo.js)
-- **Decisión pendiente.** Fijar escalas de importe y cantidad y definir la
-  compatibilidad con datos y reportes existentes.
+- **Validación de aplicación.** Inventario y consumo aplican cuatro decimales
+  a cantidades y factores, seis al CPP y cuatro al costo unitario congelado
+  de producto. Las rutas exactas exigen un entero escalado seguro y una vuelta
+  exacta a la representación pública. El CMV se liquida por ticket y su
+  reparto conserva ese total en Excel y el turno. Hay conversiones previas
+  a `Number` en el parser general, en la disponibilidad estimada del catálogo
+  y en otras lecturas de reportes. Los valores fuera de escala pueden
+  impedir una operación y los decimales perdidos antes de validar son
+  irrecuperables. [Reglas de inventario y reportes](REGLAS_NEGOCIO.md#inventario-y-catálogo)
+- **Almacenamiento.** PostgreSQL conserva `DOUBLE PRECISION` para la cantidad
+  de venta, el saldo de insumo y el saldo resultante del Kardex. Precio, costo
+  y subtotal del detalle y CPP del insumo usan `NUMERIC` sin escala fija.
+  `movimientos_insumos.stock_antes` es `NUMERIC(18,4)` y admite signo.
+  Queda pendiente evaluar restricciones de escala en el esquema y su
+  compatibilidad con registros existentes. [Migraciones del tenant](../database/migraciones-tenant.js)
 
 ## PIN mínimo de cajero
 

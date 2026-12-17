@@ -8,7 +8,7 @@ const test = base.extend({
   baseURL: async ({ escenario }, use) => {
     await use(`http://${escenarios[escenario]}.localhost:${process.env.POS_E2E_BOUND_PORT}`);
   },
-  consultar: async ({ escenario }, use) => {
+  poolComercial: async ({ escenario }, use) => {
     const url = JSON.parse(process.env.TENANT_DATABASE_URLS_JSON)[escenarios[escenario]];
     if (!/^\/pos_f3_[a-f0-9]{20}_\d+$/.test(new URL(url).pathname)) {
       throw new Error('La comprobación comercial requiere una base temporal del fixture.');
@@ -21,10 +21,19 @@ const test = base.extend({
       options: '-c default_transaction_read_only=on',
     });
     try {
-      await use(async (sql, params) => (await pool.query(sql, params)).rows);
+      await use(pool);
     } finally {
       await pool.end();
     }
+  },
+  consultar: async ({ poolComercial }, use) => {
+    await use(async (sql, params) => (await poolComercial.query(sql, params)).rows);
+  },
+  fijarPrecio: async ({ poolComercial }, use) => {
+    await use(({ nombre }, precio) => prepararEnBaseComercial(poolComercial, async cliente => {
+      const resultado = await cliente.query('UPDATE productos SET precio = $1 WHERE nombre = $2', [precio, nombre]);
+      expect(resultado.rowCount).toBe(1);
+    }));
   },
   paginaAdmin: async ({ browser, baseURL }, use) => {
     const contexto = await browser.newContext({ baseURL, acceptDownloads: true });
@@ -51,14 +60,30 @@ const test = base.extend({
   },
 });
 
-async function iniciarCajero(page, playwright, baseURL) {
+async function prepararEnBaseComercial(pool, preparar) {
+  const cliente = await pool.connect();
+  try {
+    await cliente.query('BEGIN READ WRITE');
+    await preparar(cliente);
+    await cliente.query('COMMIT');
+  } catch (error) {
+    await cliente.query('ROLLBACK');
+    throw error;
+  } finally {
+    cliente.release();
+  }
+}
+
+async function iniciarCajero(page, playwright, baseURL, {
+  operador = 'Cajero E2E', terminal = 'Terminal Comercial E2E',
+} = {}) {
   const [arranque] = await Promise.all([
     page.waitForResponse((respuesta) => new URL(respuesta.url()).pathname === '/api/caja'),
     page.goto('/caja/pos'),
   ]);
   expect(arranque.status(), 'Respuesta inicial de /api/caja').toBe(200);
   const datos = await arranque.json();
-  expect(datos.usuarios).toContainEqual(expect.objectContaining({ nombre: 'Cajero E2E' }));
+  expect(datos.usuarios).toContainEqual(expect.objectContaining({ nombre: operador }));
   await expect(page.getByText('Iniciar Sesión en Caja', { exact: true })).toBeVisible({ timeout: 20_000 });
   const url = new URL(baseURL);
   const host = url.host;
@@ -79,10 +104,10 @@ async function iniciarCajero(page, playwright, baseURL) {
 
   await page.getByRole('button', { name: 'Emparejar terminal' }).click();
   await page.getByLabel('Código de emparejamiento').fill(codigo);
-  await page.getByLabel('Nombre de la terminal').fill('Terminal Comercial E2E');
+  await page.getByLabel('Nombre de la terminal').fill(terminal);
   await page.getByRole('button', { name: 'Activar terminal' }).click();
   await expect(page.getByText('Terminal emparejada y lista para iniciar sesión.')).toBeVisible();
-  await page.getByLabel('Selecciona tu Usuario').selectOption({ label: 'Cajero E2E' }, { timeout: 5000 });
+  await page.getByLabel('Selecciona tu Usuario').selectOption({ label: operador }, { timeout: 5000 });
   await page.getByLabel('PIN / Contraseña').fill(process.env.POS_E2E_PIN);
   await page.getByRole('button', { name: 'Ingresar a Caja' }).click();
   await expect(page.getByText('Estado: Sin Turno Abierto', { exact: true })).toBeVisible();
@@ -194,6 +219,7 @@ async function apiNavegador(page, ruta, opciones) {
 }
 
 module.exports = {
-  test, expect, productos, iniciarAdmin, elegirProducto, abrirCobro, confirmarVenta, vender,
+  test, expect, estacion, productos, iniciarCajero, iniciarAdmin, elegirProducto, abrirCobro, confirmarVenta, vender,
   abrirArqueo, cerrarTurno, consultarArqueo, consultarPagos, consultarStock, filaMovimiento, apiNavegador,
+  prepararEnBaseComercial,
 };

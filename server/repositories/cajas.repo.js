@@ -5,7 +5,8 @@
  * Usa transacciones y consultas parametrizadas.
  */
 
-const { runQuery, getQuery, allQuery, enTransaccion, redondear2, numeroNoNegativo } = require('./db');
+const { runQuery, getQuery, allQuery, enTransaccion } = require('./db');
+const { bolivianosACentavos, centavosABolivianos, sumarCentavos, restarCentavos } = require('../../lib/dinero');
 const { obtenerUsuarioPorId, esRolAdministrativo } = require('./auth.repo');
 const { obtenerConfiguracionNegocio } = require('./configuracion.repo');
 const { obtenerDatosReporteExcel } = require('./reportes.repo');
@@ -194,7 +195,7 @@ async function obtenerHistorialCajas(cajaFisicaId = null) {
 }
 
 async function abrirCaja(usuarioId, montoInicial, cajaFisicaId = null) {
-    const montoInicialValidado = redondear2(numeroNoNegativo(montoInicial, 'El monto inicial'));
+    const montoInicialValidado = centavosABolivianos(bolivianosACentavos(montoInicial));
 
     if (usuarioId === null || usuarioId === undefined || usuarioId === '') {
         throw new Error('El usuario que abre la caja es obligatorio.');
@@ -335,13 +336,89 @@ async function reabrirCajaConPermiso(adminId, cajaId, motivo = 'Revisión admini
 // ARQUEO CIEGO Y CIERRE DE CAJA
 // ==========================================
 
+// Las lecturas conservan el respaldo de cabecera para movimientos antiguos.
+// El cierre se basa en pagos registrados. Cada movimiento aporta su importe
+// y su descuento una sola vez, aunque tenga varias filas de pago.
+async function obtenerTotalesTurno(cajaId, fondo, { respaldoCabecera = false } = {}) {
+    const fila = await getQuery(
+        `WITH por_movimiento AS (
+            SELECT m.id, m.monto, m.descuento_total, m.metodo_pago,
+                   CASE
+                       WHEN m.tipo = 'egreso' THEN 'egreso'
+                       WHEN m.categoria_contable = 'aporte_cambio'
+                           OR (m.categoria_contable IS NULL AND (LOWER(m.descripcion) LIKE 'inyección%'
+                                    OR LOWER(m.descripcion) LIKE '[reposición%')) THEN 'aporte'
+                       WHEN m.canal_venta = 'pedidos_ya' OR m.metodo_pago::text = 'pedidos_ya' THEN 'pedidos_ya'
+                       WHEN m.canal_venta = 'yango' OR m.metodo_pago::text = 'yango' THEN 'yango'
+                       WHEN m.canal_venta = 'mototaxi' THEN 'mototaxi'
+                       ELSE 'local'
+                   END AS clase,
+                   COALESCE(SUM(p.monto) FILTER (WHERE p.metodo_pago = 'efectivo'),
+                            CASE WHEN $2 THEN m.monto_efectivo END, 0) AS efectivo,
+                   COALESCE(SUM(p.monto) FILTER (WHERE p.metodo_pago = 'qr'),
+                            CASE WHEN $2 THEN m.monto_qr END, 0) AS qr,
+                   SUM(p.monto) FILTER (WHERE p.metodo_pago = 'pedidos_ya') AS pedidos_ya,
+                   SUM(p.monto) FILTER (WHERE p.metodo_pago = 'yango') AS yango
+            FROM movimientos m
+            LEFT JOIN movimientos_pagos p ON p.movimiento_id = m.id
+            WHERE m.caja_id = $1 AND m.estado = 'completado' AND m.tipo IN ('ingreso', 'egreso')
+              AND ($2 OR p.movimiento_id IS NOT NULL)
+            GROUP BY m.id
+        )
+        SELECT COALESCE(SUM(efectivo) FILTER (WHERE clase IN ('local', 'mototaxi')), 0)::text AS ventas_efectivo,
+               COALESCE(SUM(qr) FILTER (WHERE clase IN ('local', 'mototaxi')), 0)::text AS ventas_qr,
+               COALESCE(SUM(monto) FILTER (WHERE clase = 'local'), 0)::text AS ventas_locales,
+               COALESCE(SUM(monto) FILTER (WHERE clase = 'mototaxi'), 0)::text AS ventas_mototaxi,
+               COALESCE(SUM(COALESCE(pedidos_ya, monto)) FILTER (WHERE clase = 'pedidos_ya'), 0)::text AS ventas_pedidos_ya,
+               COALESCE(SUM(COALESCE(yango, monto)) FILTER (WHERE clase = 'yango'), 0)::text AS ventas_yango,
+               COALESCE(SUM(efectivo) FILTER (WHERE clase = 'aporte'), 0)::text AS aportes,
+               COALESCE(SUM(efectivo) FILTER (WHERE clase = 'egreso'), 0)::text AS egresos_efectivo,
+               COALESCE(SUM(qr) FILTER (WHERE clase = 'egreso'), 0)::text AS egresos_qr,
+               COALESCE(SUM(monto) FILTER (WHERE clase = 'egreso'), 0)::text AS total_egresos,
+               COALESCE(SUM(descuento_total) FILTER (WHERE clase NOT IN ('egreso', 'aporte')), 0)::text AS descuentos,
+               COUNT(*) FILTER (WHERE clase NOT IN ('egreso', 'aporte'))::int AS ventas,
+               COUNT(*) FILTER (WHERE clase NOT IN ('egreso', 'aporte') AND metodo_pago = 'mixto')::int AS mixtas,
+               COUNT(*) FILTER (WHERE clase = 'egreso')::int AS egresos
+        FROM por_movimiento`,
+        [cajaId, respaldoCabecera]
+    );
+
+    // ::text evita que el parser global convierta los NUMERIC antes de validarlos.
+    const fondoInicial = bolivianosACentavos(fondo);
+    const ventasEfectivo = bolivianosACentavos(fila.ventas_efectivo);
+    const ventasQr = bolivianosACentavos(fila.ventas_qr);
+    const pedidosYa = bolivianosACentavos(fila.ventas_pedidos_ya);
+    const yango = bolivianosACentavos(fila.ventas_yango);
+    const ventasApps = sumarCentavos(pedidosYa, yango);
+    const aportes = bolivianosACentavos(fila.aportes);
+    const ingresosEfectivo = sumarCentavos(ventasEfectivo, aportes);
+    const egresosEfectivo = bolivianosACentavos(fila.egresos_efectivo);
+    const egresosQr = bolivianosACentavos(fila.egresos_qr);
+
+    return {
+        fondoInicial, ventasEfectivo, ventasQr, pedidosYa, yango, ventasApps,
+        aportes, ingresosEfectivo, egresosEfectivo, egresosQr,
+        efectivoEsperado: restarCentavos(sumarCentavos(fondoInicial, ingresosEfectivo), egresosEfectivo),
+        qrEsperado: restarCentavos(ventasQr, egresosQr),
+        totalVentas: sumarCentavos(sumarCentavos(ventasEfectivo, ventasQr), ventasApps),
+        ventasLocales: bolivianosACentavos(fila.ventas_locales),
+        ventasMototaxi: bolivianosACentavos(fila.ventas_mototaxi),
+        totalEgresos: bolivianosACentavos(fila.total_egresos),
+        descuentos: bolivianosACentavos(fila.descuentos),
+        cantidadVentas: fila.ventas,
+        cantidadVentasMixtas: fila.mixtas,
+        cantidadEgresos: fila.egresos
+    };
+}
+
 async function cerrarCaja(
     cajaId, efectivoRealFisico, usuarioId = null, qrRealConciliado = null, observacionesCierre = '',
     { notificarCierre = false } = {}
 ) {
-    const efectivoRealValidado = redondear2(numeroNoNegativo(efectivoRealFisico, 'El efectivo real físico'));
-    const tieneQrReal = qrRealConciliado !== null && qrRealConciliado !== undefined && qrRealConciliado !== '';
-    const qrRealValidado = tieneQrReal ? redondear2(numeroNoNegativo(qrRealConciliado, 'El monto QR conciliado')) : null;
+    const efectivoContado = bolivianosACentavos(efectivoRealFisico);
+    const qrContado = qrRealConciliado == null || qrRealConciliado === ''
+        ? null
+        : bolivianosACentavos(qrRealConciliado);
 
     if (usuarioId === null || usuarioId === undefined || usuarioId === '') {
         throw new Error('El usuario que cierra la caja es obligatorio.');
@@ -353,7 +430,11 @@ async function cerrarCaja(
             throw new Error('El usuario que intenta cerrar la caja no existe o está inactivo.');
         }
 
-        const caja = await getQuery(`SELECT * FROM cajas WHERE id = $1 FOR NO KEY UPDATE`, [cajaId]);
+        const caja = await getQuery(
+            `SELECT usuario_id, estado, veces_reabierta, monto_inicial::text AS monto_inicial
+             FROM cajas WHERE id = $1 FOR NO KEY UPDATE`,
+            [cajaId]
+        );
         if (!caja) throw new Error('Caja no encontrada.');
         if (caja.estado !== 'abierta') throw new Error('Esta caja ya fue cerrada.');
 
@@ -361,60 +442,13 @@ async function cerrarCaja(
             throw new Error('Permiso denegado: solo el cajero titular de la caja o un Administrador puede cerrarla.');
         }
 
-        // Fuente de verdad del dinero: tabla movimientos_pagos vinculada a movimientos completados
-        const resumen = await allQuery(
-            `SELECT
-                m.tipo,
-                COALESCE(m.canal_venta, 'local') as canal_venta,
-                m.metodo_pago,
-                COALESCE(m.categoria_contable, CASE WHEN m.tipo = 'egreso' THEN 'gasto_operativo' ELSE 'venta' END) as cat,
-                COALESCE(SUM(CASE WHEN mp.metodo_pago = 'efectivo' THEN mp.monto ELSE 0 END), 0) as total_efectivo,
-                COALESCE(SUM(CASE WHEN mp.metodo_pago = 'qr' THEN mp.monto ELSE 0 END), 0) as total_qr,
-                COALESCE(SUM(CASE WHEN mp.metodo_pago = 'pedidos_ya' THEN mp.monto ELSE 0 END), 0) as total_pedidos_ya,
-                COALESCE(SUM(CASE WHEN mp.metodo_pago = 'yango' THEN mp.monto ELSE 0 END), 0) as total_yango,
-                COALESCE(SUM(m.monto), 0) as monto_grupo
-             FROM movimientos m
-             INNER JOIN movimientos_pagos mp ON mp.movimiento_id = m.id
-             WHERE m.caja_id = $1 AND m.estado = 'completado'
-             GROUP BY m.tipo, canal_venta, m.metodo_pago, cat`,
-            [cajaId]
-        );
-
-        let ventasEfectivo = 0;
-        let reposicionesEfectivo = 0;
-        let egresosEfectivo = 0;
-        let ingresosQR = 0;
-        let egresosQR = 0;
-        let ventasPedidosYa = 0;
-        let ventasYango = 0;
-
-        for (const fila of resumen) {
-            const canal = fila.canal_venta || 'local';
-            if (fila.tipo === 'ingreso') {
-                if (fila.cat === 'aporte_cambio') {
-                    reposicionesEfectivo = redondear2(reposicionesEfectivo + fila.total_efectivo);
-                } else if (canal === 'pedidos_ya' || fila.metodo_pago === 'pedidos_ya') {
-                    ventasPedidosYa = redondear2(ventasPedidosYa + (fila.total_pedidos_ya > 0 ? fila.total_pedidos_ya : fila.monto_grupo));
-                } else if (canal === 'yango' || fila.metodo_pago === 'yango') {
-                    ventasYango = redondear2(ventasYango + (fila.total_yango > 0 ? fila.total_yango : fila.monto_grupo));
-                } else {
-                    // Ventas físicas locales o mototaxi que impactan arqueo de efectivo o QR
-                    ventasEfectivo = redondear2(ventasEfectivo + fila.total_efectivo);
-                    ingresosQR = redondear2(ingresosQR + fila.total_qr);
-                }
-            } else if (fila.tipo === 'egreso') {
-                egresosEfectivo = redondear2(egresosEfectivo + fila.total_efectivo);
-                egresosQR = redondear2(egresosQR + fila.total_qr);
-            }
-        }
-
-        const ventasAppsTotal = redondear2(ventasPedidosYa + ventasYango);
-        const ingresosEfectivo = redondear2(ventasEfectivo + reposicionesEfectivo);
-        const fondoInicial = redondear2(caja.monto_inicial);
-        const efectivoEsperado = redondear2(fondoInicial + ingresosEfectivo - egresosEfectivo);
-        const qrEsperado = redondear2(ingresosQR - egresosQR);
-        const diferenciaEfectivo = redondear2(efectivoRealValidado - efectivoEsperado);
-        const diferenciaQr = qrRealValidado !== null ? redondear2(qrRealValidado - qrEsperado) : null;
+        const totales = await obtenerTotalesTurno(cajaId, caja.monto_inicial);
+        const efectivoEsperado = centavosABolivianos(totales.efectivoEsperado);
+        const qrEsperado = centavosABolivianos(totales.qrEsperado);
+        const efectivoRealValidado = centavosABolivianos(efectivoContado);
+        const qrRealValidado = qrContado === null ? null : centavosABolivianos(qrContado);
+        const diferenciaEfectivo = centavosABolivianos(restarCentavos(efectivoContado, totales.efectivoEsperado));
+        const diferenciaQr = qrContado === null ? null : centavosABolivianos(restarCentavos(qrContado, totales.qrEsperado));
 
         const motivoDiferencia = String(observacionesCierre || '').trim() || null;
         if ((diferenciaEfectivo !== 0 || (diferenciaQr !== null && diferenciaQr !== 0)) && !motivoDiferencia) {
@@ -458,30 +492,30 @@ async function cerrarCaja(
 
         return {
             cajaId,
-            fondoInicial,
-            ventasEfectivo,
-            reposicionesEfectivo,
-            ingresosEfectivo,
-            egresosEfectivo,
+            fondoInicial: centavosABolivianos(totales.fondoInicial),
+            ventasEfectivo: centavosABolivianos(totales.ventasEfectivo),
+            reposicionesEfectivo: centavosABolivianos(totales.aportes),
+            ingresosEfectivo: centavosABolivianos(totales.ingresosEfectivo),
+            egresosEfectivo: centavosABolivianos(totales.egresosEfectivo),
             efectivoEsperado,
             efectivoReal: efectivoRealValidado,
             diferenciaEfectivo,
-            ingresosQR,
-            egresosQR,
+            ingresosQR: centavosABolivianos(totales.ventasQr),
+            egresosQR: centavosABolivianos(totales.egresosQr),
             qrEsperado,
             qrReal: qrRealValidado,
             diferenciaQr,
-            ventas_pedidos_ya: ventasPedidosYa,
-            ventas_yango: ventasYango,
-            ventas_apps_total: ventasAppsTotal,
-            ventasTotalesTurno: redondear2(ventasEfectivo + ingresosQR + ventasAppsTotal)
+            ventas_pedidos_ya: centavosABolivianos(totales.pedidosYa),
+            ventas_yango: centavosABolivianos(totales.yango),
+            ventas_apps_total: centavosABolivianos(totales.ventasApps),
+            ventasTotalesTurno: centavosABolivianos(totales.totalVentas)
         };
     });
 }
 
 async function obtenerResumenCaja(cajaId) {
-    const caja = await getQuery(
-        `SELECT c.*,
+    const registro = await getQuery(
+        `SELECT c.*, c.monto_inicial::text AS fondo_exacto,
                 ${fechaLocal('c.fecha_apertura')} as fecha_apertura,
                 ${fechaLocal('c.fecha_cierre')} as fecha_cierre,
                 COALESCE(cf.nombre, 'Caja Principal') as caja_fisica_nombre,
@@ -494,83 +528,10 @@ async function obtenerResumenCaja(cajaId) {
          WHERE c.id = $1`,
         [cajaId]
     );
-    if (!caja) throw new Error('Caja no encontrada.');
-
-    const movimientos = await allQuery(
-        `SELECT m.id, m.tipo, m.categoria_contable, m.metodo_pago, m.monto,
-                COALESCE(m.canal_venta, 'local') as canal_venta,
-                COALESCE(m.descuento_total, 0) as descuento_total,
-                m.monto_efectivo, m.monto_qr,
-                COALESCE((SELECT SUM(mp.monto) FROM movimientos_pagos mp WHERE mp.movimiento_id = m.id AND mp.metodo_pago = 'efectivo'), m.monto_efectivo, 0) as pagado_efectivo,
-                COALESCE((SELECT SUM(mp.monto) FROM movimientos_pagos mp WHERE mp.movimiento_id = m.id AND mp.metodo_pago = 'qr'), m.monto_qr, 0) as pagado_qr,
-                COALESCE((SELECT SUM(mp.monto) FROM movimientos_pagos mp WHERE mp.movimiento_id = m.id AND mp.metodo_pago = 'pedidos_ya'), 0) as pagado_pedidos_ya,
-                COALESCE((SELECT SUM(mp.monto) FROM movimientos_pagos mp WHERE mp.movimiento_id = m.id AND mp.metodo_pago = 'yango'), 0) as pagado_yango,
-                m.descripcion, ${fechaLocal('m.fecha_hora')} as fecha_hora
-         FROM movimientos m
-         WHERE m.caja_id = $1 AND m.estado = 'completado'
-         ORDER BY m.id ASC`,
-        [cajaId]
-    );
-
-    let ventasEfectivo = 0;
-    let ventasQr = 0;
-    let ventasPedidosYa = 0;
-    let ventasYango = 0;
-    let ventasLocales = 0;
-    let ventasMototaxi = 0;
-    let reposicionesEfectivo = 0;
-    let egresosEfectivo = 0;
-    let egresosQr = 0;
-    let totalEgresos = 0;
-    let totalDescuentos = 0;
-    let cantidadVentas = 0;
-    let cantidadEgresos = 0;
-
-    for (const m of movimientos) {
-        const monto = Number(m.monto || 0);
-        const ef = Number(m.pagado_efectivo || 0);
-        const qr = Number(m.pagado_qr || 0);
-        const canal = m.canal_venta || 'local';
-
-        if (m.tipo === 'ingreso') {
-            const desc = (m.descripcion || '').toLowerCase();
-            const esAporteCambio = m.categoria_contable === 'aporte_cambio'
-                || desc.startsWith('inyección')
-                || desc.startsWith('[reposición');
-
-            if (esAporteCambio) {
-                reposicionesEfectivo = redondear2(reposicionesEfectivo + ef);
-            } else {
-                cantidadVentas++;
-                totalDescuentos = redondear2(totalDescuentos + Number(m.descuento_total || 0));
-
-                if (canal === 'pedidos_ya' || m.metodo_pago === 'pedidos_ya') {
-                    ventasPedidosYa = redondear2(ventasPedidosYa + monto);
-                } else if (canal === 'yango' || m.metodo_pago === 'yango') {
-                    ventasYango = redondear2(ventasYango + monto);
-                } else if (canal === 'mototaxi') {
-                    ventasMototaxi = redondear2(ventasMototaxi + monto);
-                    ventasEfectivo = redondear2(ventasEfectivo + ef);
-                    ventasQr = redondear2(ventasQr + qr);
-                } else {
-                    ventasLocales = redondear2(ventasLocales + monto);
-                    ventasEfectivo = redondear2(ventasEfectivo + ef);
-                    ventasQr = redondear2(ventasQr + qr);
-                }
-            }
-        } else if (m.tipo === 'egreso') {
-            cantidadEgresos++;
-            egresosEfectivo = redondear2(egresosEfectivo + ef);
-            egresosQr = redondear2(egresosQr + qr);
-            totalEgresos = redondear2(totalEgresos + monto);
-        }
-    }
-
-    const ventasAppsTotal = redondear2(ventasPedidosYa + ventasYango);
-    const fondoInicial = redondear2(caja.monto_inicial || 0);
-    const ingresosEfectivo = redondear2(ventasEfectivo + reposicionesEfectivo);
-    const efectivoEsperado = redondear2(fondoInicial + ingresosEfectivo - egresosEfectivo);
-    const qrEsperado = redondear2(ventasQr - egresosQr);
+    if (!registro) throw new Error('Caja no encontrada.');
+    const { fondo_exacto, ...caja } = registro;
+    const totales = await obtenerTotalesTurno(cajaId, fondo_exacto, { respaldoCabecera: true });
+    const fondoInicial = centavosABolivianos(totales.fondoInicial);
 
     return {
         cajaId: caja.id,
@@ -578,34 +539,34 @@ async function obtenerResumenCaja(cajaId) {
         estado: caja.estado,
         fondo_inicial: fondoInicial,
         monto_inicial: fondoInicial,
-        ventas_efectivo: ventasEfectivo,
-        ventas_qr: ventasQr,
-        ventas_pedidos_ya: ventasPedidosYa,
-        ventas_yango: ventasYango,
-        ventas_apps_total: ventasAppsTotal,
-        ventas_locales: ventasLocales,
-        ventas_mototaxi: ventasMototaxi,
-        reposiciones_efectivo: reposicionesEfectivo,
-        ingresos_efectivo: ingresosEfectivo,
-        egresos_efectivo: egresosEfectivo,
-        egresos_qr: egresosQr,
-        total_egresos: totalEgresos,
-        efectivo_esperado: efectivoEsperado,
-        efectivo_real: caja.efectivo_real !== null ? Number(caja.efectivo_real) : null,
-        diferencia_efectivo: caja.diferencia_efectivo !== null ? Number(caja.diferencia_efectivo) : null,
-        qr_esperado: qrEsperado,
-        qr_real: caja.qr_real !== null ? Number(caja.qr_real) : null,
-        diferencia_qr: caja.diferencia_qr !== null ? Number(caja.diferencia_qr) : null,
-        total_ventas: redondear2(ventasEfectivo + ventasQr + ventasAppsTotal),
-        total_descuentos: totalDescuentos,
-        cantidad_ventas: cantidadVentas,
-        cantidad_egresos: cantidadEgresos
+        ventas_efectivo: centavosABolivianos(totales.ventasEfectivo),
+        ventas_qr: centavosABolivianos(totales.ventasQr),
+        ventas_pedidos_ya: centavosABolivianos(totales.pedidosYa),
+        ventas_yango: centavosABolivianos(totales.yango),
+        ventas_apps_total: centavosABolivianos(totales.ventasApps),
+        ventas_locales: centavosABolivianos(totales.ventasLocales),
+        ventas_mototaxi: centavosABolivianos(totales.ventasMototaxi),
+        reposiciones_efectivo: centavosABolivianos(totales.aportes),
+        ingresos_efectivo: centavosABolivianos(totales.ingresosEfectivo),
+        egresos_efectivo: centavosABolivianos(totales.egresosEfectivo),
+        egresos_qr: centavosABolivianos(totales.egresosQr),
+        total_egresos: centavosABolivianos(totales.totalEgresos),
+        efectivo_esperado: centavosABolivianos(totales.efectivoEsperado),
+        efectivo_real: caja.efectivo_real,
+        diferencia_efectivo: caja.diferencia_efectivo,
+        qr_esperado: centavosABolivianos(totales.qrEsperado),
+        qr_real: caja.qr_real,
+        diferencia_qr: caja.diferencia_qr,
+        total_ventas: centavosABolivianos(totales.totalVentas),
+        total_descuentos: centavosABolivianos(totales.descuentos),
+        cantidad_ventas: totales.cantidadVentas,
+        cantidad_egresos: totales.cantidadEgresos
     };
 }
 
 async function obtenerDatosCierreParaNotificacion(cajaId) {
-    const caja = await getQuery(
-        `SELECT c.id, c.monto_inicial, c.efectivo_esperado, c.efectivo_real,
+    const registro = await getQuery(
+        `SELECT c.id, c.monto_inicial, c.monto_inicial::text AS fondo_exacto, c.efectivo_esperado, c.efectivo_real,
                 c.diferencia_efectivo, c.qr_esperado, c.qr_real, c.diferencia_qr, c.veces_reabierta,
                 COALESCE(c.observaciones_cierre, '') as observaciones_cierre,
                 ${fechaLocal('c.fecha_apertura')} as fecha_apertura,
@@ -620,101 +581,37 @@ async function obtenerDatosCierreParaNotificacion(cajaId) {
          WHERE c.id = $1`,
         [cajaId]
     );
-    if (!caja) return null;
-
+    if (!registro) return null;
+    const { fondo_exacto, ...caja } = registro;
     const negocio = await obtenerConfiguracionNegocio();
-
-    const movimientos = await allQuery(
-        `SELECT m.id, m.tipo, m.categoria_contable, m.metodo_pago, m.monto,
-                COALESCE(m.canal_venta, 'local') as canal_venta,
-                COALESCE(m.descuento_total, 0) as descuento_total,
-                COALESCE((SELECT SUM(mp.monto) FROM movimientos_pagos mp WHERE mp.movimiento_id = m.id AND mp.metodo_pago = 'efectivo'), m.monto_efectivo, 0) as pagado_efectivo,
-                COALESCE((SELECT SUM(mp.monto) FROM movimientos_pagos mp WHERE mp.movimiento_id = m.id AND mp.metodo_pago = 'qr'), m.monto_qr, 0) as pagado_qr,
-                COALESCE((SELECT SUM(mp.monto) FROM movimientos_pagos mp WHERE mp.movimiento_id = m.id AND mp.metodo_pago = 'pedidos_ya'), 0) as pagado_pedidos_ya,
-                COALESCE((SELECT SUM(mp.monto) FROM movimientos_pagos mp WHERE mp.movimiento_id = m.id AND mp.metodo_pago = 'yango'), 0) as pagado_yango,
-                m.descripcion, ${fechaLocal('m.fecha_hora')} as fecha_hora
-         FROM movimientos m
-         WHERE m.caja_id = $1 AND m.estado = 'completado'
-         ORDER BY m.id ASC`,
-        [cajaId]
-    );
-
-    let totalVentasEfectivo = 0;
-    let totalVentasQR = 0;
-    let totalVentasPedidosYa = 0;
-    let totalVentasYango = 0;
-    let totalDescuentos = 0;
-    let totalInyeccionSencillo = 0;
-    let totalEgresosEfectivo = 0;
-    let totalEgresosQR = 0;
-    let totalEgresos = 0;
-    let cantidadVentas = 0;
-    let cantidadVentasMixtas = 0;
-    let cantidadEgresos = 0;
-
-    for (const m of movimientos) {
-        const monto = Number(m.monto || 0);
-        const ef = Number(m.pagado_efectivo || 0);
-        const qr = Number(m.pagado_qr || 0);
-        const canal = m.canal_venta || 'local';
-
-        if (m.tipo === 'ingreso') {
-            const desc = (m.descripcion || '').toLowerCase();
-            const esAporteCambio = m.categoria_contable === 'aporte_cambio'
-                || desc.startsWith('inyección')
-                || desc.startsWith('[reposición');
-            if (esAporteCambio) {
-                totalInyeccionSencillo = redondear2(totalInyeccionSencillo + ef);
-            } else {
-                cantidadVentas++;
-                if (m.metodo_pago === 'mixto') cantidadVentasMixtas++;
-                totalDescuentos = redondear2(totalDescuentos + Number(m.descuento_total || 0));
-
-                if (canal === 'pedidos_ya' || m.metodo_pago === 'pedidos_ya') {
-                    totalVentasPedidosYa = redondear2(totalVentasPedidosYa + monto);
-                } else if (canal === 'yango' || m.metodo_pago === 'yango') {
-                    totalVentasYango = redondear2(totalVentasYango + monto);
-                } else {
-                    totalVentasEfectivo = redondear2(totalVentasEfectivo + ef);
-                    totalVentasQR = redondear2(totalVentasQR + qr);
-                }
-            }
-        } else if (m.tipo === 'egreso') {
-            cantidadEgresos++;
-            totalEgresosEfectivo = redondear2(totalEgresosEfectivo + ef);
-            totalEgresosQR = redondear2(totalEgresosQR + qr);
-            totalEgresos = redondear2(totalEgresos + monto);
-        }
-    }
-
-    const totalVentasApps = redondear2(totalVentasPedidosYa + totalVentasYango);
+    const totales = await obtenerTotalesTurno(cajaId, fondo_exacto, { respaldoCabecera: true });
 
     return {
         caja,
         negocio,
         metricas: {
-            fondoInicial: Number(caja.monto_inicial || 0),
-            totalVentas: redondear2(totalVentasEfectivo + totalVentasQR + totalVentasApps),
-            totalVentasEfectivo: redondear2(totalVentasEfectivo),
-            totalVentasQR: redondear2(totalVentasQR),
-            ventas_pedidos_ya: totalVentasPedidosYa,
-            ventas_yango: totalVentasYango,
-            ventas_apps_total: totalVentasApps,
-            totalDescuentos: redondear2(totalDescuentos),
-            totalInyeccionSencillo: redondear2(totalInyeccionSencillo),
-            totalEgresosEfectivo: redondear2(totalEgresosEfectivo),
-            totalEgresosQR: redondear2(totalEgresosQR),
-            totalEgresos: redondear2(totalEgresos),
-            efectivoEsperado: caja.efectivo_esperado !== null ? Number(caja.efectivo_esperado) : 0,
-            efectivoReal: caja.efectivo_real !== null ? Number(caja.efectivo_real) : 0,
-            diferenciaEfectivo: caja.diferencia_efectivo !== null ? Number(caja.diferencia_efectivo) : 0,
-            qrEsperado: Number(caja.qr_esperado || 0),
-            qrReal: caja.qr_real !== null && caja.qr_real !== undefined ? Number(caja.qr_real) : null,
-            diferenciaQr: caja.diferencia_qr !== null && caja.diferencia_qr !== undefined ? Number(caja.diferencia_qr) : null,
+            fondoInicial: centavosABolivianos(totales.fondoInicial),
+            totalVentas: centavosABolivianos(totales.totalVentas),
+            totalVentasEfectivo: centavosABolivianos(totales.ventasEfectivo),
+            totalVentasQR: centavosABolivianos(totales.ventasQr),
+            ventas_pedidos_ya: centavosABolivianos(totales.pedidosYa),
+            ventas_yango: centavosABolivianos(totales.yango),
+            ventas_apps_total: centavosABolivianos(totales.ventasApps),
+            totalDescuentos: centavosABolivianos(totales.descuentos),
+            totalInyeccionSencillo: centavosABolivianos(totales.aportes),
+            totalEgresosEfectivo: centavosABolivianos(totales.egresosEfectivo),
+            totalEgresosQR: centavosABolivianos(totales.egresosQr),
+            totalEgresos: centavosABolivianos(totales.totalEgresos),
+            efectivoEsperado: caja.efectivo_esperado ?? 0,
+            efectivoReal: caja.efectivo_real ?? 0,
+            diferenciaEfectivo: caja.diferencia_efectivo ?? 0,
+            qrEsperado: caja.qr_esperado ?? 0,
+            qrReal: caja.qr_real,
+            diferenciaQr: caja.diferencia_qr,
             observacionesCierre: caja.observaciones_cierre || '',
-            cantidadVentas,
-            cantidadVentasMixtas,
-            cantidadEgresos
+            cantidadVentas: totales.cantidadVentas,
+            cantidadVentasMixtas: totales.cantidadVentasMixtas,
+            cantidadEgresos: totales.cantidadEgresos
         }
     };
 }

@@ -23,6 +23,22 @@ import {
 import { PasswordInput } from '@/components/ui/password-input';
 import { crearPruebaDispositivo } from '../_lib/dispositivo-pos';
 import { guardarVentaPendiente } from '../_lib/offline-db';
+import { cantidadInvalida, leerImporteCentavos } from '../_hooks/useCarrito';
+import {
+    bolivianosACentavos,
+    centavosABolivianos,
+    proporcionRedondeadaCentavos,
+    restarCentavos
+} from '@/lib/dinero';
+
+function diferenciaCentavos(total, parte) {
+    if (parte === null || parte > total) return null;
+    try {
+        return restarCentavos(total, parte);
+    } catch {
+        return null;
+    }
+}
 
 export default function ModalCobro({
     isOpen,
@@ -58,11 +74,10 @@ export default function ModalCobro({
     const [clienteEntrega, setClienteEntrega] = useState('');
     const [direccionEntrega, setDireccionEntrega] = useState('');
     const [telefonoEntrega, setTelefonoEntrega] = useState('');
-    const [montoMixtoEfectivo, setMontoMixtoEfectivo] = useState('');
-    const [montoMixtoQr, setMontoMixtoQr] = useState('');
+    const [parteMixtaEditada, setParteMixtaEditada] = useState(null);
     const [referenciaQr, setReferenciaQr] = useState('');
     const [montoRecibido, setMontoRecibido] = useState('');
-    const [cambioManual, setCambioManual] = useState('');
+    const [cambioManual, setCambioManual] = useState(null);
     const [descripcionVenta, setDescripcionVenta] = useState('Venta en mostrador');
     const [conFacturaVenta, setConFacturaVenta] = useState(false);
     const [nitClienteVenta, setNitClienteVenta] = useState('');
@@ -98,85 +113,54 @@ export default function ModalCobro({
     const esAdministrativo = Boolean(
         usuario && (usuario.rol === 'admin' || usuario.rol === 'propietario' || usuario.rol === 'developer')
     );
-    const maxDescuentoCajero = Number((subtotalBrutoCarrito * 0.15).toFixed(2));
-    const superaLimiteCajero = !esAdministrativo && descuentoAplicadoNum > 0 && (
-        descuentoAplicadoNum > maxDescuentoCajero || (subtotalBrutoCarrito > 0 && (descuentoAplicadoNum / subtotalBrutoCarrito) * 100 > 15.001)
-    );
+    const totalCentavos = bolivianosACentavos(totalCarrito);
+    const maxDescuentoCentavos = proporcionRedondeadaCentavos(bolivianosACentavos(subtotalBrutoCarrito), 15, 100);
+    const maxDescuentoCajero = centavosABolivianos(maxDescuentoCentavos);
+    const superaLimiteCajero = !esAdministrativo && bolivianosACentavos(descuentoAplicadoNum) > maxDescuentoCentavos;
     const descuentoBloqueado = Boolean(descuentoInvalido || superaLimiteCajero);
-
-    const montoEfectivoRequerido = metodoPago === 'mixto'
-        ? (montoMixtoEfectivo !== '' ? Number(montoMixtoEfectivo) : 0)
-        : (metodoPago === 'efectivo' ? totalCarrito : 0);
-    const montoQrRequerido = metodoPago === 'mixto'
-        ? (montoMixtoQr !== '' ? Number(montoMixtoQr) : 0)
-        : (metodoPago === 'qr' ? totalCarrito : 0);
-
+    const usaEfectivo = metodoPago === 'efectivo' || metodoPago === 'mixto';
+    const metodoEditado = parteMixtaEditada?.metodo ?? 'efectivo';
+    const parteCentavos = parteMixtaEditada
+        ? leerImporteCentavos(parteMixtaEditada.valor)
+        : proporcionRedondeadaCentavos(totalCentavos, 1, 2);
+    const complementoCentavos = diferenciaCentavos(totalCentavos, parteCentavos);
+    const partesMixtas = metodoEditado === 'efectivo'
+        ? { efectivo: parteCentavos, qr: complementoCentavos }
+        : { efectivo: complementoCentavos, qr: parteCentavos };
+    const efectivoCentavos = metodoPago === 'mixto' ? partesMixtas.efectivo : (usaEfectivo ? totalCentavos : 0);
+    const qrCentavos = metodoPago === 'mixto' ? partesMixtas.qr : (metodoPago === 'qr' ? totalCentavos : 0);
     const mixtoDescuadrado = metodoPago === 'mixto' && (
-        montoEfectivoRequerido <= 0 ||
-        montoQrRequerido <= 0 ||
-        Math.abs((montoEfectivoRequerido + montoQrRequerido) - totalCarrito) > 0.01
+        !(efectivoCentavos > 0) || !(qrCentavos > 0)
     );
+    const montoEfectivoRequerido = centavosABolivianos(efectivoCentavos ?? 0);
+    const montoQrRequerido = centavosABolivianos(qrCentavos ?? 0);
+    const montoMixtoEfectivo = metodoEditado === 'efectivo' && parteMixtaEditada
+        ? parteMixtaEditada.valor
+        : (partesMixtas.efectivo === null ? '' : String(centavosABolivianos(partesMixtas.efectivo)));
+    const montoMixtoQr = metodoEditado === 'qr' && parteMixtaEditada
+        ? parteMixtaEditada.valor
+        : (partesMixtas.qr === null ? '' : String(centavosABolivianos(partesMixtas.qr)));
 
-    const montoRecibidoNum = montoRecibido !== '' ? Number(montoRecibido) : 0;
-    const faltaDineroRecibido = (metodoPago === 'efectivo' || metodoPago === 'mixto')
-        && montoRecibido !== ''
-        && montoRecibidoNum < montoEfectivoRequerido;
-    const cambioCalculadoAuto =
-        (metodoPago === 'efectivo' || metodoPago === 'mixto') && montoRecibido !== '' && montoRecibidoNum >= montoEfectivoRequerido
-            ? Number((montoRecibidoNum - montoEfectivoRequerido).toFixed(2))
-            : 0;
-    const cambioQueSaleDeCaja =
-        (metodoPago === 'efectivo' || metodoPago === 'mixto')
-            ? (cambioManual !== '' ? Number(cambioManual) : cambioCalculadoAuto)
-            : 0;
+    const recibidoCentavos = usaEfectivo && montoRecibido !== '' ? leerImporteCentavos(montoRecibido) : null;
+    const cambioCentavos = !usaEfectivo || montoRecibido === '' ? 0
+        : (recibidoCentavos === null ? null : diferenciaCentavos(recibidoCentavos, efectivoCentavos));
+    const faltaDineroRecibido = cambioCentavos === null;
+    const cambioInvalido = usaEfectivo && cambioManual !== null && cambioManual !== '' &&
+        leerImporteCentavos(cambioManual) !== cambioCentavos;
+    const cambioQueSaleDeCaja = centavosABolivianos(cambioCentavos ?? 0);
+    const cambioVisible = cambioManual ?? (montoRecibido !== '' && !faltaDineroRecibido ? String(cambioQueSaleDeCaja) : '');
 
-    // Recalcular cambio automáticamente en tiempo real
     useEffect(() => {
-        if (montoRecibido !== '') {
-            const mNum = Number(montoRecibido);
-            if (mNum >= montoEfectivoRequerido) {
-                setCambioManual(String(Number((mNum - montoEfectivoRequerido).toFixed(2))));
-            } else {
-                setCambioManual('');
-            }
-        }
-    }, [totalCarrito, montoRecibido, montoEfectivoRequerido]);
-
-    function handleChangeMontoRecibido(valor) {
-        setMontoRecibido(valor);
-        if (valor !== '' && Number(valor) >= montoEfectivoRequerido) {
-            setCambioManual(String(Number((Number(valor) - montoEfectivoRequerido).toFixed(2))));
-        } else if (valor === '') {
-            setCambioManual('');
-        }
-    }
-
-    function handleChangeMixtoEfectivo(valor) {
-        setMontoMixtoEfectivo(valor);
-        const num = Number(valor);
-        if (valor !== '' && !isNaN(num) && num >= 0 && num <= totalCarrito) {
-            setMontoMixtoQr(String(Number((totalCarrito - num).toFixed(2))));
-        }
-    }
-
-    function handleChangeMixtoQr(valor) {
-        setMontoMixtoQr(valor);
-        const num = Number(valor);
-        if (valor !== '' && !isNaN(num) && num >= 0 && num <= totalCarrito) {
-            setMontoMixtoEfectivo(String(Number((totalCarrito - num).toFixed(2))));
-        }
-    }
+        setCambioManual(null);
+    }, [metodoPago, montoRecibido, efectivoCentavos]);
 
     function handleSeleccionarMetodoPago(nuevoMetodo) {
         setMetodoPago(nuevoMetodo);
-        if (nuevoMetodo === 'mixto' && totalCarrito > 0) {
-            const mitadEf = Number((totalCarrito / 2).toFixed(2));
-            const mitadQr = Number((totalCarrito - mitadEf).toFixed(2));
-            setMontoMixtoEfectivo(String(mitadEf));
-            setMontoMixtoQr(String(mitadQr));
+        if (nuevoMetodo === 'mixto') {
+            setParteMixtaEditada(null);
         } else if (nuevoMetodo === 'pedidos_ya' || nuevoMetodo === 'yango') {
             setMontoRecibido('');
-            setCambioManual('');
+            setCambioManual(null);
             setEsEnvioMototaxi(false);
             if (descripcionVenta === 'Venta en mostrador' || descripcionVenta === 'Despacho por mototaxi') {
                 setDescripcionVenta(nuevoMetodo === 'pedidos_ya' ? 'Pedido por PedidosYa' : 'Pedido por Yango');
@@ -204,9 +188,8 @@ export default function ModalCobro({
     function resetearFormularioCobro() {
         setMetodoPago('efectivo');
         setMontoRecibido('');
-        setCambioManual('');
-        setMontoMixtoEfectivo('');
-        setMontoMixtoQr('');
+        setCambioManual(null);
+        setParteMixtaEditada(null);
         setReferenciaQr('');
         setReferenciaExterna('');
         setEsEnvioMototaxi(false);
@@ -227,21 +210,20 @@ export default function ModalCobro({
             onError?.('Agrega al menos un producto al carrito.');
             return;
         }
-        const itemInvalido = carrito.find((i) => !i.cantidad || Number(i.cantidad) <= 0);
+        const itemInvalido = carrito.find(cantidadInvalida);
         if (itemInvalido) {
             onError?.(`El producto "${itemInvalido.nombre}" no tiene una cantidad válida.`);
             return;
         }
         if (descuentoInvalido) {
-            onError?.(`El descuento (Bs ${descuentoAplicadoNum.toFixed(2)}) debe ser menor al subtotal (Bs ${subtotalBrutoCarrito.toFixed(2)}).`);
+            onError?.(`Ingresa un descuento en centavos de hasta Bs ${subtotalBrutoCarrito.toFixed(2)}.`);
             return;
         }
         if (superaLimiteCajero) {
             onError?.(`Permiso denegado: como cajero no puedes aplicar más del 15% de descuento (Bs ${maxDescuentoCajero.toFixed(2)} máximo) sin autorización administrativa.`);
             return;
         }
-        if (metodoPago === 'mixto' && mixtoDescuadrado) {
-            onError?.(`En pago mixto, la suma de Efectivo (Bs ${montoEfectivoRequerido.toFixed(2)}) + QR (Bs ${montoQrRequerido.toFixed(2)}) debe ser igual al total a cobrar (Bs ${totalCarrito.toFixed(2)}).`);
+        if (totalCentavos === 0 || mixtoDescuadrado || faltaDineroRecibido || cambioInvalido) {
             return;
         }
 
@@ -275,11 +257,11 @@ export default function ModalCobro({
                 })),
                 descuento: descuentoAplicadoNum > 0 ? descuentoAplicadoNum : 0,
                 metodoPago,
-                montoEfectivo: metodoPago === 'mixto' ? Number(montoEfectivoRequerido) : (metodoPago === 'efectivo' ? totalCarrito : 0),
-                montoQr: metodoPago === 'mixto' ? Number(montoQrRequerido) : (metodoPago === 'qr' ? totalCarrito : 0),
+                montoEfectivo: montoEfectivoRequerido,
+                montoQr: montoQrRequerido,
                 referenciaQr: (metodoPago === 'qr' || metodoPago === 'mixto') && referenciaQr.trim() !== '' ? referenciaQr.trim() : null,
-                montoRecibido: (metodoPago === 'efectivo' || metodoPago === 'mixto') && montoRecibido !== '' ? Number(montoRecibido) : null,
-                cambioEntregado: (metodoPago === 'efectivo' || metodoPago === 'mixto') ? Number(cambioQueSaleDeCaja) : 0,
+                montoRecibido: recibidoCentavos === null ? null : centavosABolivianos(recibidoCentavos),
+                cambioEntregado: cambioQueSaleDeCaja,
                 conFactura: conFacturaVenta,
                 tipoComprobante: conFacturaVenta ? 'factura' : 'recibo',
                 clienteNitCi: conFacturaVenta && nitClienteVenta.trim() !== '' ? nitClienteVenta.trim() : null,
@@ -315,7 +297,11 @@ export default function ModalCobro({
                 onVentaExitosa?.({
                     movimientoId: `offline-${payload.claveVenta.slice(0, 8)}`,
                     monto: totalCarrito,
-                    cambio: Number(cambioQueSaleDeCaja) || 0,
+                    descuento: payload.descuento,
+                    montoEfectivo: payload.montoEfectivo,
+                    montoQr: payload.montoQr,
+                    montoRecibido: usaEfectivo ? (payload.montoRecibido ?? payload.montoEfectivo) : null,
+                    cambio: payload.cambioEntregado,
                     metodoPago: payload.metodoPago,
                     tipoComprobante: payload.tipoComprobante,
                     offline: true,
@@ -394,7 +380,7 @@ export default function ModalCobro({
 
     if (!isOpen) return null;
 
-    const hayCantidadInvalida = carrito.some((i) => !i.cantidad || Number(i.cantidad) <= 0);
+    const hayCantidadInvalida = carrito.some(cantidadInvalida);
 
     return (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-150">
@@ -499,8 +485,8 @@ export default function ModalCobro({
                                     aria-labelledby="etiqueta-cambio-caja"
                                     step="0.01"
                                     min="0"
-                                    placeholder="0.00"
-                                    value={cambioManual}
+                                    placeholder={cambioQueSaleDeCaja.toFixed(2)}
+                                    value={cambioVisible}
                                     onChange={(e) => setCambioManual(e.target.value)}
                                     className="w-full mt-1 px-3 py-1 text-2xl font-black text-emerald-800 border-2 border-emerald-500 rounded-lg bg-white focus:outline-hidden focus:ring-2 focus:ring-emerald-400"
                                 />
@@ -508,6 +494,11 @@ export default function ModalCobro({
                                 <div className="text-2xl font-black text-slate-400 mt-1">
                                     Bs 0.00
                                 </div>
+                            )}
+                            {cambioInvalido && (
+                                <span className="mt-1 text-xs font-semibold text-rose-700">
+                                    El vuelto debe ser Bs {cambioQueSaleDeCaja.toFixed(2)}.
+                                </span>
                             )}
                         </div>
                     </div>
@@ -526,16 +517,8 @@ export default function ModalCobro({
                                 placeholder="0.00"
                                 value={descuentoVenta}
                                 onChange={(e) => {
-                                    const val = e.target.value;
-                                    setDescuentoVenta?.(val);
-                                    const descNum = Number(val) || 0;
-                                    const nuevoTotal = Math.max(0, Number((subtotalBrutoCarrito - Math.max(0, descNum)).toFixed(2)));
-                                    if (metodoPago === 'mixto' && nuevoTotal > 0) {
-                                        const mitadEf = Number((nuevoTotal / 2).toFixed(2));
-                                        const mitadQr = Number((nuevoTotal - mitadEf).toFixed(2));
-                                        setMontoMixtoEfectivo(String(mitadEf));
-                                        setMontoMixtoQr(String(mitadQr));
-                                    }
+                                    setDescuentoVenta?.(e.target.value);
+                                    setParteMixtaEditada(null);
                                 }}
                                 className={`w-full px-3 py-2 rounded-lg border text-sm transition-colors focus:outline-hidden focus:ring-2 ${
                                     descuentoBloqueado
@@ -548,12 +531,16 @@ export default function ModalCobro({
                             {descuentoInvalido ? (
                                 <span className="font-semibold text-rose-600 flex items-center gap-1">
                                     <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                                    <span>El descuento debe ser menor al subtotal (Bs {subtotalBrutoCarrito.toFixed(2)}).</span>
+                                    <span>Ingresa un descuento en centavos de hasta Bs {subtotalBrutoCarrito.toFixed(2)}.</span>
                                 </span>
                             ) : superaLimiteCajero ? (
                                 <span className="font-semibold text-rose-600 flex items-center gap-1">
                                     <AlertCircle className="w-3.5 h-3.5 shrink-0" />
                                     <span>Tope cajero superado: máx. 15% (Bs {maxDescuentoCajero.toFixed(2)}). Requiere autorización admin.</span>
+                                </span>
+                            ) : totalCentavos === 0 ? (
+                                <span className="font-semibold text-rose-600">
+                                    El total debe ser mayor a Bs 0.00 para confirmar el cobro.
                                 </span>
                             ) : (
                                 <div className="text-slate-500 space-y-0.5">
@@ -611,7 +598,8 @@ export default function ModalCobro({
                             <button
                                 type="button"
                                 onClick={() => handleSeleccionarMetodoPago('mixto')}
-                                className={`py-2 px-1.5 text-xs sm:text-sm font-bold rounded-md transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                                disabled={totalCentavos < 2}
+                                className={`py-2 px-1.5 text-xs sm:text-sm font-bold rounded-md transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-1.5 ${
                                     metodoPago === 'mixto'
                                         ? 'bg-white shadow-xs text-sky-700 border border-slate-200/80'
                                         : 'text-slate-600 hover:text-slate-900'
@@ -662,7 +650,7 @@ export default function ModalCobro({
                                     step="0.01"
                                     placeholder={`Ej. ${montoEfectivoRequerido.toFixed(2)}`}
                                     value={montoRecibido}
-                                    onChange={(e) => handleChangeMontoRecibido(e.target.value)}
+                                    onChange={(e) => setMontoRecibido(e.target.value)}
                                     className="w-full px-3 py-2 rounded-lg border-2 border-sky-400 bg-white text-base font-bold text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-sky-300"
                                 />
                             </label>
@@ -705,7 +693,7 @@ export default function ModalCobro({
                             <span className="text-xs text-slate-500 font-semibold">Billetes rápidos:</span>
                             <button
                                 type="button"
-                                onClick={() => handleChangeMontoRecibido(String(montoEfectivoRequerido))}
+                                onClick={() => setMontoRecibido(String(montoEfectivoRequerido))}
                                 className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-sky-50 border border-sky-200 text-sky-700 hover:bg-sky-100 hover:border-sky-300 transition-colors cursor-pointer shadow-xs"
                             >
                                 Exacto
@@ -714,7 +702,7 @@ export default function ModalCobro({
                                 <button
                                     key={billete}
                                     type="button"
-                                    onClick={() => handleChangeMontoRecibido(String(billete))}
+                                    onClick={() => setMontoRecibido(String(billete))}
                                     className="px-2.5 py-1 rounded-lg text-xs font-medium bg-slate-50 border border-slate-200 text-slate-700 hover:bg-slate-100 hover:border-slate-300 transition-colors cursor-pointer shadow-xs"
                                 >
                                     Bs {billete}
@@ -742,7 +730,7 @@ export default function ModalCobro({
                                         min="0.01"
                                         required
                                         value={montoMixtoEfectivo}
-                                        onChange={(e) => handleChangeMixtoEfectivo(e.target.value)}
+                                        onChange={(e) => setParteMixtaEditada({ metodo: 'efectivo', valor: e.target.value })}
                                         className="w-full px-3 py-2 rounded-lg border-2 border-emerald-500 font-bold text-slate-800 text-sm bg-white focus:outline-hidden focus:ring-2 focus:ring-emerald-300"
                                     />
                                 </label>
@@ -757,7 +745,7 @@ export default function ModalCobro({
                                         min="0.01"
                                         required
                                         value={montoMixtoQr}
-                                        onChange={(e) => handleChangeMixtoQr(e.target.value)}
+                                        onChange={(e) => setParteMixtaEditada({ metodo: 'qr', valor: e.target.value })}
                                         className="w-full px-3 py-2 rounded-lg border-2 border-sky-500 font-bold text-slate-800 text-sm bg-white focus:outline-hidden focus:ring-2 focus:ring-sky-300"
                                     />
                                 </label>
@@ -775,7 +763,7 @@ export default function ModalCobro({
                             {mixtoDescuadrado && totalCarrito > 0 && (
                                 <div className="text-xs font-bold text-rose-600 flex items-center gap-1">
                                     <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-                                    <span>Efectivo + QR suma Bs {(montoEfectivoRequerido + montoQrRequerido).toFixed(2)} (debe sumar Bs {totalCarrito.toFixed(2)}).</span>
+                                    <span>Ambas porciones deben ser positivas y sumar Bs {totalCarrito.toFixed(2)}.</span>
                                 </div>
                             )}
                         </div>
@@ -918,7 +906,8 @@ export default function ModalCobro({
                         </button>
                         <button
                             type="submit"
-                            disabled={guardando || carrito.length === 0 || faltaDineroRecibido || hayCantidadInvalida || mixtoDescuadrado || descuentoBloqueado}
+                            disabled={guardando || carrito.length === 0 || totalCentavos === 0 || faltaDineroRecibido ||
+                                cambioInvalido || hayCantidadInvalida || mixtoDescuadrado || descuentoBloqueado}
                             className="px-5 py-2 text-sm font-bold rounded-lg bg-sky-600 hover:bg-sky-700 active:bg-sky-800 text-white shadow-xs transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
                         >
                             {guardando ? (
