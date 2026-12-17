@@ -66,8 +66,8 @@ class EcsStack extends cdk.Stack {
         });
         const cluster = new ecs.Cluster(this, 'Cluster', { vpc });
         const taskDefinition = new ecs.FargateTaskDefinition(this, 'TaskDefinition', {
-            cpu: 512,
-            memoryLimitMiB: 1024,
+            cpu: 256,
+            memoryLimitMiB: 512,
             runtimePlatform: {
                 operatingSystemFamily: ecs.OperatingSystemFamily.LINUX,
                 cpuArchitecture: ecs.CpuArchitecture.X86_64

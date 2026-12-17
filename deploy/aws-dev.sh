@@ -279,7 +279,7 @@ down() {
 }
 
 status() {
-  local version state cluster service alb_dns task_definition desired running task_settings image pool_max tag group cidr rules
+  local version state cluster service alb_dns task_definition desired running task_settings image pool_max cpu memory tag group cidr rules
   [[ $# == 0 ]] || die "Uso: status"
   require_commands aws node curl
   version=$(package_version) || exit 1
@@ -291,14 +291,15 @@ status() {
   fi
   service_details
   task_settings=$(aws ecs describe-task-definition --task-definition "$task_definition" \
-    --query "taskDefinition.containerDefinitions[?name=='App'] | [0].[image, (environment[?name=='PG_POOL_MAX'].value | [0])]" --output text) \
+    --query "taskDefinition.[cpu, memory, (containerDefinitions[?name=='App'].image | [0]), (containerDefinitions[?name=='App'].environment[] | [?name=='PG_POOL_MAX'].value | [0])]" --output text) \
     || die "No se pudo consultar la imagen de la definición de tarea."
-  read -r image pool_max <<< "$task_settings"
+  read -r cpu memory image pool_max <<< "$task_settings"
   [[ -n $image && $image != None ]] || die "La definición de tarea no tiene imagen para el contenedor App."
   if [[ $pool_max == None ]]; then pool_max=; fi
   tag=${image##*:}
   printf 'Imagen: %s\nTareas deseadas/en ejecución: %s/%s\nDNS del ALB: %s\n' "$tag" "$desired" "$running" "${alb_dns:-—}"
   printf 'PG_POOL_MAX en la definición de tarea: %s\n' "${pool_max:-no configurado}"
+  printf 'Tamaño de la tarea web: %s unidades de CPU, %s MiB\n' "$cpu" "$memory"
   if [[ $tag != "v$version" ]]; then
     printf 'Aviso: la versión local difiere de la imagen desplegada.\n'
   fi

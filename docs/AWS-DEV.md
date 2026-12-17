@@ -11,7 +11,7 @@ scripts abortan sin usarlas mediante `deploy/lib/aws-guard.sh`.
 | --- | --- |
 | Encender | `bash deploy/aws-dev.sh up` |
 | Apagar | `bash deploy/aws-dev.sh down` |
-| Ver estado, imagen y `PG_POOL_MAX` de ECS | `bash deploy/aws-dev.sh status` |
+| Ver estado, imagen, CPU, memoria y `PG_POOL_MAX` de ECS | `bash deploy/aws-dev.sh status` |
 | Ver logs de los últimos 15 minutos | `bash deploy/aws-dev.sh logs` |
 | Crear un tenant nuevo | `bash deploy/aws-dev.sh bootstrap panaderia "Panadería Central"` |
 | Respaldar un tenant en S3 | `bash deploy/aws-dev.sh backup cafeteria` |
@@ -23,6 +23,8 @@ scripts abortan sin usarlas mediante `deploy/lib/aws-guard.sh`.
 `up --version X.Y.Z` despliega una versión específica. `down --yes` omite la confirmación de CDK. `logs 30` muestra los últimos 30 minutos. Pasa estas opciones después del subcomando correspondiente.
 
 ## Un día de pruebas
+
+La definición CDK reserva 0,25 vCPU y 512 MiB para la tarea web, compartidos entre la aplicación y el túnel cuando está habilitado. Las tareas puntuales de migración y respaldo usan 0,5 vCPU y 1024 MiB. Consulta el tamaño desplegado con `bash deploy/aws-dev.sh status`.
 
 1. Ejecuta `bash deploy/aws-dev.sh up`.
 2. Con el túnel configurado, abre `https://cafeteria.admicash.com`. Si una
