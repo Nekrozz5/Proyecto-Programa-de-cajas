@@ -22,6 +22,25 @@ El progreso del envío es transitorio. Cerrar una pestaña conserva el último e
 
 **Sincronización completada** requiere conexión, lectura de cola válida, al menos una venta sincronizada y ausencia de envíos activos o ventas sin confirmar del negocio en este navegador. Ante ventas de otro operador o sin identidad se muestra un aviso general, sin exponer los datos del ticket. Una identidad ausente o contradictoria requiere conciliación administrativa con el registro original. El POS no permite atribuirla al usuario actual.
 
+## Borradores y cobros en revisión
+
+**Ventas en espera (n)** muestra carritos guardados sin cobrar del cajero y la apertura verificados. **Ver tickets locales** muestra ventas que ya se cobraron y quedaron guardadas en la cola, incluidas las que esperan confirmación del servidor. Un ticket fallido muestra su referencia y **Reintentar ticket** en el indicador de conexión. La lista de borradores y la cola ocupan almacenes distintos del navegador.
+
+1. Con conexión y el turno abierto, pulsa **Poner en espera** y **Guardar en espera**. Comprueba que el carrito se vació y el contador aumentó. Si falla el guardado, conserva el carrito y reintenta desde el mismo diálogo.
+2. Para continuar, abre **Ventas en espera**, elige **Recuperar**, revisa el total vigente y pulsa **Aceptar y recuperar** cuando esté disponible. Si el carrito está ocupado, puedes cancelar o usar **Guardar actual y continuar**. Si falta stock o cambió el precio, sigue la revisión en pantalla. Al cobrar, vuelve a completar el motivo del descuento y los datos de pago que correspondan.
+3. Vuelve al mismo sitio, perfil, terminal emparejada, negocio, cajero, estación y apertura de turno. Una recarga conserva la última copia confirmada. Si otra pestaña controla el borrador, resuélvelo allí o espera que venza su control si se interrumpió. Las ediciones de un carrito recuperado quedan guardadas al volver a ponerlo en espera. Borrar los datos del sitio, cambiar de perfil o perder el dispositivo puede dejar los datos fuera de alcance. Conserva el perfil original para recuperar tanto borradores como cobros locales.
+4. Si el cliente todavía no pagó y abandona la compra, elige **Descartar** y **Confirmar descarte**. Cancelar preserva el borrador. Antes del arqueo, resuelve los borradores de esa apertura uno por uno y revisa por separado los tickets locales de cada terminal. Si el POS avisa de datos de espera sin verificar, conserva el almacenamiento y solicita revisión.
+
+Si falta una confirmación de un borrador recuperado, **evita pedir dinero de nuevo, emitir otro ticket o iniciar otra venta**. Conserva la clave original del aviso **Cobro en revisión** y sigue el caso correspondiente.
+
+| Lo que ocurrió | Qué hacer |
+| --- | --- |
+| Falló el guardado local y el modal ofrece **Reintentar guardado local** | Mantén abierto el mismo modal y utiliza ese botón. El POS conserva en memoria los datos del intento y busca si ya existe un ticket con la misma clave y contenido antes de intentar guardarlo. Si nunca se escribió el ticket, al salir se pierden esos datos de pago. |
+| El ticket quedó guardado y aparece en la cola | Conserva el ticket. Reconecta con el operador original y comprueba la confirmación del movimiento. Si el indicador ofrece **Reintentar ticket**, reenvía el mismo registro según el error indicado. |
+| Se perdió la respuesta en línea | Usa **Dejar en revisión** si aparece. Recupera conexión en el origen y verifica el movimiento por la clave original. El POS concilia automáticamente cuando recibe evidencia del movimiento correspondiente. Si sigue en revisión, entrega la clave a Administración y conserva el registro local. La ausencia en el historial por sí sola no confirma el resultado del cobro. |
+
+Un borrador que ya estaba recuperado cuando se cortó la red puede entrar al flujo de cobro offline si conserva en memoria la verificación de la apertura y del catálogo. Para ponerlo en espera o recuperar otro borrador se requiere conexión.
+
 ## Flujo y garantías
 
 1. `ModalCobro` asigna una `claveVenta` UUID. Al detectar la desconexión, guarda el payload, el negocio, el usuario, el turno (`cajaId`) y el instante ISO del navegador en `pos-offline-v1/ventas_pendientes`. Solo después de completar la transacción local se vacía el carrito. El almacén `catalogo_cache` conserva el catálogo por negocio. Se mantiene IndexedDB en versión 1 y se agregan campos de resultado a los registros al procesarlos.

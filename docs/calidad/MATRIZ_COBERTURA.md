@@ -31,11 +31,11 @@ simulador o registro manual de la revisión correspondiente.
 | Estado | Reglas |
 | --- | ---: |
 | Cubierto | 26 |
-| Parcial | 27 |
+| Parcial | 30 |
 | Pendiente | 3 |
 | No aplica | 0 |
 | Reservado | 3 |
-| Total | 59 |
+| Total | 62 |
 
 El [inventario y los límites de cada suite](ESTRATEGIA_PRUEBAS.md#inventario-contrastado) incluyen las pruebas de soporte. Las referencias al simulador incluyen el caso y su aserción. El simulador se ejecuta por separado de la suite de integración.
 
@@ -95,6 +95,20 @@ El [inventario y los límites de cada suite](ESTRATEGIA_PRUEBAS.md#inventario-co
 | INV-007 | Comprar, mermar y contar presentaciones en unidad base con snapshot y CPP | Conversión o valoración incorrecta | Cubierto | Cubierto | Cubierto | Cubierto | [postgres-inventario-fase1.test.js#L89](../../tests/integration/postgres-inventario-fase1.test.js#L89) · 170 g, factor, nombre y CPP a seis decimales<br>[postgres-inventario-fase1.test.js#L131](../../tests/integration/postgres-inventario-fase1.test.js#L131) · 375 g, delta, histórico y CPP estable<br>[costos-cpp.test.js#L48](../../tests/unit/costos-cpp.test.js#L48) · factor y conteo en cuatro decimales<br>[postgres-inventario-fase1.test.js#L403](../../tests/integration/postgres-inventario-fase1.test.js#L403) · rechazo por escala y rollback de presentación<br>[presentaciones-inventario.spec.js#L3](../../tests/e2e/presentaciones-inventario.spec.js#L3) · conversiones y Kardex visibles<br>[M04](PRUEBAS_MANUALES.md#m04)<br>[M17](PRUEBAS_MANUALES.md#m17) | Chromium cubre el recorrido con botes de 170 g. Los bordes de escala se comprueban en unitarias e integración. | Cubierto |
 | INV-008 | Conservar la fecha de vencimiento más cercana con saldo y reemplazarla con saldo cero | Radar de vencimiento incorrecto | No aplica | Cubierto | No aplica | Cubierto | [postgres-inventario-fase1.test.js#L67](../../tests/integration/postgres-inventario-fase1.test.js#L67) · fecha mínima con saldo y reemplazo sin saldo<br>[postgres-inventario-fase1.test.js#L203](../../tests/integration/postgres-inventario-fase1.test.js#L203) · fecha inválida y compra posterior válida<br>[simulador_integral.js#L343](../../tests/simulador_integral.js#L343) · saldo consolidado y fecha más próxima<br>[M17](PRUEBAS_MANUALES.md#m17) | — | Cubierto |
 | INV-009 | Filtrar catálogo por varias categorías y búsqueda, y limpiar desde sus controles | Catálogo incompleto en caja | No aplica | No aplica | Pendiente | Cubierto | [M12](PRUEBAS_MANUALES.md#m12) | Solo hay comprobación manual. El reinicio automático tras vender que mencionaba el checklist anterior no aparece en la implementación actual. | Pendiente |
+
+## Ventas en espera
+
+| ID | Regla o comportamiento | Riesgo | Prueba unitaria | Integración PostgreSQL | E2E | Verificación manual | Archivo y caso concreto | Brecha pendiente | Estado de la regla |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| ESP-001 | Alternar clientes, revisar catálogo, cobrar A y B y descartar C antes del cierre | Mezcla de carritos, descuento incorrecto o consumo por descarte | Parcial | Pendiente | Cubierto | Cubierto | [ventas-en-espera.test.js#L33](../../tests/unit/ventas-en-espera.test.js#L33) · contenido guardado<br>[ventas-en-espera.spec.js#L103](../../tests/e2e/ventas-en-espera.spec.js#L103) · dos cobros, pagos, consumos por producto y arqueo<br>[M26](PRUEBAS_MANUALES.md#m26) | Pendiente confirmar el ciclo en Chromium y el ensayo manual. | Parcial |
+| ESP-002 | Aislar por sesión, origen, negocio, terminal y apertura y proteger el cierre ante corrupción | Recuperación ajena o doble control | Cubierto | Pendiente | Parcial | Cubierto | [ventas-en-espera.test.js#L57](../../tests/unit/ventas-en-espera.test.js#L57) · filtros y corrupción<br>[ventas-en-espera.spec.js#L377](../../tests/e2e/ventas-en-espera.spec.js#L377) · dos pestañas<br>[ventas-en-espera.spec.js#L602](../../tests/e2e/ventas-en-espera.spec.js#L602) · otro cajero y apertura simulada<br>[ventas-en-espera.spec.js#L644](../../tests/e2e/ventas-en-espera.spec.js#L644) · origen y negocio<br>[ventas-en-espera.spec.js#L686](../../tests/e2e/ventas-en-espera.spec.js#L686) · corrupción y bloqueo del cierre<br>[M26](PRUEBAS_MANUALES.md#m26) | Pendientes la corrida actual, el ensayo manual y la reapertura administrativa real con datos de espera. | Parcial |
+| ESP-003 | Conservar la clave del cobro incierto y conciliar con el movimiento o la cola | Cobro duplicado o pérdida de ticket | Cubierto | Pendiente | Cubierto | Cubierto | [ventas-en-espera.test.js#L242](../../tests/unit/ventas-en-espera.test.js#L242) · inicio exclusivo, confirmación y conciliación<br>[ventas-en-espera.spec.js#L418](../../tests/e2e/ventas-en-espera.spec.js#L418) · respuesta perdida antes y después del registro<br>[ventas-en-espera.spec.js#L461](../../tests/e2e/ventas-en-espera.spec.js#L461) · reintento local, ticket pendiente y sincronización<br>[M26](PRUEBAS_MANUALES.md#m26) | Pendientes la corrida en Chromium y el ensayo manual. Si falta evidencia concluyente, Administración revisa la clave original. | Parcial |
+
+| Verificación | Resultado observado |
+| --- | --- |
+| Unitarias de almacenamiento, fase 02 | Pasaron las 12 pruebas de esa fase. La suite registró 128 aprobadas y 5 omitidas. Es evidencia histórica de las reglas locales de ESP-001 y ESP-002. |
+| Unitarias añadidas en fase 04, PostgreSQL y Chromium de esta revisión | Pendientes de ejecución. Las aserciones de esta especificación quedan fuera de la omisión global de `offline.spec.js`. |
+| M26 manual | Pendiente. La ficha documenta el procedimiento y los resultados esperados. |
 
 ## Ventas sin conexión
 

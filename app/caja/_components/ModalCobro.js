@@ -22,7 +22,8 @@ import {
 } from 'lucide-react';
 import { PasswordInput } from '@/components/ui/password-input';
 import { crearPruebaDispositivo } from '../_lib/dispositivo-pos';
-import { guardarVentaPendiente } from '../_lib/offline-db';
+import { guardarVentaPendiente, listarVentas } from '../_lib/offline-db';
+import { buscarEvidencia, evidenciaRespuesta } from '../_lib/ventas-en-espera';
 import { cantidadInvalida, leerImporteCentavos } from '../_hooks/useCarrito';
 import {
     bolivianosACentavos,
@@ -40,7 +41,19 @@ function diferenciaCentavos(total, parte) {
     }
 }
 
-export default function ModalCobro({
+export default function ModalCobro(props) {
+    let contextCaja = null;
+    try {
+        contextCaja = useCaja();
+    } catch {
+        // En caso de montaje sin provider
+    }
+    const id = contextCaja?.ventasEnEspera?.activo?.fila.id ?? '';
+    return <FormularioCobro key={`${contextCaja?.ambitoTicket}:${id}`} {...props} contextCaja={contextCaja} />;
+}
+
+function FormularioCobro({
+    contextCaja,
     isOpen,
     onClose,
     cajaAbierta,
@@ -58,12 +71,9 @@ export default function ModalCobro({
     onError,
     onLimpiarAlertas
 }) {
-    let contextCaja = null;
-    try {
-        contextCaja = useCaja();
-    } catch {
-        // En caso de montaje sin provider
-    }
+    const espera = contextCaja?.ventasEnEspera;
+    const borrador = espera?.activo?.fila;
+    const enRevision = borrador?.estado === 'en_revision';
     const config = configuracionNegocio || contextCaja?.configuracionNegocio;
     const habilitaAppsComida = Number(config?.habilita_apps_comida ?? 0) === 1 || Boolean(config?.habilita_apps_comida);
     const habilitaDelivery = Number(config?.habilita_delivery ?? 0) === 1 || Boolean(config?.habilita_delivery);
@@ -89,6 +99,8 @@ export default function ModalCobro({
     const [motivoDescuento, setMotivoDescuento] = useState('');
     const [guardando, setGuardando] = useState(false);
     const claveVentaRef = useRef(null);
+    const enviando = useRef(false);
+    const intento = useRef(null);
     const [errorLocal, setErrorLocal] = useState(null);
     const [sesionExpirada, setSesionExpirada] = useState(false);
     const [pinReconexion, setPinReconexion] = useState('');
@@ -99,12 +111,7 @@ export default function ModalCobro({
             setErrorLocal(null);
             setSesionExpirada(false);
             setPinReconexion('');
-            setMetodoPago('efectivo');
-            setReferenciaExterna('');
-            setEsEnvioMototaxi(false);
-            setClienteEntrega('');
-            setDireccionEntrega('');
-            setTelefonoEntrega('');
+            resetearFormularioCobro();
         }
     }, [isOpen]);
 
@@ -199,11 +206,28 @@ export default function ModalCobro({
         setConFacturaVenta(false);
         setNitClienteVenta('');
         setRazonSocialVenta('');
+        setTipoDocumentoCliente('CI');
+        setComplementoCliente('');
+        setCorreoCliente('');
+        setMotivoExcepcion('');
+        setMotivoDescuento('');
         setDescripcionVenta('Venta en mostrador');
+    }
+
+    async function finalizarIntento(evidencia) {
+        if (!intento.current) return;
+        try {
+            await espera.resolverCobro(intento.current.fila, evidencia);
+        } catch {
+            // El movimiento o la cola ya confirmó. La revisión sigue bloqueada
+            // y se conciliará por clave al volver al POS.
+        }
     }
 
     async function handleConfirmarCobro(e) {
         e.preventDefault();
+        if (enviando.current || (borrador && !contextCaja.cobroVigente())) return;
+        if (intento.current?.fila.intento.via === 'linea' || (enRevision && !intento.current)) return;
         if (typeof onLimpiarAlertas === 'function') onLimpiarAlertas();
 
         if (carrito.length === 0) {
@@ -224,9 +248,11 @@ export default function ModalCobro({
             return;
         }
         if (totalCentavos === 0 || mixtoDescuadrado || faltaDineroRecibido || cambioInvalido) {
+            onError?.('Revisa los importes antes de cobrar.');
             return;
         }
 
+        enviando.current = true;
         try {
             setErrorLocal(null);
             setSesionExpirada(false);
@@ -248,7 +274,7 @@ export default function ModalCobro({
                 ? (referenciaExterna.trim() || null)
                 : null;
 
-            const payload = {
+            let payload = {
                 cajaId: cajaAbierta?.id,
                 items: carrito.map((i) => ({
                     productoId: i.productoId,
@@ -280,18 +306,42 @@ export default function ModalCobro({
             claveVentaRef.current ||= crypto.randomUUID();
             payload.claveVenta = claveVentaRef.current;
 
-            const estaOffline = contextCaja?.estaOffline || !navigator.onLine;
+            const estaOffline = intento.current ? intento.current.fila.intento.via === 'cola'
+                : contextCaja?.estaOffline || !navigator.onLine;
+            if (estaOffline) {
+                payload = {
+                    ...payload, usuarioId: usuarioActual?.id,
+                    cajaId: Number(payload.cajaId), origen_offline: true
+                };
+            }
+            const reintento = intento.current;
+            if (reintento) {
+                payload = reintento.payload;
+            } else if (borrador) {
+                const fila = await espera.iniciarCobro(borrador.id, payload, carrito, estaOffline ? 'cola' : 'linea');
+                intento.current = { fila, payload };
+            }
+            if (borrador && !contextCaja.cobroVigente()) return;
 
             if (estaOffline) {
                 // Sin conexión — guardar en IndexedDB y mostrar ticket local
                 const tenantId = usuarioActual?.tenantId;
                 if (!tenantId) throw new Error('No se puede guardar la venta: sesión sin negocio.');
-                await guardarVentaPendiente(tenantId, {
-                    ...payload,
-                    usuarioId: usuarioActual?.id,
-                    cajaId: Number(payload.cajaId),
-                    origen_offline: true
-                });
+                let existente = null;
+                if (reintento) {
+                    const tickets = await listarVentas(tenantId);
+                    existente = await buscarEvidencia(reintento.fila, [], tickets);
+                    if (!existente && tickets.some(t => t.claveVenta === payload.claveVenta)) {
+                        throw new Error('El ticket local no coincide con la solicitud original.');
+                    }
+                }
+                if (!existente) {
+                    if (borrador && !contextCaja.cobroVigente()) return;
+                    const clave = await guardarVentaPendiente(tenantId, payload);
+                    if (clave !== payload.claveVenta) throw new Error('Falta verificar la clave del ticket local.');
+                }
+                await finalizarIntento(existente || { claveVenta: payload.claveVenta, movimientoId: null });
+                if (borrador && !contextCaja.cobroVigente()) return;
                 resetearFormularioCobro();
                 claveVentaRef.current = null;
                 onVentaExitosa?.({
@@ -314,6 +364,10 @@ export default function ModalCobro({
             // Con conexión — flujo normal
             const res = await registrarVentaAction(payload);
             if (!res.ok) {
+                if (borrador && [401, 403].includes(res.status)) {
+                    if (contextCaja.cobroVigente()) contextCaja.invalidarSesion();
+                    return;
+                }
                 const esErrorSesion = res.status === 401 ||
                     (res.error && (
                         res.error.toLowerCase().includes('sesión') ||
@@ -321,20 +375,35 @@ export default function ModalCobro({
                         res.error.toLowerCase().includes('expirada') ||
                         res.error.toLowerCase().includes('autenticado')
                     ));
-                if (esErrorSesion) {
+                if (esErrorSesion && !borrador) {
                     setSesionExpirada(true);
                 }
                 throw new Error(res.error || 'Error al procesar la venta.');
             }
 
+            if (borrador) {
+                const evidencia = evidenciaRespuesta(payload.claveVenta, res);
+                if (!evidencia) throw new Error('El servidor no confirmó la clave y el movimiento.');
+                await finalizarIntento(evidencia);
+                if (!contextCaja.cobroVigente()) return;
+            }
             resetearFormularioCobro();
             claveVentaRef.current = null;
             onVentaExitosa?.(res.data.venta);
             onClose?.();
         } catch (err) {
-            setErrorLocal(err.message);
-            onError?.(err.message);
+            if (borrador && !contextCaja.cobroVigente()) return;
+            let mensaje = err.message;
+            if (intento.current) {
+                mensaje += ` Cobro en revisión. No vuelvas a cobrar. Clave ${intento.current.payload.claveVenta}.`;
+                if (intento.current.fila.intento.via === 'cola') {
+                    mensaje += ' Reintenta el guardado antes de salir. Si falta el ticket, al salir perderás los datos del pago.';
+                }
+            }
+            setErrorLocal(mensaje);
+            onError?.(intento.current ? 'Cobro en revisión. No vuelvas a cobrar. Verifica la clave en Ventas en espera.' : mensaje);
         } finally {
+            enviando.current = false;
             setGuardando(false);
         }
     }
@@ -399,6 +468,7 @@ export default function ModalCobro({
                     <button
                         type="button"
                         onClick={onClose}
+                        disabled={Boolean(borrador && guardando)}
                         className="text-slate-400 hover:text-slate-600 hover:bg-slate-200/60 rounded-md p-1.5 transition-colors cursor-pointer"
                         aria-label="Cerrar modal"
                     >
@@ -444,6 +514,7 @@ export default function ModalCobro({
                         </div>
                     )}
 
+                    <fieldset disabled={guardando || enRevision} className="contents">
                     {/* CASILLAS SUPERIORES: TOTAL / CAMBIO REACTIVO */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div className="bg-sky-50/80 border-2 border-sky-500 rounded-xl p-3.5 flex flex-col justify-between">
@@ -895,15 +966,18 @@ export default function ModalCobro({
                         </div>
                     )}
 
+                    </fieldset>
                     {/* Botones de Acción */}
                     <div className="flex gap-2.5 pt-2 border-t border-slate-200 justify-end items-center shrink-0">
                         <button
                             type="button"
                             onClick={onClose}
+                            disabled={Boolean(borrador && guardando)}
                             className="px-4 py-2 text-sm font-semibold rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 transition-colors cursor-pointer"
                         >
-                            Cancelar
+                            {enRevision ? 'Dejar en revisión' : 'Cancelar'}
                         </button>
+                        {(guardando || !enRevision || borrador.intento.via === 'cola') && (
                         <button
                             type="submit"
                             disabled={guardando || carrito.length === 0 || totalCentavos === 0 || faltaDineroRecibido ||
@@ -912,6 +986,8 @@ export default function ModalCobro({
                         >
                             {guardando ? (
                                 <span>Procesando...</span>
+                            ) : enRevision ? (
+                                <span>Reintentar guardado local</span>
                             ) : (
                                 <>
                                     <CheckCircle2 className="w-4 h-4" />
@@ -926,6 +1002,7 @@ export default function ModalCobro({
                                 </>
                             )}
                         </button>
+                        )}
                     </div>
                 </form>
             </div>

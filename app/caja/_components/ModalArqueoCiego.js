@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { cerrarTurnoAction } from '../../../server/actions/turnos.actions';
 import { contarVentasPendientes } from '../_lib/offline-db';
+import { conControlCierre } from '../_lib/espera-db';
 import { useCaja } from '../_context/CajaContext';
 import { Lock, Banknote, QrCode, Smartphone, X } from 'lucide-react';
 
@@ -21,7 +22,7 @@ export default function ModalArqueoCiego({
     const [observacionesCierre, setObservacionesCierre] = useState('');
     const [guardando, setGuardando] = useState(false);
 
-    const { movimientos, estaOffline, sincronizacion } = useCaja();
+    const { movimientos, estaOffline, sincronizacion, ventasEnEspera, verificarCierre, turnoVigente } = useCaja();
     const sinConfirmar = sincronizacion.tickets.some(v =>
         String(v.cajaId) === String(cajaAbierta?.id) && v.estado !== 'sincronizada'
     );
@@ -45,6 +46,7 @@ export default function ModalArqueoCiego({
 
     async function handleCerrarCaja(e) {
         e.preventDefault();
+        if (guardando) return;
         if (typeof onLimpiarAlertas === 'function') onLimpiarAlertas();
 
         if (estaOffline) {
@@ -71,17 +73,26 @@ export default function ModalArqueoCiego({
 
         try {
             setGuardando(true);
-            if (await contarVentasPendientes(usuarioActual.tenantId, cajaAbierta.id)) {
-                onError?.('Hay ventas locales sin confirmar en este turno. Revisa la cola en el POS antes de cerrar.');
-                return;
-            }
-            const res = await cerrarTurnoAction({
-                cajaId: cajaAbierta.id,
-                efectivoReal: montoDeclarado,
-                qrReal: qrDeclarado,
-                observacionesCierre: observacionesCierre.trim()
+            const turno = {
+                tenantId: usuarioActual.tenantId, cajaId: Number(cajaAbierta.id),
+                vecesReabierta: cajaAbierta.veces_reabierta
+            };
+            const res = await conControlCierre(turno, verificarCierre, async () => {
+                // Recontar después de reservar el cierre. Un intento de espera
+                // pudo transferirse a la cola durante la conciliación.
+                if (await contarVentasPendientes(usuarioActual.tenantId, cajaAbierta.id)) {
+                    throw new Error('Hay ventas locales sin confirmar en este turno. Revisa la cola en el POS antes de cerrar.');
+                }
+                if (!turnoVigente()) throw new Error('Cambió la sesión o el turno.');
+                return cerrarTurnoAction({
+                    cajaId: cajaAbierta.id,
+                    efectivoReal: montoDeclarado,
+                    qrReal: qrDeclarado,
+                    observacionesCierre: observacionesCierre.trim()
+                });
             });
 
+            if (!turnoVigente()) return;
             if (!res.ok) throw new Error(res.error || 'Error al cerrar el turno de caja.');
 
             setEfectivoReal('');
@@ -96,7 +107,7 @@ export default function ModalArqueoCiego({
 
             onClose?.();
         } catch (err) {
-            onError?.(err.message);
+            if (turnoVigente()) onError?.(err.message);
         } finally {
             setGuardando(false);
         }
@@ -112,6 +123,12 @@ export default function ModalArqueoCiego({
             {sinConfirmar && (
                 <p role="alert" className="text-sm text-red-700">
                     Hay ventas locales sin confirmar en este turno. Revisa la cola en el POS antes de cerrar.
+                </p>
+            )}
+            {ventasEnEspera.aviso && <p role="alert" className="break-words text-sm text-red-700">{ventasEnEspera.aviso}</p>}
+            {ventasEnEspera.borradores.length > 0 && (
+                <p role="alert" className="text-sm text-amber-900">
+                    Pedidos en espera ({ventasEnEspera.borradores.length}). Resuélvelos o confirma cada descarte en el POS.
                 </p>
             )}
             <label className="text-xs font-bold text-slate-700 flex flex-col gap-1">
@@ -179,6 +196,7 @@ export default function ModalArqueoCiego({
                     <button
                         type="button"
                         onClick={onClose}
+                        disabled={guardando}
                         className="px-4 py-2 text-sm font-semibold rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 transition-colors cursor-pointer"
                     >
                         Cancelar
@@ -214,6 +232,7 @@ export default function ModalArqueoCiego({
                             <button
                                 type="button"
                                 onClick={onClose}
+                                disabled={guardando}
                                 className="text-slate-400 hover:text-slate-600 hover:bg-slate-200/60 rounded-md p-1.5 transition-colors cursor-pointer"
                                 aria-label="Cerrar modal"
                             >

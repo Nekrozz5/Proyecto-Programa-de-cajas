@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useRef, useMemo, useCallback } from 'react';
+import { useState, useRef, useMemo, useCallback, useEffect } from 'react';
 import {
     bolivianosACentavos,
     centavosABolivianos,
@@ -17,7 +17,7 @@ export function leerImporteCentavos(valor) {
     }
 }
 
-function cantidadEnDiezMilesimas(cantidad) {
+export function cantidadEnDiezMilesimas(cantidad) {
     const partes = /^(\d+)(?:\.(\d{1,4})0*)?$/.exec(String(cantidad));
     if (!partes) return null;
     const escalada = Number(partes[1] + (partes[2] || '').padEnd(4, '0'));
@@ -38,15 +38,72 @@ export function cantidadInvalida(item) {
     return item.cantidadTexto === '' || !(cantidadEnDiezMilesimas(item.cantidad) > 0);
 }
 
+export function maximoProducto(prod) {
+    return prod.tipo_inventario !== 'libre' && prod.unidades_disponibles != null
+        ? Number(prod.unidades_disponibles)
+        : Infinity;
+}
+
+export function precioUnitarioCentavos(base, opciones) {
+    const precio = opciones.reduce((total, opcion) => sumarCentavos(
+        total, bolivianosACentavos(opcion.precio_adicional ?? 0, { permitirNegativos: true })
+    ), bolivianosACentavos(base));
+    if (precio < 0) throw new RangeError('El precio unitario es negativo.');
+    return precio;
+}
+
+export function claveLinea(productoId, opciones) {
+    return `${productoId}__${opciones.map(o => o.id).sort((a, b) => a - b).join('_')}`;
+}
+
+export function crearLineaCarrito(prod, opciones, cantidad = 1) {
+    return {
+        itemKey: claveLinea(prod.id, opciones),
+        productoId: prod.id,
+        fechaVencimiento: prod.fecha_vencimiento || null,
+        nombre: prod.nombre,
+        precio: centavosABolivianos(precioUnitarioCentavos(prod.precio, opciones)),
+        precioBase: prod.precio,
+        cantidad,
+        cantidadTexto: String(cantidad),
+        maximoDisponible: maximoProducto(prod),
+        modificadores: opciones
+    };
+}
+
+function claveItem(item) {
+    return item.itemKey || String(item.productoId);
+}
+
 /**
  * Hook para la gestión integral del estado del carrito de ventas en el POS.
  * Maneja adición con modificadores, cantidades editables por teclado con debounce,
  * límites de inventario físico y cálculo exacto de subtotales y descuentos.
  */
-export function useCarrito({ onError, onLimpiarAlertas } = {}) {
-    const [carrito, setCarrito] = useState([]);
-    const [descuentoVenta, setDescuentoVenta] = useState('');
+export function useCarrito({ onError, onLimpiarAlertas, bloqueado } = {}) {
+    const [carrito, publicarCarrito] = useState([]);
+    const [descuentoVenta, publicarDescuento] = useState('');
+    const carritoActual = useRef(carrito);
+    const descuentoActual = useRef(descuentoVenta);
     const typingTimers = useRef({});
+
+    const setCarrito = useCallback((cambio) => {
+        carritoActual.current = typeof cambio === 'function' ? cambio(carritoActual.current) : cambio;
+        publicarCarrito(carritoActual.current);
+    }, []);
+
+    const setDescuentoVenta = useCallback((valor) => {
+        if (bloqueado?.current) return;
+        descuentoActual.current = valor;
+        publicarDescuento(valor);
+    }, [bloqueado]);
+
+    const cancelarEdiciones = useCallback(() => {
+        Object.values(typingTimers.current).forEach(clearTimeout);
+        typingTimers.current = {};
+    }, []);
+
+    useEffect(() => cancelarEdiciones, [cancelarEdiciones]);
 
     const emitError = useCallback((msg) => {
         if (typeof onError === 'function') onError(msg);
@@ -60,30 +117,24 @@ export function useCarrito({ onError, onLimpiarAlertas } = {}) {
      * Agrega un producto con sus opciones de modificadores seleccionadas al carrito.
      */
     const agregarAlCarrito = useCallback((prod, opcionesElegidas = []) => {
+        if (bloqueado?.current) return;
         emitLimpiarAlertas();
-        const sortedModIds = opcionesElegidas.map((o) => o.id).sort((a, b) => a - b);
-        const itemKey = `${prod.id}__${sortedModIds.join('_')}`;
 
-        let precioUnitario;
+        let linea;
         try {
-            const precioCentavos = opcionesElegidas.reduce((total, opcion) => sumarCentavos(
-                total, bolivianosACentavos(opcion.precio_adicional ?? 0, { permitirNegativos: true })
-            ), bolivianosACentavos(prod.precio));
-            if (precioCentavos < 0) throw new RangeError();
-            precioUnitario = centavosABolivianos(precioCentavos);
+            linea = crearLineaCarrito(prod, opcionesElegidas);
         } catch {
             emitError(`El precio de "${prod.nombre}" no se puede cobrar en centavos.`);
             return;
         }
 
+        const { itemKey, maximoDisponible: maxDisponible } = linea;
+        clearTimeout(typingTimers.current[itemKey]);
+        delete typingTimers.current[itemKey];
         setCarrito((prev) => {
             const existe = prev.find((item) => (item.itemKey || String(item.productoId)) === itemKey);
             const cantidadActual = existe ? (Number(existe.cantidad) || 0) : 0;
             const nuevaCantidad = cantidadActual + 1;
-            const maxDisponible = (prod.tipo_inventario !== 'libre' && prod.unidades_disponibles !== null)
-                ? prod.unidades_disponibles
-                : Infinity;
-
             const totalProdEnCarrito = prev
                 .filter((it) => it.productoId === prod.id)
                 .reduce((sum, it) => sum + (Number(it.cantidad) || 0), 0);
@@ -101,28 +152,15 @@ export function useCarrito({ onError, onLimpiarAlertas } = {}) {
                 );
             }
 
-            return [
-                ...prev,
-                {
-                    itemKey,
-                    productoId: prod.id,
-                    fechaVencimiento: prod.fecha_vencimiento || null,
-                    nombre: prod.nombre,
-                    precio: precioUnitario,
-                    precioBase: prod.precio,
-                    cantidad: 1,
-                    cantidadTexto: '1',
-                    maximoDisponible: maxDisponible,
-                    modificadores: opcionesElegidas
-                }
-            ];
+            return [...prev, linea];
         });
-    }, [emitError, emitLimpiarAlertas]);
+    }, [bloqueado, emitError, emitLimpiarAlertas, setCarrito]);
 
     /**
      * Incrementa o decrementa la cantidad de un ítem existente en el pedido.
      */
     const cambiarCantidad = useCallback((itemKey, delta, productos = []) => {
+        if (bloqueado?.current) return;
         emitLimpiarAlertas();
         if (typingTimers.current[itemKey]) {
             clearTimeout(typingTimers.current[itemKey]);
@@ -134,9 +172,7 @@ export function useCarrito({ onError, onLimpiarAlertas } = {}) {
             if (!item) return prev;
 
             const prodOriginal = productos.find((p) => p.id === item.productoId);
-            const maxDisponible = (prodOriginal && prodOriginal.tipo_inventario !== 'libre' && prodOriginal.unidades_disponibles !== null)
-                ? prodOriginal.unidades_disponibles
-                : (item.maximoDisponible ?? Infinity);
+            const maxDisponible = prodOriginal ? maximoProducto(prodOriginal) : (item.maximoDisponible ?? Infinity);
 
             const nuevaCantidad = (Number(item.cantidad) || 0) + delta;
 
@@ -159,12 +195,13 @@ export function useCarrito({ onError, onLimpiarAlertas } = {}) {
                     : i
             );
         });
-    }, [emitError, emitLimpiarAlertas]);
+    }, [bloqueado, emitError, emitLimpiarAlertas, setCarrito]);
 
     /**
      * Valida y fija la cantidad tras culminar la edición por teclado.
      */
     const finalizarEdicionCantidad = useCallback((itemKey, valor, productos = []) => {
+        if (bloqueado?.current) return;
         if (typingTimers.current[itemKey]) {
             clearTimeout(typingTimers.current[itemKey]);
             delete typingTimers.current[itemKey];
@@ -175,14 +212,13 @@ export function useCarrito({ onError, onLimpiarAlertas } = {}) {
             if (!item) return prev;
 
             const prodOriginal = productos.find((p) => p.id === item.productoId);
-            const maxDisponible = (prodOriginal && prodOriginal.tipo_inventario !== 'libre' && prodOriginal.unidades_disponibles !== null)
-                ? prodOriginal.unidades_disponibles
-                : (item.maximoDisponible ?? Infinity);
+            const maxDisponible = prodOriginal ? maximoProducto(prodOriginal) : (item.maximoDisponible ?? Infinity);
+            if (valor === String(item.cantidad) && !cantidadInvalida(item)) return prev;
 
             if (valor === '' || valor === null || valor === undefined) {
                 return prev.map((i) =>
                     (i.itemKey || String(i.productoId)) === String(itemKey)
-                        ? { ...i, cantidadTexto: '', cantidad: 0 }
+                        ? { ...i, cantidadTexto: valor, cantidad: 0 }
                         : i
                 );
             }
@@ -193,7 +229,7 @@ export function useCarrito({ onError, onLimpiarAlertas } = {}) {
                 emitError(`Ingresa una cantidad entera mayor a 0 para "${item.nombre}".`);
                 return prev.map((i) =>
                     (i.itemKey || String(i.productoId)) === String(itemKey)
-                        ? { ...i, cantidadTexto: '', cantidad: 0 }
+                        ? { ...i, cantidadTexto: valor, cantidad: 0 }
                         : i
                 );
             }
@@ -206,7 +242,7 @@ export function useCarrito({ onError, onLimpiarAlertas } = {}) {
                 emitError(`Cantidad máxima superada: Para "${item.nombre}" el límite máximo disponible es de ${maxDisponible} productos.`);
                 return prev.map((i) =>
                     (i.itemKey || String(i.productoId)) === String(itemKey)
-                        ? { ...i, cantidadTexto: '', cantidad: 0 }
+                        ? { ...i, cantidadTexto: valor, cantidad: 0 }
                         : i
                 );
             }
@@ -218,12 +254,13 @@ export function useCarrito({ onError, onLimpiarAlertas } = {}) {
                     : i
             );
         });
-    }, [emitError, emitLimpiarAlertas]);
+    }, [bloqueado, emitError, emitLimpiarAlertas, setCarrito]);
 
     /**
      * Refleja de inmediato el texto tipeado para fluidez total del teclado.
      */
     const handleInputCantidad = useCallback((itemKey, rawValor, productos = []) => {
+        if (bloqueado?.current) return;
         emitLimpiarAlertas();
 
         setCarrito((prev) =>
@@ -238,32 +275,66 @@ export function useCarrito({ onError, onLimpiarAlertas } = {}) {
             clearTimeout(typingTimers.current[itemKey]);
         }
 
-        typingTimers.current[itemKey] = setTimeout(() => {
+        const timer = setTimeout(() => {
+            if (typingTimers.current[itemKey] !== timer) return;
+            delete typingTimers.current[itemKey];
             finalizarEdicionCantidad(itemKey, rawValor, productos);
         }, 500);
-    }, [emitLimpiarAlertas, finalizarEdicionCantidad]);
+        typingTimers.current[itemKey] = timer;
+    }, [bloqueado, emitLimpiarAlertas, finalizarEdicionCantidad, setCarrito]);
 
     /**
      * Elimina un ítem específico del carrito.
      */
     const eliminarDelCarrito = useCallback((itemKey) => {
+        if (bloqueado?.current) return;
         emitLimpiarAlertas();
         if (typingTimers.current[itemKey]) {
             clearTimeout(typingTimers.current[itemKey]);
             delete typingTimers.current[itemKey];
         }
         setCarrito((prev) => prev.filter((i) => (i.itemKey || String(i.productoId)) !== String(itemKey)));
-    }, [emitLimpiarAlertas]);
+    }, [bloqueado, emitLimpiarAlertas, setCarrito]);
 
-    /**
-     * Vacía completamente el carrito y limpia los timers pendientes.
-     */
-    const vaciarCarrito = useCallback(() => {
-        Object.values(typingTimers.current).forEach((t) => clearTimeout(t));
-        typingTimers.current = {};
-        setCarrito([]);
-        setDescuentoVenta('');
-    }, []);
+    const reemplazarCarrito = useCallback((lineas, descuento = '') => {
+        cancelarEdiciones();
+        setCarrito(lineas);
+        descuentoActual.current = descuento;
+        publicarDescuento(descuento);
+    }, [cancelarEdiciones, setCarrito]);
+
+    const vaciarCarrito = useCallback(() => reemplazarCarrito([]), [reemplazarCarrito]);
+
+    const leerCarrito = useCallback(() => ({
+        carrito: carritoActual.current,
+        descuentoVenta: descuentoActual.current
+    }), []);
+
+    const finalizarCarrito = useCallback((productos = [], { validarStock = true } = {}) => {
+        cancelarEdiciones();
+        const catalogo = new Map(productos.map(prod => [prod.id, prod]));
+        const cantidades = new Map();
+        const lineas = carritoActual.current.map(item => {
+            const texto = item.cantidadTexto ?? String(item.cantidad);
+            // El teclado admite enteros. Una línea restaurada puede tener hasta cuatro decimales.
+            const cantidad = texto === String(item.cantidad) || /^\d+$/.test(texto) ? Number(texto) : 0;
+            const unidades = cantidadEnDiezMilesimas(cantidad);
+            if (!(unidades > 0)) throw new Error(`Revisa la cantidad de "${item.nombre}".`);
+            cantidades.set(item.productoId, (cantidades.get(item.productoId) ?? 0) + unidades);
+            const prod = catalogo.get(item.productoId);
+            return { ...item, cantidad, cantidadTexto: String(cantidad),
+                maximoDisponible: prod ? maximoProducto(prod) : (item.maximoDisponible ?? Infinity) };
+        });
+        if (validarStock) {
+            for (const item of lineas) {
+                if (cantidades.get(item.productoId) / 10000 > item.maximoDisponible) {
+                    throw new Error(`La cantidad de "${item.nombre}" supera las unidades disponibles (${item.maximoDisponible}).`);
+                }
+            }
+        }
+        setCarrito(lineas);
+        return { carrito: lineas, descuentoVenta: descuentoActual.current };
+    }, [cancelarEdiciones, setCarrito]);
 
     // Cálculos monetarios y validaciones reactivas
     const subtotalCentavos = useMemo(() => {
@@ -306,6 +377,9 @@ export function useCarrito({ onError, onLimpiarAlertas } = {}) {
         finalizarEdicionCantidad,
         eliminarDelCarrito,
         vaciarCarrito,
+        reemplazarCarrito,
+        leerCarrito,
+        finalizarCarrito,
         subtotalBrutoCarrito,
         descuentoAplicadoNum,
         descuentoInvalido,

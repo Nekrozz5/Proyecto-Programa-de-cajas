@@ -4,6 +4,7 @@ import { useCajaContext } from '../_context/CajaContext';
 import CatalogoProductos from '../_components/CatalogoProductos';
 import CarritoVenta from '../_components/CarritoVenta';
 import AperturaTurno from '../_components/AperturaTurno';
+import VentasEnEspera from '../_components/VentasEnEspera';
 
 export default function PosPage() {
     const {
@@ -30,6 +31,8 @@ export default function PosPage() {
         ultimoTicket,
         ambitoTicket,
         conectado,
+        ventasEnEspera,
+        posOcupado,
         marcarIntentoOriginal
     } = useCajaContext();
 
@@ -49,7 +52,7 @@ export default function PosPage() {
 
     return (
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
-            <div className="xl:col-span-7 2xl:col-span-8">
+            <div className="xl:col-span-7 2xl:col-span-8" inert={ventasEnEspera.ocupado || posOcupado}>
                 <CatalogoProductos
                     productos={productos}
                     categorias={categorias}
@@ -73,6 +76,16 @@ export default function PosPage() {
                     descuentoInvalido={descuentoInvalido}
                     totalCarrito={totalCarrito}
                     onAbrirCobro={abrirModalCobro}
+                    bloqueado={ventasEnEspera.ocupado || posOcupado ||
+                        Boolean(ventasEnEspera.activo?.perdido || ventasEnEspera.activo?.cobrado)}
+                    pedidoRecuperado={ventasEnEspera.activo}
+                    accionesEspera={<VentasEnEspera
+                        key={ambitoTicket}
+                        espera={ventasEnEspera}
+                        productos={productos}
+                        carritoOcupado={carrito.length > 0}
+                        posOcupado={posOcupado}
+                    />}
                     ultimoTicket={ultimoTicket}
                     conectado={conectado}
                     cajaId={cajaAbierta.id}

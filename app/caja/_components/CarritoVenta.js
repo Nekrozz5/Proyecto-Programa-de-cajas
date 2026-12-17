@@ -120,6 +120,9 @@ export default function CarritoVenta({
     descuentoInvalido = false,
     totalCarrito = 0,
     onAbrirCobro,
+    accionesEspera,
+    bloqueado,
+    pedidoRecuperado,
     ultimoTicket,
     conectado,
     cajaId,
@@ -141,12 +144,13 @@ export default function CarritoVenta({
                         </Badge>
                     </div>
 
-                    {carrito.length > 0 && (
+                    {carrito.length > 0 && !pedidoRecuperado && (
                         <Button
                             type="button"
                             variant="ghost"
                             size="sm"
                             onClick={vaciarCarrito}
+                            disabled={bloqueado}
                             className="text-xs text-rose-600 hover:text-rose-700 hover:bg-rose-50 font-semibold min-h-[36px] px-2.5 cursor-pointer flex items-center gap-1.5"
                         >
                             <Trash2 className="w-3.5 h-3.5" />
@@ -157,6 +161,7 @@ export default function CarritoVenta({
             </CardHeader>
 
             <CardContent className="p-4 sm:p-5 space-y-4">
+                {accionesEspera}
                 {/* Lista de productos en el pedido */}
                 {carrito.length === 0 ? (
                     <div className="text-center py-12 px-4 rounded-xl border-2 border-dashed border-slate-200 bg-slate-50">
@@ -242,6 +247,7 @@ export default function CarritoVenta({
                                         <button
                                             type="button"
                                             onClick={() => cambiarCantidad && cambiarCantidad(itemClave, -1, productos)}
+                                            disabled={bloqueado}
                                             className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold transition-colors active:scale-95 cursor-pointer"
                                             title="Restar 1 unidad"
                                         >
@@ -250,6 +256,7 @@ export default function CarritoVenta({
 
                                         <input
                                             type="number"
+                                            disabled={bloqueado}
                                             min="1"
                                             max={item.maximoDisponible !== Infinity ? item.maximoDisponible : undefined}
                                             value={item.cantidadTexto ?? item.cantidad ?? ''}
@@ -275,6 +282,7 @@ export default function CarritoVenta({
                                         <button
                                             type="button"
                                             onClick={() => cambiarCantidad && cambiarCantidad(itemClave, 1, productos)}
+                                            disabled={bloqueado}
                                             className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold transition-colors active:scale-95 cursor-pointer"
                                             title="Sumar 1 unidad"
                                         >
@@ -284,6 +292,7 @@ export default function CarritoVenta({
                                         <button
                                             type="button"
                                             onClick={() => eliminarDelCarrito && eliminarDelCarrito(itemClave)}
+                                            disabled={bloqueado}
                                             className="min-w-[40px] min-h-[40px] flex items-center justify-center text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
                                             title="Eliminar del pedido"
                                         >
@@ -321,7 +330,8 @@ export default function CarritoVenta({
                     <Button
                         type="button"
                         onClick={onAbrirCobro}
-                        disabled={carrito.length === 0 || hayCantidadInvalida}
+                        disabled={bloqueado || carrito.length === 0 || hayCantidadInvalida ||
+                            pedidoRecuperado?.perdido || pedidoRecuperado?.cobrado}
                         className="w-full min-h-[50px] text-base font-bold bg-emerald-600 hover:bg-emerald-500 text-white shadow-md transition-all active:scale-[0.99] flex items-center justify-center gap-2 rounded-xl"
                     >
                         <CreditCard className="w-5 h-5" />

@@ -173,6 +173,22 @@ Usa un perfil de prueba y conserva los datos del sitio. Los [fallos controlados 
 | OFF-002. Turno abierto con conexión y sin pendientes visibles. | Interrumpir la lectura de pendientes al declarar el arqueo y restaurarla después del intento. | Se informa el error, no se envía el cierre y el turno continúa abierto. |
 | Turno y sesión abiertos, dos terminales y datos de prueba. | Cobrar sin red en una terminal. Intentar cerrar allí, cerrar desde la otra terminal, reconectar la primera y revisar tickets locales. Reabrir el turno original con autorización y reintentar el ticket sin cambiar su contenido. | El guardado local se confirma antes de vaciar el carrito. El arqueo local se bloquea y el cierre remoto deja el ticket en revisión. Tras reabrir se confirma una vez con el movimiento y el turno originales, siguiendo la [guía de recuperación](../VENTAS_OFFLINE.md#uso-y-recuperación). |
 
+<a id="m26"></a>
+### M26 · Ventas en espera
+
+Usa un negocio de prueba, un turno con Bs 100 de fondo y un perfil de navegador dedicado. Conserva los datos del sitio entre pasos. Los importes y saldos de la tabla son resultados esperados.
+
+| Caso | Acciones | Resultado esperado |
+| --- | --- | --- |
+| ESP-001 · A, B y C | En A agrega tres cafés con canela (Bs 25 más Bs 1 por unidad) y uno sin canela, con descuento de Bs 2. Cierra el modal de cobro y guarda A. Cobra B, un jugo de Bs 20, en efectivo. Recarga. Agrega C, un sándwich de Bs 30. Al recuperar A usa **Guardar actual y continuar** para C. Cambia el café a Bs 27 y simula que solo hay dos cafés disponibles antes de aceptar A. Restablece la disponibilidad a diez, verifica de nuevo y acepta. Completa el motivo del descuento y cobra A en efectivo. Cancela una vez el descarte de C, después confírmalo. Declara Bs 229 al cerrar. | A pasa de Bs 101 estimados a Bs 109 vigentes y queda bloqueado mientras falta stock. El motivo se introduce de nuevo. Los dos pagos son Bs 20 y Bs 109. Solo se consumen un jugo y cuatro cafés. Los saldos desde 1, 10 y 10 unidades son 0 jugos, 6 cafés y 10 sándwiches. C queda sin movimiento, pago ni consumo. El cierre queda sin diferencia. |
+| ESP-002 · Ámbito y corrupción | Guarda un borrador y abre dos pestañas en el mismo perfil. Recupera desde una y comprueba el estado en la otra. Cambia al segundo cajero y abre un turno de prueba. Repite en otro negocio. En un perfil de pruebas dedicado, incluye una fila de espera del turno con cantidad cero junto a una válida. Intenta cerrar tras resolver la válida. | Solo el titular en su apertura puede recuperar el borrador y una sola pestaña lo controla. La fila corrupta queda oculta y preservada. El cierre se detiene con un aviso sobre el almacenamiento. Después de un cierre válido y una reapertura autorizada, los borradores de la apertura anterior quedan fuera de la lista. |
+| ESP-003 · Fallos y cobro incierto | Simula falta de cuota al guardar A y vuelve a intentar. En ventas distintas, pierde la respuesta de cobro en línea antes y después del registro. En otro borrador recuperado, corta la red, induce un fallo de guardado del ticket y usa **Reintentar guardado local**. Repite si se escribió el ticket pero se perdió la confirmación. Reconecta y abre **Ver tickets locales**. | Un fallo al pausar conserva carrito y descuento. El cobro en revisión conserva la clave original. Si se registró, aparece un solo movimiento con su pago y consumo. Sin evidencia, la revisión persiste y el cierre queda bloqueado. El reintento local usa el mismo ticket, la cola bloquea el arqueo hasta confirmar y el cajero nunca pide otro pago. |
+
+**Registro de la fase 05.** Se revisó el recorrido y se añadió cobertura al
+[archivo de regresión](../../tests/e2e/ventas-en-espera.spec.js). Pendientes la corrida
+en Chromium y los ensayos manuales de la tabla. El resultado unitario histórico
+de la fase 02 se consigna en la [matriz de cobertura](MATRIZ_COBERTURA.md#ventas-en-espera).
+
 <a id="m25"></a>
 ### M25 · Recibos térmicos en navegador y en papel
 

@@ -14,6 +14,17 @@
   - Mínimo 1 caja física activa requerida. No desactivar una caja física con turno abierto. Baja lógica (`activa = 0`). Soporte de turnos multicaja simultáneos.
 - **Movimientos del turno:** registra ventas y movimientos de efectivo en turnos abiertos. Las porciones registradas como pagos y los importes de ingresos y egresos de efectivo son positivos.
 
+## Ventas en espera
+
+- **Poner en espera** guarda un borrador sin cobrar. El POS vacía el carrito cuando termina el guardado. El borrador no genera venta, pago, recibo, factura ni movimiento de inventario. Tampoco reserva existencias ni integra el arqueo.
+- El navegador conserva en IndexedDB las referencias a productos y opciones, las cantidades, los precios de referencia, el descuento propuesto y los datos de identificación y control del borrador. El alias opcional se conserva en el almacenamiento local del sitio. El motivo del descuento, los datos del cliente y el formulario de pago se vuelven a introducir cuando corresponda.
+- Para listar, guardar o recuperar se requiere conexión, el mismo origen y perfil del navegador, y el mismo negocio, terminal emparejada, cajero, estación y apertura de turno verificados. Se admiten hasta diez borradores activos en ese ámbito, contando los cobros en revisión. Las pestañas comparten los datos del sitio y solo una puede controlar el borrador recuperado.
+- **Recuperar** revisa catálogo, precio, opciones, disponibilidad y descuento vigentes. El cajero debe aceptar la revisión antes de seguir. Si tiene otro carrito, puede cancelar o guardarlo antes de recuperar. Si vuelve a poner en espera un borrador recuperado, la última copia guardada conserva el mismo identificador.
+- **Descartar** requiere confirmación individual del titular y retira el contenido del borrador. Para el cierre se resuelven o descartan los borradores de esa apertura. Un cobro incierto o datos locales del turno que no se pueden verificar bloquean el cierre. Si se reabre el turno, los borradores de la apertura anterior quedan fuera de la lista.
+- Al iniciar el cobro de un borrador recuperado se vincula una clave de venta al intento. Si falta confirmación, la clave queda en revisión hasta conciliar el movimiento original o el ticket local correspondiente. Los intentos en revisión no admiten otra edición, descarte ni otro cobro.
+
+Consulta los [pasos para recuperar un borrador o conciliar un cobro](VENTAS_OFFLINE.md#borradores-y-cobros-en-revisión).
+
 ## Ventas sin conexión
 
 - Solo se encolan ventas. Cada clave identifica una venta del negocio, operador y turno originales. El servidor valida la sesión y los permisos vigentes. Reenviar un ticket confirmado recupera el movimiento sin duplicar pagos, inventario ni solicitud fiscal.

@@ -2,6 +2,7 @@
 
 import { createContext, useContext, useState, useEffect, useCallback, useLayoutEffect, useRef, useMemo } from 'react';
 import { useCarrito } from '../_hooks/useCarrito';
+import { identidadEspera, useVentasEnEspera } from '../_hooks/useVentasEnEspera';
 import { useInactividad } from '../_hooks/useInactividad';
 import { useConectividad } from '../_hooks/useConectividad';
 import { useOfflineSync } from '../_hooks/useOfflineSync';
@@ -12,6 +13,14 @@ const CajaContext = createContext(null);
 
 function esIdMovimiento(id) {
     return /^[1-9]\d*$/.test(String(id));
+}
+
+function avisarSalida(tenantId) {
+    if (!tenantId) return;
+    try {
+        localStorage.setItem('pos-salida', tenantId);
+        localStorage.removeItem('pos-salida');
+    } catch { /* El foco vuelve a verificar la sesión con el servidor. */ }
 }
 
 export function CajaProvider({ children }) {
@@ -30,6 +39,9 @@ export function CajaProvider({ children }) {
 
     // Estados de modales
     const [mostrarModalCobro, setMostrarModalCobro] = useState(false);
+    const modalCobroAbierto = useRef(false);
+    const enviandoCobro = useRef(false);
+    const bloqueoEspera = useRef(false);
     const [productoParaPersonalizar, setProductoParaPersonalizar] = useState(null);
     const [mostrarModalArqueo, setMostrarModalArqueo] = useState(false);
     const [modalMovimientosConfig, setModalMovimientosConfig] = useState({ isOpen: false, tipo: 'ingreso' });
@@ -47,6 +59,7 @@ export function CajaProvider({ children }) {
     // Mensajes y alertas
     const [mensaje, setMensaje] = useState(null);
     const [error, setError] = useState(null);
+    const [claveEsperaVerificada, setClaveEsperaVerificada] = useState(null);
 
     useEffect(() => {
         if (!mensaje) return;
@@ -59,14 +72,40 @@ export function CajaProvider({ children }) {
         setError(null);
     }, []);
 
+    // ModalCobro llama a este callback al enviar y comunica el resultado mediante
+    // onError u onVentaExitosa. No se puede cerrar entre esos puntos.
+    const limpiarAlertasVista = useCallback(() => {
+        if (modalCobroAbierto.current) enviandoCobro.current = true;
+        limpiarAlertas();
+    }, [limpiarAlertas]);
+
+    const mostrarErrorVista = useCallback(mensaje => {
+        if (modalCobroAbierto.current) enviandoCobro.current = false;
+        setError(mensaje);
+    }, []);
+
     // Hook de gestión integral del Carrito
     const carritoHook = useCarrito({
         onError: setError,
-        onLimpiarAlertas: limpiarAlertas
+        onLimpiarAlertas: limpiarAlertas,
+        bloqueado: bloqueoEspera
     });
+
+    const cargaActual = useRef(0);
+    const reiniciarModalesPedido = useCallback(() => {
+        modalCobroAbierto.current = false;
+        enviandoCobro.current = false;
+        setMostrarModalCobro(false);
+        setMostrarModalArqueo(false);
+        setProductoParaPersonalizar(null);
+    }, []);
 
     // Hook de Cierre por Inactividad para roles de alta seguridad (15 minutos)
     useInactividad(usuarioActual, (mensajeInactividad) => {
+        avisarSalida(usuarioActual?.tenantId);
+        cargaActual.current++;
+        reiniciarModalesPedido();
+        setClaveEsperaVerificada(null);
         setUsuarioActual(null);
         carritoHook.vaciarCarrito();
         setError(mensajeInactividad);
@@ -80,14 +119,122 @@ export function CajaProvider({ children }) {
     const rol = usuarioActual?.rol;
     const conectado = Boolean(ultimaVerificacion) && !estaOffline;
     const sincronizacion = useOfflineSync(tenantId, operadorId, conectado);
-    const cargaActual = useRef(0);
     const sinConfirmar = useRef(new Set());
     const secuenciaTicket = useRef(0);
+    const ambitoPedido = JSON.stringify([tenantId, operadorId, cajaId, cajaAbierta?.caja_fisica_id,
+        cajaAbierta?.veces_reabierta, usuarioActual?.deviceId, rol]);
     const ambitoTicket = useMemo(() => {
         if (cerrandoSesion || !tenantId || !operadorId || !cajaId) return null;
-        return { clave: JSON.stringify([tenantId, operadorId, cajaId, rol]) };
-    }, [cerrandoSesion, tenantId, operadorId, cajaId, rol]);
+        return { clave: ambitoPedido };
+    }, [cerrandoSesion, tenantId, operadorId, cajaId, ambitoPedido]);
     const ambitoVigente = useRef(null);
+    const ambitoPedidoPrevio = useRef(ambitoPedido);
+    const { vaciarCarrito } = carritoHook;
+
+    useLayoutEffect(() => {
+        if (ambitoPedidoPrevio.current === ambitoPedido) return;
+        ambitoPedidoPrevio.current = ambitoPedido;
+        reiniciarModalesPedido();
+        vaciarCarrito();
+    }, [ambitoPedido, reiniciarModalesPedido, vaciarCarrito]);
+
+    const claveEsperaActual = JSON.stringify(identidadEspera(usuarioActual, cajaAbierta));
+    const identidad = useMemo(() => {
+        if (cerrandoSesion || claveEsperaActual !== claveEsperaVerificada) return null;
+        return JSON.parse(claveEsperaActual);
+    }, [cerrandoSesion, claveEsperaActual, claveEsperaVerificada]);
+    const identidadVigente = useRef(null);
+
+    useLayoutEffect(() => {
+        identidadVigente.current = identidad;
+        return () => { identidadVigente.current = null; };
+    }, [identidad]);
+
+    const aplicarDatosCaja = useCallback(datos => {
+        setConfiguracionNegocio(datos.configuracionNegocio);
+        setCajaAbierta(datos.cajaAbierta);
+        setCajasFisicas(datos.cajasFisicas || []);
+        setProductos(datos.productos || []);
+        setCategorias(datos.categorias || []);
+        setUsuarios(datos.usuarios || []);
+        setMovimientos(datos.cajaAbierta ? (datos.movimientos || []) : []);
+        setUsuarioActual(datos.usuarioSesion || null);
+        setClaveEsperaVerificada(JSON.stringify(identidadEspera(datos.usuarioSesion, datos.cajaAbierta)));
+        setSiguienteNumeroFactura(datos.siguienteNumeroFactura || 1);
+    }, []);
+
+    const invalidarSesion = useCallback(() => {
+        cargaActual.current++;
+        identidadVigente.current = null;
+        ambitoVigente.current = null;
+        setClaveEsperaVerificada(null);
+        setUsuarioActual(null);
+        setCargando(false);
+        reiniciarModalesPedido();
+        vaciarCarrito();
+    }, [reiniciarModalesPedido, vaciarCarrito]);
+
+    useEffect(() => {
+        const alSalir = evento => {
+            if (evento.key === 'pos-salida' && evento.newValue === tenantId) invalidarSesion();
+        };
+        window.addEventListener('storage', alSalir);
+        return () => window.removeEventListener('storage', alSalir);
+    }, [tenantId, invalidarSesion]);
+
+    const verificarCatalogo = useCallback(async origen => {
+        const respuesta = await fetch('/api/caja', { cache: 'no-store' });
+        if (identidadVigente.current !== origen) throw new Error('La sesión o el turno cambió.');
+        if ([401, 403].includes(respuesta.status)) invalidarSesion();
+        if (!respuesta.ok) throw new Error('No se pudo verificar el catálogo y el turno.');
+        const datos = await respuesta.json();
+        if (identidadVigente.current !== origen) throw new Error('La sesión o el turno cambió.');
+        const clave = JSON.stringify(identidadEspera(datos.usuarioSesion, datos.cajaAbierta));
+        if (clave !== JSON.stringify(origen)) {
+            cargaActual.current++;
+            identidadVigente.current = null;
+            ambitoVigente.current = null;
+            setCargando(false);
+            aplicarDatosCaja(datos);
+            throw new Error('La sesión, la terminal o el turno cambió.');
+        }
+        if (!Array.isArray(datos.productos)) throw new Error('El catálogo vigente no está disponible.');
+        setProductos(datos.productos);
+        return { productos: datos.productos, movimientos: datos.movimientos ?? [] };
+    }, [aplicarDatosCaja, invalidarSesion]);
+
+    const posOcupado = () => modalCobroAbierto.current || enviandoCobro.current ||
+        Boolean(productoParaPersonalizar || mostrarModalArqueo || modalMovimientosConfig.isOpen);
+    const ventasEnEspera = useVentasEnEspera({
+        identidad, conectado, verificarCatalogo, carritoHook, bloqueo: bloqueoEspera, posOcupado,
+        onError: setError, onMensaje: setMensaje
+    });
+    const controlPerdido = ventasEnEspera.activo?.perdido;
+
+    useEffect(() => {
+        if (!controlPerdido || !modalCobroAbierto.current || enviandoCobro.current) return;
+        reiniciarModalesPedido();
+        setError('Se perdió el control del borrador antes de enviar el cobro.');
+    }, [controlPerdido, reiniciarModalesPedido]);
+
+    async function verificarCierre() {
+        if (!ambitoTicket || ambitoVigente.current !== ambitoTicket) throw new Error('Verifica la sesión y el turno.');
+        if (identidad) {
+            const { movimientos } = await verificarCatalogo(identidad);
+            await ventasEnEspera.conciliar(identidad, movimientos);
+        } else {
+            // Otros roles pueden cerrar según sus permisos, sin leer pedidos del titular.
+            const respuesta = await fetch('/api/caja', { cache: 'no-store' });
+            const datos = await respuesta.json();
+            if (!respuesta.ok || datos.usuarioSesion?.tenantId !== tenantId ||
+                String(datos.usuarioSesion.id) !== String(operadorId) || datos.usuarioSesion.rol !== rol ||
+                String(datos.cajaAbierta?.id) !== String(cajaId) || datos.cajaAbierta.estado !== 'abierta' ||
+                datos.cajaAbierta.veces_reabierta !== cajaAbierta.veces_reabierta) {
+                throw new Error('Verifica la sesión y la apertura antes de cerrar.');
+            }
+        }
+        if (ambitoVigente.current !== ambitoTicket) throw new Error('Cambió la sesión o el turno.');
+    }
 
     useLayoutEffect(() => {
         ambitoVigente.current = ambitoTicket;
@@ -152,17 +299,10 @@ export function CajaProvider({ children }) {
             const res = await fetch('/api/caja');
             const data = await res.json();
             if (carga !== cargaActual.current) return;
+            if ([401, 403].includes(res.status)) invalidarSesion();
             if (!res.ok) throw new Error(data.error || 'Error al cargar datos de caja');
 
-            setConfiguracionNegocio(data.configuracionNegocio);
-            setCajaAbierta(data.cajaAbierta);
-            setCajasFisicas(data.cajasFisicas || []);
-            setProductos(data.productos || []);
-            setCategorias(data.categorias || []);
-            setUsuarios(data.usuarios || []);
-            setMovimientos(data.cajaAbierta ? (data.movimientos || []) : []);
-            setUsuarioActual(data.usuarioSesion || null);
-            setSiguienteNumeroFactura(data.siguienteNumeroFactura || 1);
+            aplicarDatosCaja(data);
 
             // Guardar catálogo en cache para uso offline
             const tid = data.usuarioSesion?.tenantId;
@@ -180,7 +320,7 @@ export function CajaProvider({ children }) {
         } finally {
             if (carga === cargaActual.current) setCargando(false);
         }
-    }, [estaOffline, usuarioActual?.tenantId]);
+    }, [aplicarDatosCaja, estaOffline, usuarioActual?.tenantId, invalidarSesion]);
 
     useEffect(() => {
         cargarDatos();
@@ -197,8 +337,13 @@ export function CajaProvider({ children }) {
     }, [sincronizacion.tickets, estaOffline, cargarDatos]);
 
     async function cerrarSesion() {
+        if (enviandoCobro.current) return;
         limpiarAlertas();
         ambitoVigente.current = null;
+        identidadVigente.current = null;
+        cargaActual.current++;
+        reiniciarModalesPedido();
+        setClaveEsperaVerificada(null);
         setCerrandoSesion(true);
         setRegistroTicket(null);
         try {
@@ -210,6 +355,7 @@ export function CajaProvider({ children }) {
         } catch (err) {
             console.error('Error al cerrar sesión:', err);
         }
+        avisarSalida(tenantId);
         setUsuarioActual(null);
         setCerrandoSesion(false);
         carritoHook.vaciarCarrito();
@@ -236,6 +382,7 @@ export function CajaProvider({ children }) {
 
     // Manejo de selección de productos desde el Catálogo
     function handleSeleccionarProducto(prod) {
+        if (bloqueoEspera.current || modalCobroAbierto.current) return;
         limpiarAlertas();
         if (prod.grupos_modificadores && prod.grupos_modificadores.length > 0) {
             setProductoParaPersonalizar(prod);
@@ -251,6 +398,7 @@ export function CajaProvider({ children }) {
     // Callbacks de éxito
     async function handleVentaExitosa(datosVenta) {
         if (!ambitoTicket || ambitoVigente.current !== ambitoTicket) return;
+        enviandoCobro.current = false;
         const local = Boolean(datosVenta.offline);
         const idConfirmado = !local && esIdMovimiento(datosVenta.movimientoId) ? datosVenta.movimientoId : null;
         setRegistroTicket({
@@ -288,7 +436,16 @@ export function CajaProvider({ children }) {
     }
 
     async function handleCierreExitoso(datosArqueo) {
+        if (ambitoVigente.current !== ambitoTicket) return;
+        cargaActual.current++;
+        identidadVigente.current = null;
+        ambitoVigente.current = null;
+        reiniciarModalesPedido();
+        try {
+            localStorage.setItem('pos-espera-cambio', crypto.randomUUID());
+        } catch { /* Las demás pestañas verificarán el turno al recuperar el foco. */ }
         setRegistroTicket(null);
+        setClaveEsperaVerificada(null);
         setCajaAbierta(null);
         setConfirmacionCierreCiego(datosArqueo);
         carritoHook.vaciarCarrito();
@@ -310,18 +467,41 @@ export function CajaProvider({ children }) {
 
     // Funciones de control de modales
     const abrirModalCobro = () => {
+        if (bloqueoEspera.current || posOcupado()) return;
         limpiarAlertas();
-        setMostrarModalCobro(true);
+        const abrir = () => {
+            modalCobroAbierto.current = true;
+            setMostrarModalCobro(true);
+        };
+        if (ventasEnEspera.activo) {
+            if (!ventasEnEspera.activo.fila.intento && !ventasEnEspera.activo.perdido) {
+                void ventasEnEspera.antesDeCobrar(abrir);
+            }
+            return;
+        }
+        try {
+            if (carritoHook.finalizarCarrito(productos).carrito.length) abrir();
+        } catch (err) {
+            setError(err.message);
+        }
     };
-    const cerrarModalCobro = () => setMostrarModalCobro(false);
+    const cerrarModalCobro = () => {
+        if (enviandoCobro.current || ambitoVigente.current !== ambitoTicket) return;
+        if (ventasEnEspera.activo?.fila.intento) setError(null);
+        ventasEnEspera.retirarIntento();
+        modalCobroAbierto.current = false;
+        setMostrarModalCobro(false);
+    };
 
     const abrirModalArqueo = () => {
+        if (bloqueoEspera.current || modalCobroAbierto.current) return;
         limpiarAlertas();
         setMostrarModalArqueo(true);
     };
     const cerrarModalArqueo = () => setMostrarModalArqueo(false);
 
     const abrirModalMovimientos = (tipo = 'ingreso') => {
+        if (bloqueoEspera.current || modalCobroAbierto.current) return;
         limpiarAlertas();
         setModalMovimientosConfig({ isOpen: true, tipo });
     };
@@ -351,9 +531,9 @@ export function CajaProvider({ children }) {
         // Alertas
         mensaje,
         setMensaje,
-        error,
-        setError,
-        limpiarAlertas,
+        error: error || (!mostrarModalArqueo && !mostrarModalCobro && ventasEnEspera.aviso) || null,
+        setError: mostrarErrorVista,
+        limpiarAlertas: limpiarAlertasVista,
         // Offline
         estaOffline,
         conectado,
@@ -361,7 +541,6 @@ export function CajaProvider({ children }) {
         ultimaVerificacion,
         // Modales y sus configuraciones
         mostrarModalCobro,
-        setMostrarModalCobro,
         abrirModalCobro,
         cerrarModalCobro,
         productoParaPersonalizar,
@@ -393,12 +572,21 @@ export function CajaProvider({ children }) {
         handleConfirmarModificadores,
         handleVentaExitosa,
         handleCierreExitoso,
+        verificarCierre,
+        invalidarSesion,
+        turnoVigente: () => Boolean(ambitoTicket && ambitoVigente.current === ambitoTicket),
+        cobroVigente: () => modalCobroAbierto.current && ambitoVigente.current === ambitoTicket,
         handleMovimientoExitoso,
         handleTurnoAbierto,
         siguienteNumeroFactura,
         setSiguienteNumeroFactura,
+        ventasEnEspera,
+        posOcupado: mostrarModalCobro || Boolean(productoParaPersonalizar || mostrarModalArqueo || modalMovimientosConfig.isOpen),
         // Estado y métodos del carrito
-        ...carritoHook
+        ...carritoHook,
+        setDescuentoVenta: valor => {
+            if (!enviandoCobro.current) carritoHook.setDescuentoVenta(valor);
+        }
     };
 
     return <CajaContext.Provider value={value}>{children}</CajaContext.Provider>;
