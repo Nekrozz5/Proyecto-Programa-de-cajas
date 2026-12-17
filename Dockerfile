@@ -21,12 +21,12 @@ FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5
 
 # Conservar los parches y la configuración de Alpine al desactivar solo wget.
 FROM alpine AS busybox-build
-ADD --checksum=sha256:7e3958c013c9013a99a91a1439878f03f74a50da126b5bba16370a9c4b2b20cb \
-    https://codeload.github.com/alpinelinux/aports/tar.gz/e46a92982a211e1b2266ec55590419b7d032dbc7 /tmp/aports.tar.gz
+ADD --checksum=sha256:d8cef8fcaf10ce4c3f1138b020a4bd9de9ef8dc8adcefceff1f98f9edda28e65 \
+    https://codeload.github.com/alpinelinux/aports/tar.gz/6886ccb041fe43c9cf0f1a76ad3d9a1f2a24785c /tmp/aports.tar.gz
 WORKDIR /ports/main/busybox
 RUN apk add --no-cache alpine-sdk linux-headers openssl-dev perl utmps-dev utmps-static \
     && tar -xzf /tmp/aports.tar.gz --strip-components=3 -C . \
-        aports-e46a92982a211e1b2266ec55590419b7d032dbc7/main/busybox \
+        aports-6886ccb041fe43c9cf0f1a76ad3d9a1f2a24785c/main/busybox \
     && abuild -F fetch verify unpack prepare \
     && cd src/build-dynamic \
     && sed 's/^CONFIG_WGET=y$/# CONFIG_WGET is not set/' ../busyboxconfig > .config \
@@ -37,7 +37,7 @@ RUN apk add --no-cache alpine-sdk linux-headers openssl-dev perl utmps-dev utmps
 
 FROM alpine AS runtime-os
 RUN apk upgrade --no-cache \
-    && apk add --no-cache 'busybox=1.37.0-r34' ca-certificates libstdc++ postgresql16-client tzdata utmps-libs \
+    && apk add --no-cache 'busybox=1.37.0-r35' ca-certificates libstdc++ postgresql16-client tzdata utmps-libs \
     && addgroup -g 1000 node \
     && adduser -D -u 1000 -G node node
 COPY --from=busybox-build /tmp/busybox /bin/busybox
