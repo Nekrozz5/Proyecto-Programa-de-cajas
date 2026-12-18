@@ -7,7 +7,10 @@
 const { Pool } = require('pg');
 const { readFileSync } = require('node:fs');
 
-const pools = new Map();
+// Next puede cargar este módulo desde varios bundles del servidor.
+// Todos deben reutilizar los mismos pools dentro del proceso.
+const clavePools = Symbol.for('programa-cajas.poolsPostgres');
+const pools = globalThis[clavePools] ??= new Map();
 
 function obtenerSslDesdeEntorno() {
     if (process.env.PG_SSL !== 'true') return undefined;
@@ -41,10 +44,14 @@ function obtenerPool(databaseUrl, options = {}) {
 
     const clave = databaseUrl;
     if (!pools.has(clave)) {
+        const idleTimeoutMillis = Number(options.idleTimeoutMillis || process.env.PG_POOL_IDLE_TIMEOUT_MS || 30_000);
+        if (!Number.isInteger(idleTimeoutMillis) || idleTimeoutMillis < 1) {
+            throw new Error('El tiempo de inactividad del pool PostgreSQL debe ser un entero positivo en milisegundos.');
+        }
         pools.set(clave, new Pool({
             connectionString: databaseUrl,
             max: resolverMaxPool(options),
-            idleTimeoutMillis: Number(options.idleTimeoutMillis || 30_000),
+            idleTimeoutMillis,
             connectionTimeoutMillis: Number(options.connectionTimeoutMillis || 5_000),
             ssl: options.ssl ?? obtenerSslDesdeEntorno()
         }));

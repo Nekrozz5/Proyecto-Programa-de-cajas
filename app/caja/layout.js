@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useEffectEvent, useRef } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { CajaProvider, useCaja } from './_context/CajaContext';
@@ -29,6 +29,12 @@ import {
     KeyRound
 } from 'lucide-react';
 
+const ATAJOS_POS = new Map([
+    ['Digit1', '[data-pos-buscar]'],
+    ['Digit2', '[data-pos-carrito]'],
+    ['Digit3', '[data-pos-abrir-cobro]']
+]);
+
 function CajaShell({ children }) {
     const pathname = usePathname();
     const {
@@ -46,6 +52,8 @@ function CajaShell({ children }) {
         limpiarAlertas,
         confirmacionCierreCiego,
         mostrarModalCobro,
+        origenFocoCobro,
+        origenFocoModificadores,
         cerrarModalCobro,
         siguienteNumeroFactura,
         productoParaPersonalizar,
@@ -72,6 +80,8 @@ function CajaShell({ children }) {
         handleTurnoAbierto,
         carrito,
         subtotalBrutoCarrito,
+        posOcupado,
+        ventasEnEspera,
         descuentoVenta,
         setDescuentoVenta,
         descuentoAplicadoNum,
@@ -82,7 +92,9 @@ function CajaShell({ children }) {
     // Control de Barra Lateral Desplegable (Drawer) con Auto-Ocultado por Inactividad
     const [sidebarAbierto, setSidebarAbierto] = useState(false);
     const [sidebarFijado, setSidebarFijado] = useState(false);
+    const [atajosActivos, setAtajosActivos] = useState(true);
     const timerCierreSidebarRef = useRef(null);
+    const origenSidebarRef = useRef(null);
 
     // Referencias y Estado para el Botón de Menú Secundario Semicircular Flotante
     const botonMenuPrincipalRef = useRef(null);
@@ -100,7 +112,8 @@ function CajaShell({ children }) {
         }
     };
 
-    const abrirSidebar = () => {
+    const abrirSidebar = (evento) => {
+        origenSidebarRef.current = evento.currentTarget;
         setSidebarAbierto(true);
     };
 
@@ -124,15 +137,71 @@ function CajaShell({ children }) {
         };
     }, [sidebarAbierto, sidebarFijado]);
 
-    useEffect(() => {
-        const handleKeyDown = (e) => {
-            if (e.key === 'Escape' && sidebarAbierto) {
-                cerrarSidebar();
+    const handleKeyDown = useEffectEvent((evento) => {
+        if (evento.defaultPrevented || evento.isComposing || evento.keyCode === 229) return;
+        const destino = evento.target instanceof Element ? evento.target : null;
+        const pos = pathname === '/caja/pos' ? mainContenedorRef.current?.querySelector('[data-pos]') : null;
+        const dialogoCobro = mostrarModalCobro
+            ? mainContenedorRef.current?.querySelector('[data-pos-cobro-dialogo][open]')
+            : null;
+        const capturaBarras = destino?.closest('[data-captura-barras]');
+        if (capturaBarras) return;
+        const editando = destino?.closest('input:not([type="checkbox"]):not([type="radio"]):not([type="button"]), textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"]');
+
+        if (evento.repeat) {
+            if ((evento.key === 'Escape' && (dialogoCobro?.contains(destino) || (sidebarAbierto && !editando))) ||
+                (evento.key === 'Enter' && dialogoCobro?.contains(destino) && !destino?.closest('textarea, [contenteditable]')) ||
+                (['Enter', ' '].includes(evento.key) && !editando && (pos?.contains(destino) || dialogoCobro?.contains(destino)))) {
+                evento.preventDefault();
             }
-        };
+            return;
+        }
+
+        const cancelar = evento.key === 'Escape' && !evento.ctrlKey && !evento.shiftKey && !evento.altKey && !evento.metaKey;
+        const comando = evento.ctrlKey && evento.shiftKey && !evento.altKey && !evento.metaKey && !evento.getModifierState('AltGraph')
+            ? ATAJOS_POS.get(evento.code)
+            : null;
+        if (!cancelar && (!comando || !atajosActivos || !pos || sidebarAbierto || ventasEnEspera.ocupado || editando)) return;
+
+        const dialogosVisibles = Array.from(document.querySelectorAll('dialog[open], [role="dialog"], [role="alertdialog"]'))
+            .filter((dialogo) => dialogo.getClientRects().length && !dialogo.closest('[hidden], [aria-hidden="true"]'));
+        const capaAbierta = posOcupado || dialogosVisibles.length > 0;
+
+        if (cancelar) {
+            if (dialogoCobro) {
+                if (!dialogoCobro.contains(destino)) return;
+                evento.preventDefault();
+                dialogoCobro.querySelector('[data-pos-cancelar-cobro]')?.click();
+            } else if (pos && productoParaPersonalizar && !mostrarModalArqueo && !modalMovimientosConfig.isOpen &&
+                dialogosVisibles.every((dialogo) => dialogo.closest('[data-pos-modificadores]'))) {
+                evento.preventDefault();
+                const origen = origenFocoModificadores.current;
+                setProductoParaPersonalizar(null);
+                requestAnimationFrame(() => {
+                    if (!pos.isConnected || document.querySelector('dialog:modal')) return;
+                    if (origen instanceof HTMLElement && origen !== document.body && origen.isConnected) origen.focus();
+                    else pos.querySelector('[data-pos-buscar]')?.focus();
+                });
+            } else if (!capaAbierta && sidebarAbierto && !editando) {
+                evento.preventDefault();
+                cerrarSidebar();
+                origenSidebarRef.current?.focus();
+            }
+            return;
+        }
+
+        if (capaAbierta) return;
+        const control = pos.querySelector(comando);
+        if (!control || control.matches(':disabled, [aria-disabled="true"]') || control.closest('[inert]')) return;
+        evento.preventDefault();
+        if (evento.code === 'Digit3') control.click();
+        else control.focus();
+    });
+
+    useEffect(() => {
         window.addEventListener('keydown', handleKeyDown);
         return () => window.removeEventListener('keydown', handleKeyDown);
-    }, [sidebarAbierto]);
+    }, [pathname]);
 
     // Detección reactiva de visibilidad del botón principal de menú
     // Muestra el botón semicircular flotante en el lateral derecho SOLO cuando el botón principal no se ve en pantalla
@@ -224,6 +293,7 @@ function CajaShell({ children }) {
 
             {/* BARRA LATERAL IZQUIERDA (DRAWER RETRÁCTIL CON AUTO-OCULTADO INTELIGENTE) */}
             <aside
+                inert={!sidebarAbierto}
                 onMouseMove={reiniciarTimerCierreAuto}
                 onMouseEnter={reiniciarTimerCierreAuto}
                 onTouchStart={reiniciarTimerCierreAuto}
@@ -525,6 +595,21 @@ function CajaShell({ children }) {
 
                 {/* CONTENIDO PRINCIPAL */}
                 <div className="p-4 sm:p-6 flex-1">
+                    {pathname === '/caja/pos' && cajaAbierta && (
+                        <div className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700">
+                            <label className="inline-flex min-h-8 items-center gap-2 font-semibold">
+                                <input type="checkbox" checked={atajosActivos} onChange={(evento) => setAtajosActivos(evento.target.checked)}
+                                    aria-describedby="ayuda-atajos-pos" />
+                                Atajos de venta
+                            </label>
+                            <div id="ayuda-atajos-pos" className="flex flex-wrap gap-x-4 gap-y-1">
+                                <span><kbd>Ctrl+Mayús+1</kbd> Buscar</span>
+                                <span><kbd>Ctrl+Mayús+2</kbd> Carrito</span>
+                                <span><kbd>Ctrl+Mayús+3</kbd> Abrir cobro</span>
+                                <span><kbd>Esc</kbd> Cancelar cobro</span>
+                            </div>
+                        </div>
+                    )}
                     {error && (
                         <div className="mb-4 flex items-center justify-between rounded-xl border border-red-200 bg-red-50 p-4 text-xs sm:text-sm text-red-800 shadow-xs">
                             <div className="flex items-center gap-2">
@@ -584,6 +669,7 @@ function CajaShell({ children }) {
                     {/* MODALES GLOBALES DEL FLUJO DE CAJA */}
                     <ModalCobro
                         isOpen={mostrarModalCobro}
+                        origenFoco={origenFocoCobro}
                         onClose={cerrarModalCobro}
                         cajaAbierta={cajaAbierta}
                         usuarioActual={usuarioActual}
@@ -601,13 +687,15 @@ function CajaShell({ children }) {
                         onLimpiarAlertas={limpiarAlertas}
                     />
 
-                    <ModalModificadores
-                        producto={productoParaPersonalizar}
-                        onClose={() => setProductoParaPersonalizar(null)}
-                        onConfirmar={handleConfirmarModificadores}
-                        onError={setError}
-                        onLimpiarAlertas={limpiarAlertas}
-                    />
+                    <div data-pos-modificadores>
+                        <ModalModificadores
+                            producto={productoParaPersonalizar}
+                            onClose={() => setProductoParaPersonalizar(null)}
+                            onConfirmar={handleConfirmarModificadores}
+                            onError={setError}
+                            onLimpiarAlertas={limpiarAlertas}
+                        />
+                    </div>
 
                     <ModalArqueoCiego
                         isOpen={mostrarModalArqueo}

@@ -7,6 +7,7 @@ import { useInactividad } from '../_hooks/useInactividad';
 import { useConectividad } from '../_hooks/useConectividad';
 import { useOfflineSync } from '../_hooks/useOfflineSync';
 import { guardarCatalogoCache, obtenerCatalogoCache } from '../_lib/offline-db';
+import { claveFavoritosPos } from '../_lib/favoritos';
 import { cambiarPasswordAction } from '@/server/actions/admin.actions';
 
 const CajaContext = createContext(null);
@@ -30,6 +31,7 @@ export function CajaProvider({ children }) {
     const [cajaAbierta, setCajaAbierta] = useState(null);
     const [cajasFisicas, setCajasFisicas] = useState([]);
     const [productos, setProductos] = useState([]);
+    const [catalogoServidor, setCatalogoServidor] = useState(null);
     const [categorias, setCategorias] = useState([]);
     const [usuarios, setUsuarios] = useState([]);
     const [movimientos, setMovimientos] = useState([]);
@@ -40,6 +42,10 @@ export function CajaProvider({ children }) {
     // Estados de modales
     const [mostrarModalCobro, setMostrarModalCobro] = useState(false);
     const modalCobroAbierto = useRef(false);
+    const mesasAbiertas = useRef(false);
+    const retiroAbierto = useRef(false);
+    const [origenFocoCobro, setOrigenFocoCobro] = useState(null);
+    const origenFocoModificadores = useRef(null);
     const enviandoCobro = useRef(false);
     const bloqueoEspera = useRef(false);
     const [productoParaPersonalizar, setProductoParaPersonalizar] = useState(null);
@@ -151,14 +157,16 @@ export function CajaProvider({ children }) {
     }, [identidad]);
 
     const aplicarDatosCaja = useCallback(datos => {
+        const sesion = datos.usuarioSesion || null;
         setConfiguracionNegocio(datos.configuracionNegocio);
         setCajaAbierta(datos.cajaAbierta);
         setCajasFisicas(datos.cajasFisicas || []);
         setProductos(datos.productos || []);
+        setCatalogoServidor({ sesion, productos: datos.productos });
         setCategorias(datos.categorias || []);
         setUsuarios(datos.usuarios || []);
         setMovimientos(datos.cajaAbierta ? (datos.movimientos || []) : []);
-        setUsuarioActual(datos.usuarioSesion || null);
+        setUsuarioActual(sesion);
         setClaveEsperaVerificada(JSON.stringify(identidadEspera(datos.usuarioSesion, datos.cajaAbierta)));
         setSiguienteNumeroFactura(datos.siguienteNumeroFactura || 1);
     }, []);
@@ -200,10 +208,11 @@ export function CajaProvider({ children }) {
         }
         if (!Array.isArray(datos.productos)) throw new Error('El catálogo vigente no está disponible.');
         setProductos(datos.productos);
+        setCatalogoServidor(actual => ({ ...actual, productos: datos.productos }));
         return { productos: datos.productos, movimientos: datos.movimientos ?? [] };
     }, [aplicarDatosCaja, invalidarSesion]);
 
-    const posOcupado = () => modalCobroAbierto.current || enviandoCobro.current ||
+    const posOcupado = () => mesasAbiertas.current || retiroAbierto.current || modalCobroAbierto.current || enviandoCobro.current ||
         Boolean(productoParaPersonalizar || mostrarModalArqueo || modalMovimientosConfig.isOpen);
     const ventasEnEspera = useVentasEnEspera({
         identidad, conectado, verificarCatalogo, carritoHook, bloqueo: bloqueoEspera, posOcupado,
@@ -295,7 +304,8 @@ export function CajaProvider({ children }) {
                 return;
             }
 
-            if (!enSegundoPlano) setCargando(true);
+            // La reconexión no debe desmontar un cobro que conserva su clave de recuperación.
+            if (!enSegundoPlano && !mesasAbiertas.current && !retiroAbierto.current && !modalCobroAbierto.current) setCargando(true);
             const res = await fetch('/api/caja');
             const data = await res.json();
             if (carga !== cargaActual.current) return;
@@ -385,6 +395,7 @@ export function CajaProvider({ children }) {
         if (bloqueoEspera.current || modalCobroAbierto.current) return;
         limpiarAlertas();
         if (prod.grupos_modificadores && prod.grupos_modificadores.length > 0) {
+            origenFocoModificadores.current = document.activeElement;
             setProductoParaPersonalizar(prod);
         } else {
             carritoHook.agregarAlCarrito(prod, []);
@@ -396,9 +407,7 @@ export function CajaProvider({ children }) {
     }
 
     // Callbacks de éxito
-    async function handleVentaExitosa(datosVenta) {
-        if (!ambitoTicket || ambitoVigente.current !== ambitoTicket) return;
-        enviandoCobro.current = false;
+    function registrarTicket(datosVenta) {
         const local = Boolean(datosVenta.offline);
         const idConfirmado = !local && esIdMovimiento(datosVenta.movimientoId) ? datosVenta.movimientoId : null;
         setRegistroTicket({
@@ -409,6 +418,9 @@ export function CajaProvider({ children }) {
             local,
             ejemplar: local || datosVenta.repetida ? 'copia' : 'original',
             montoTotal: datosVenta.montoTotal ?? datosVenta.monto,
+            propina: datosVenta.propina,
+            totalConPropina: datosVenta.totalConPropina,
+            repetida: datosVenta.repetida,
             descuentoTotal: datosVenta.descuentoTotal ?? datosVenta.descuento,
             metodoPago: datosVenta.metodoPago,
             montoEfectivo: datosVenta.montoEfectivo,
@@ -416,8 +428,21 @@ export function CajaProvider({ children }) {
             recibido: datosVenta.recibido ?? datosVenta.montoRecibido,
             cambio: datosVenta.cambio
         });
+    }
+
+    function handleCobroPersistente(venta, turnoId) {
+        if (!ambitoTicket || ambitoVigente.current !== ambitoTicket) return;
+        // Administración puede cobrar en otro turno. El ticket pertenece al turno de origen.
+        if (String(turnoId) === String(cajaId)) registrarTicket(venta);
+        void cargarDatos({ enSegundoPlano: true });
+    }
+
+    async function handleVentaExitosa(datosVenta) {
+        if (!ambitoTicket || ambitoVigente.current !== ambitoTicket) return;
+        enviandoCobro.current = false;
+        registrarTicket(datosVenta);
         carritoHook.vaciarCarrito();
-        if (local) {
+        if (datosVenta.offline) {
             setMensaje('Venta guardada localmente. Se enviará al servidor cuando vuelva la conexión.');
             // No recargamos datos del servidor — estamos offline
             return;
@@ -469,7 +494,9 @@ export function CajaProvider({ children }) {
     const abrirModalCobro = () => {
         if (bloqueoEspera.current || posOcupado()) return;
         limpiarAlertas();
+        const origenFoco = document.activeElement;
         const abrir = () => {
+            setOrigenFocoCobro(origenFoco);
             modalCobroAbierto.current = true;
             setMostrarModalCobro(true);
         };
@@ -507,6 +534,10 @@ export function CajaProvider({ children }) {
     };
     const cerrarModalMovimientos = () => setModalMovimientosConfig({ isOpen: false, tipo: 'ingreso' });
 
+    const claveFavoritos = !cerrandoSesion && usuarioActual === catalogoServidor?.sesion
+        ? claveFavoritosPos(usuarioActual)
+        : null;
+
     const value = {
         cargando,
         setCargando,
@@ -515,6 +546,9 @@ export function CajaProvider({ children }) {
         cajasFisicas,
         setCajasFisicas,
         productos,
+        // Una copia offline puede mostrar productos, pero no confirma sus bajas.
+        catalogoConfirmado: productos === catalogoServidor?.productos,
+        claveFavoritos,
         setProductos,
         categorias,
         setCategorias,
@@ -541,6 +575,8 @@ export function CajaProvider({ children }) {
         ultimaVerificacion,
         // Modales y sus configuraciones
         mostrarModalCobro,
+        origenFocoCobro,
+        origenFocoModificadores,
         abrirModalCobro,
         cerrarModalCobro,
         productoParaPersonalizar,
@@ -571,6 +607,10 @@ export function CajaProvider({ children }) {
         handleSeleccionarProducto,
         handleConfirmarModificadores,
         handleVentaExitosa,
+        handleMesaCobrada: handleCobroPersistente,
+        handleRetiroCobrado: handleCobroPersistente,
+        mesasAbiertas,
+        retiroAbierto,
         handleCierreExitoso,
         verificarCierre,
         invalidarSesion,

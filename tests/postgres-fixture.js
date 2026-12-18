@@ -182,8 +182,10 @@ function prepararPlaywright(args) {
             ...process.env,
             TENANCY_MODE: 'AWS_MULTI_TENANT',
             TENANT_HOST_SUFFIX: 'localhost',
-            // Next conserva un pool por negocio mientras recorre la suite.
+            // El procesador de correos también recorre todos los negocios.
+            // Liberar pronto los clientes ociosos permite compartir el clúster.
             PG_POOL_MAX: '3',
+            PG_POOL_IDLE_TIMEOUT_MS: '1000',
             TENANT_DATABASE_URL: plan.cafeteria.url,
             TENANT_DATABASE_URLS_JSON: JSON.stringify(Object.fromEntries(
                 negocios.map((slug) => [slug, plan[slug].url])
@@ -216,7 +218,7 @@ function prepararPlaywright(args) {
             }
         }
         return conServidorE2E(env, (entorno) => correrPlaywright(entorno, args));
-    });
+    }, { max: 1, idleTimeoutMillis: 1000 });
 }
 
 if (require.main === module) {

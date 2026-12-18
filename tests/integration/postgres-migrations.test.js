@@ -95,7 +95,7 @@ test('si también falla el cierre se comunican ambos errores', opciones, async (
     });
 });
 
-prueba('base vacía a v14 concurrente con rollback completo ante fallo de inicialización', async (pool) => {
+prueba(`base vacía a v${VERSION_VIGENTE} concurrente con rollback completo ante fallo de inicialización`, async (pool) => {
     await assert.rejects(ejecutarMigracionesEnPool(pool, () => {
         throw new Error('Falla de inicialización simulada.');
     }), /Falla de inicialización simulada/);
@@ -109,14 +109,17 @@ prueba('base vacía a v14 concurrente con rollback completo ante fallo de inicia
     ]), [VERSION_VIGENTE, VERSION_VIGENTE]);
     await verificarHistorial(pool);
     assert.deepEqual((await tablasPublicas()).rows.map(({ tablename }) => tablename), [
-        'ajustes_fiscales', 'cajas', 'cajas_fisicas', 'categorias', 'combo_componentes', 'configuracion_negocio',
-        'configuracion_smtp', 'correos_cierre', 'detalle_movimientos', 'detalle_movimientos_combos',
-        'detalle_movimientos_modificadores', 'dispositivo_pruebas_usadas', 'dispositivos_pos',
-        'dispositivos_pos_desafios', 'eventos_auditoria', 'grupos_modificadores',
-        'insumos', 'intentos_fiscales', 'login_intentos', 'modificadores_opciones', 'movimientos', 'movimientos_insumos',
-        'movimientos_pagos', 'notificacion_destinatarios',
-        'presentaciones_stock',
-        'producto_grupos_modificadores', 'productos', 'proveedores', 'recetas',
+        'adjuntos_compra',
+        'ajustes_fiscales', 'autorizaciones_descuento', 'cajas', 'cajas_fisicas', 'categorias', 'cobros_division_mesa', 'combo_componentes', 'configuracion_negocio',
+        'configuracion_smtp', 'conteos', 'conteos_lineas', 'conteos_operaciones',
+        'correos_cierre', 'cuentas_mesa', 'detalle_movimientos', 'detalle_movimientos_combos',
+        'detalle_movimientos_modificadores', 'devoluciones', 'devoluciones_detalle', 'dispositivo_pruebas_usadas', 'dispositivos_pos',
+        'dispositivos_pos_desafios', 'divisiones_mesa', 'elaboraciones', 'eventos_auditoria', 'formulas_intermedios', 'grupos_modificadores',
+        'insumos', 'intentos_fiscales', 'login_intentos', 'mesas', 'modificadores_opciones', 'movimientos', 'movimientos_insumos',
+        'movimientos_pagos', 'notificacion_destinatarios', 'operaciones_propina', 'operaciones_retiro',
+        'ordenes_compra', 'ordenes_compra_lineas', 'ordenes_compra_recepciones', 'pedidos_retiro',
+        'pines_supervisor', 'presentaciones_stock',
+        'producto_grupos_modificadores', 'productos', 'propinas', 'proveedores', 'recetas',
         'schema_migrations', 'sesiones_admin', 'solicitudes_fiscales', 'usuarios'
     ]);
     assert.equal((await pool.query('SELECT COUNT(*)::int AS total FROM configuracion_negocio')).rows[0].total, 0);
@@ -141,7 +144,7 @@ prueba('base vacía a v14 concurrente con rollback completo ante fallo de inicia
     assert.equal((await pool.query('SELECT creado_por FROM notificacion_destinatarios')).rows[0].creado_por, usuario.id);
 });
 
-prueba('v14 reaplicada conserva el historial, la precisión y las fechas', async (pool) => {
+prueba(`v${VERSION_VIGENTE} reaplicada conserva el historial, la precisión y las fechas`, async (pool) => {
     assert.equal(await ejecutarMigracionesEnPool(pool), VERSION_VIGENTE);
     const aplicadas = await verificarHistorial(pool);
     await pool.query(`
@@ -157,7 +160,7 @@ prueba('v14 reaplicada conserva el historial, la precisión y las fechas', async
     });
 });
 
-prueba('v7 a v14 conserva el Kardex y archiva el stock directo y los combos afectados', async (pool) => {
+prueba(`v7 a v${VERSION_VIGENTE} conserva el Kardex y archiva el stock directo y los combos afectados`, async (pool) => {
     const historial = await prepararVersion(pool, 7);
     assert.deepEqual(await inventario(pool), {
         presentaciones: false, directos: true, lotes: true, stock: columnasStock,
@@ -202,7 +205,7 @@ prueba('v7 a v14 conserva el Kardex y archiva el stock directo y los combos afec
     );
 });
 
-test('v11 a v14 genera solicitudes históricas solo en el negocio que factura', opciones, () =>
+test(`v11 a v${VERSION_VIGENTE} genera solicitudes históricas solo en el negocio que factura`, opciones, () =>
     conBasesPostgres(['factura', 'interno'], async ({ factura, interno }) => {
         for (const pool of [factura, interno]) {
             const historial = await prepararVersion(pool, 11);
@@ -241,7 +244,7 @@ test('v11 a v14 genera solicitudes históricas solo en el negocio que factura', 
 );
 
 for (const version of [12, 13]) {
-    prueba(`v${version} a v14 conserva solicitud, intento, venta y Kardex`, async (pool) => {
+    prueba(`v${version} a v${VERSION_VIGENTE} conserva solicitud, intento, venta y Kardex`, async (pool) => {
         const historial = await prepararVersion(pool, version);
         const campos = await columnas(pool, 'movimientos');
         assert.equal(campos.includes('origen_offline'), version === 13);

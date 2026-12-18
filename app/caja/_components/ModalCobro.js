@@ -1,8 +1,11 @@
 'use client';
 
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { registrarVentaAction } from '../../../server/actions/ventas.actions';
+import { Supervisor, GestionPinSupervisor } from './Supervisor';
+import { useSupervisor } from '../_lib/supervisor';
 import { useCaja } from '../_context/CajaContext';
+import { calcularCobroConPropina } from '../_lib/propinas';
 import {
     Banknote,
     QrCode,
@@ -32,6 +35,8 @@ import {
     restarCentavos
 } from '@/lib/dinero';
 
+const sinPropina = { importe: '0', medio: 'efectivo', confirmada: false };
+
 function diferenciaCentavos(total, parte) {
     if (parte === null || parte > total) return null;
     try {
@@ -55,6 +60,7 @@ export default function ModalCobro(props) {
 function FormularioCobro({
     contextCaja,
     isOpen,
+    origenFoco,
     onClose,
     cajaAbierta,
     usuarioActual,
@@ -79,6 +85,8 @@ function FormularioCobro({
     const habilitaDelivery = Number(config?.habilita_delivery ?? 0) === 1 || Boolean(config?.habilita_delivery);
 
     const [metodoPago, setMetodoPago] = useState('efectivo');
+    const [propina, setPropina] = useState(sinPropina);
+    const [cobroIncierto, setCobroIncierto] = useState(null);
     const [referenciaExterna, setReferenciaExterna] = useState('');
     const [esEnvioMototaxi, setEsEnvioMototaxi] = useState(false);
     const [clienteEntrega, setClienteEntrega] = useState('');
@@ -105,6 +113,29 @@ function FormularioCobro({
     const [sesionExpirada, setSesionExpirada] = useState(false);
     const [pinReconexion, setPinReconexion] = useState('');
     const [reautenticando, setReautenticando] = useState(false);
+    const dialogoRef = useRef(null);
+    const tituloRef = useRef(null);
+    const formularioRef = useRef(null);
+
+    useLayoutEffect(() => {
+        if (!isOpen) return;
+        const dialogo = dialogoRef.current;
+        dialogo.showModal();
+        tituloRef.current.focus();
+        return () => {
+            dialogo.close();
+            queueMicrotask(() => {
+                if (dialogo.open || document.querySelector('dialog:modal')) return;
+                if (origenFoco instanceof HTMLElement && origenFoco !== document.body && origenFoco.isConnected) {
+                    origenFoco.focus();
+                    if (document.activeElement === origenFoco) return;
+                }
+                if (document.activeElement === document.body) {
+                    document.querySelector('[data-pos-carrito]')?.focus();
+                }
+            });
+        };
+    }, [isOpen, origenFoco]);
 
     useEffect(() => {
         if (isOpen) {
@@ -124,8 +155,6 @@ function FormularioCobro({
     const maxDescuentoCentavos = proporcionRedondeadaCentavos(bolivianosACentavos(subtotalBrutoCarrito), 15, 100);
     const maxDescuentoCajero = centavosABolivianos(maxDescuentoCentavos);
     const superaLimiteCajero = !esAdministrativo && bolivianosACentavos(descuentoAplicadoNum) > maxDescuentoCentavos;
-    const descuentoBloqueado = Boolean(descuentoInvalido || superaLimiteCajero);
-    const usaEfectivo = metodoPago === 'efectivo' || metodoPago === 'mixto';
     const metodoEditado = parteMixtaEditada?.metodo ?? 'efectivo';
     const parteCentavos = parteMixtaEditada
         ? leerImporteCentavos(parteMixtaEditada.valor)
@@ -134,7 +163,7 @@ function FormularioCobro({
     const partesMixtas = metodoEditado === 'efectivo'
         ? { efectivo: parteCentavos, qr: complementoCentavos }
         : { efectivo: complementoCentavos, qr: parteCentavos };
-    const efectivoCentavos = metodoPago === 'mixto' ? partesMixtas.efectivo : (usaEfectivo ? totalCentavos : 0);
+    const efectivoCentavos = metodoPago === 'mixto' ? partesMixtas.efectivo : (metodoPago === 'efectivo' ? totalCentavos : 0);
     const qrCentavos = metodoPago === 'mixto' ? partesMixtas.qr : (metodoPago === 'qr' ? totalCentavos : 0);
     const mixtoDescuadrado = metodoPago === 'mixto' && (
         !(efectivoCentavos > 0) || !(qrCentavos > 0)
@@ -148,9 +177,12 @@ function FormularioCobro({
         ? parteMixtaEditada.valor
         : (partesMixtas.qr === null ? '' : String(centavosABolivianos(partesMixtas.qr)));
 
+    const cobro = calcularCobroConPropina(totalCentavos, efectivoCentavos ?? 0, qrCentavos ?? 0, propina);
+    const efectivoFisico = cobro?.efectivo ?? efectivoCentavos;
+    const usaEfectivo = metodoPago === 'efectivo' || metodoPago === 'mixto' || efectivoFisico > 0;
     const recibidoCentavos = usaEfectivo && montoRecibido !== '' ? leerImporteCentavos(montoRecibido) : null;
     const cambioCentavos = !usaEfectivo || montoRecibido === '' ? 0
-        : (recibidoCentavos === null ? null : diferenciaCentavos(recibidoCentavos, efectivoCentavos));
+        : (recibidoCentavos === null ? null : diferenciaCentavos(recibidoCentavos, efectivoFisico));
     const faltaDineroRecibido = cambioCentavos === null;
     const cambioInvalido = usaEfectivo && cambioManual !== null && cambioManual !== '' &&
         leerImporteCentavos(cambioManual) !== cambioCentavos;
@@ -159,7 +191,7 @@ function FormularioCobro({
 
     useEffect(() => {
         setCambioManual(null);
-    }, [metodoPago, montoRecibido, efectivoCentavos]);
+    }, [metodoPago, montoRecibido, efectivoFisico]);
 
     function handleSeleccionarMetodoPago(nuevoMetodo) {
         setMetodoPago(nuevoMetodo);
@@ -193,6 +225,8 @@ function FormularioCobro({
     }
 
     function resetearFormularioCobro() {
+        setPropina(sinPropina);
+        setCobroIncierto(null);
         setMetodoPago('efectivo');
         setMontoRecibido('');
         setCambioManual(null);
@@ -224,90 +258,150 @@ function FormularioCobro({
         }
     }
 
+    function datosVenta() {
+        const canalVentaCalculado = (metodoPago === 'pedidos_ya' || metodoPago === 'yango')
+            ? metodoPago
+            : (esEnvioMototaxi ? 'mototaxi' : 'local');
+
+        const datosEntregaPayload = esEnvioMototaxi
+            ? {
+                cliente: clienteEntrega.trim(),
+                direccion: direccionEntrega.trim(),
+                telefono: telefonoEntrega.trim()
+            }
+            : null;
+
+        const referenciaExternaPayload = (metodoPago === 'pedidos_ya' || metodoPago === 'yango')
+            ? (referenciaExterna.trim() || null)
+            : null;
+
+        return {
+            cajaId: cajaAbierta?.id,
+            items: carrito.map((i) => ({
+                productoId: i.productoId,
+                cantidad: i.cantidad,
+                modificadores: (i.modificadores || []).map((m) => m.id)
+            })),
+            descuento: descuentoAplicadoNum > 0 ? descuentoAplicadoNum : 0,
+            metodoPago,
+            montoEfectivo: montoEfectivoRequerido,
+            montoQr: montoQrRequerido,
+            ...(cobro?.importe > 0 && { propina: { ...propina, importe: String(cobro.importe) } }),
+            referenciaQr: (metodoPago === 'qr' || metodoPago === 'mixto') && referenciaQr.trim() !== '' ? referenciaQr.trim() : null,
+            montoRecibido: recibidoCentavos === null ? null : centavosABolivianos(recibidoCentavos),
+            cambioEntregado: cambioQueSaleDeCaja,
+            conFactura: conFacturaVenta,
+            tipoComprobante: conFacturaVenta ? 'factura' : 'recibo',
+            clienteNitCi: conFacturaVenta && nitClienteVenta.trim() !== '' ? nitClienteVenta.trim() : null,
+            clienteRazonSocial: conFacturaVenta && razonSocialVenta.trim() !== '' ? razonSocialVenta.trim() : null,
+            clienteTipoDocumento: conFacturaVenta ? tipoDocumentoCliente : null,
+            clienteComplemento: conFacturaVenta ? complementoCliente.trim() : null,
+            clienteCorreo: conFacturaVenta ? correoCliente.trim() : null,
+            clienteExcepcionIdentificacion: conFacturaVenta ? motivoExcepcion.trim() : null,
+            motivoDescuento: descuentoAplicadoNum > 0 ? motivoDescuento.trim() : null,
+            descripcion: `${descripcionVenta} (Operador: ${usuarioActual?.nombre || 'Cajero'})`,
+            canalVenta: canalVentaCalculado,
+            datosEntrega: datosEntregaPayload,
+            referenciaExterna: referenciaExternaPayload
+        };
+    }
+
+    const sinRed = Boolean(contextCaja?.estaOffline);
+    const requierePin = superaLimiteCajero && usuario?.rol === 'user' && !descuentoInvalido && totalCentavos > 0;
+    const admitePropina = ['user', 'admin', 'propietario'].includes(usuario?.rol) && !sinRed &&
+        !esEnvioMototaxi && !conFacturaVenta && !requierePin && ['efectivo', 'qr', 'mixto'].includes(metodoPago);
+    const propinaValida = cobro && (!cobro.importe || (admitePropina && propina.confirmada));
+    const firma = isOpen && requierePin && JSON.stringify([
+        datosVenta(), subtotalBrutoCarrito, usuario.tenantId, usuario.id, usuario.deviceId, cajaAbierta?.veces_reabierta,
+        descuentoVenta, motivoDescuento, cambioManual, montoRecibido, parteMixtaEditada
+    ]);
+    const supervisor = useSupervisor(firma);
+    const pendiente = supervisor.estado?.enviado;
+    const aprobado = Boolean(supervisor.estado?.autorizacionId);
+    const descuentoBloqueado = descuentoInvalido || (superaLimiteCajero && (!aprobado || sinRed));
+    const cierreBloqueado = Boolean(cobroIncierto) || (guardando && Boolean(borrador || requierePin || pendiente || cobro?.importe));
+
+    function ventaConClave() {
+        claveVentaRef.current ||= crypto.randomUUID();
+        return { ...datosVenta(), claveVenta: claveVentaRef.current };
+    }
+
+    function solicitarAprobacion(nombreUsuario, pin) {
+        if (!requierePin || !propinaValida || enviando.current || enRevision || !formularioRef.current.reportValidity()) return;
+        setErrorLocal(null);
+        if (sinRed || !navigator.onLine) {
+            supervisor.descartar('Se necesita conexión para solicitar la aprobación.');
+            return;
+        }
+        supervisor.solicitar(ventaConClave(), subtotalBrutoCarrito, nombreUsuario, pin);
+    }
+
+    async function cancelarCobro() {
+        if (enviando.current || cobroIncierto) return;
+        if (pendiente && !borrador) {
+            enviando.current = true;
+            setGuardando(true);
+            const cancelada = await supervisor.cancelarIncierto();
+            enviando.current = false;
+            setGuardando(false);
+            if (!cancelada) {
+                setErrorLocal('No se pudo cancelar. Recupera el resultado antes de salir.');
+                return;
+            }
+        } else if (!pendiente) {
+            supervisor.descartar();
+        }
+        onClose?.();
+    }
+
     async function handleConfirmarCobro(e) {
         e.preventDefault();
         if (enviando.current || (borrador && !contextCaja.cobroVigente())) return;
-        if (intento.current?.fila.intento.via === 'linea' || (enRevision && !intento.current)) return;
-        if (typeof onLimpiarAlertas === 'function') onLimpiarAlertas();
+        if ((!pendiente && !cobroIncierto && intento.current?.fila.intento.via === 'linea') || (enRevision && !intento.current)) return;
+        if (!propinaValida || (cobro.importe && !navigator.onLine)) {
+            setErrorLocal('Revisa la propina y la conexión antes de cobrar.');
+            return;
+        }
 
         if (carrito.length === 0) {
-            onError?.('Agrega al menos un producto al carrito.');
+            setErrorLocal('Agrega al menos un producto al carrito.');
             return;
         }
         const itemInvalido = carrito.find(cantidadInvalida);
         if (itemInvalido) {
-            onError?.(`El producto "${itemInvalido.nombre}" no tiene una cantidad válida.`);
+            setErrorLocal(`El producto "${itemInvalido.nombre}" no tiene una cantidad válida.`);
             return;
         }
         if (descuentoInvalido) {
-            onError?.(`Ingresa un descuento en centavos de hasta Bs ${subtotalBrutoCarrito.toFixed(2)}.`);
+            setErrorLocal(`Ingresa un descuento en centavos de hasta Bs ${subtotalBrutoCarrito.toFixed(2)}.`);
             return;
         }
-        if (superaLimiteCajero) {
-            onError?.(`Permiso denegado: como cajero no puedes aplicar más del 15% de descuento (Bs ${maxDescuentoCajero.toFixed(2)} máximo) sin autorización administrativa.`);
+        if (superaLimiteCajero && !aprobado) {
+            setErrorLocal(`Permiso denegado: como cajero no puedes aplicar más del 15% de descuento (Bs ${maxDescuentoCajero.toFixed(2)} máximo) sin autorización administrativa.`);
             return;
         }
         if (totalCentavos === 0 || mixtoDescuadrado || faltaDineroRecibido || cambioInvalido) {
-            onError?.('Revisa los importes antes de cobrar.');
+            setErrorLocal('Revisa los importes antes de cobrar.');
             return;
         }
 
+        if ((requierePin || pendiente) && (sinRed || !navigator.onLine)) {
+            setErrorLocal('Recupera la conexión para continuar con el cobro supervisado.');
+            return;
+        }
+        onLimpiarAlertas?.();
         enviando.current = true;
         try {
             setErrorLocal(null);
             setSesionExpirada(false);
             setGuardando(true);
 
-            const canalVentaCalculado = (metodoPago === 'pedidos_ya' || metodoPago === 'yango')
-                ? metodoPago
-                : (esEnvioMototaxi ? 'mototaxi' : 'local');
-
-            const datosEntregaPayload = esEnvioMototaxi
-                ? {
-                    cliente: clienteEntrega.trim(),
-                    direccion: direccionEntrega.trim(),
-                    telefono: telefonoEntrega.trim()
-                }
-                : null;
-
-            const referenciaExternaPayload = (metodoPago === 'pedidos_ya' || metodoPago === 'yango')
-                ? (referenciaExterna.trim() || null)
-                : null;
-
-            let payload = {
-                cajaId: cajaAbierta?.id,
-                items: carrito.map((i) => ({
-                    productoId: i.productoId,
-                    cantidad: i.cantidad,
-                    modificadores: (i.modificadores || []).map((m) => m.id)
-                })),
-                descuento: descuentoAplicadoNum > 0 ? descuentoAplicadoNum : 0,
-                metodoPago,
-                montoEfectivo: montoEfectivoRequerido,
-                montoQr: montoQrRequerido,
-                referenciaQr: (metodoPago === 'qr' || metodoPago === 'mixto') && referenciaQr.trim() !== '' ? referenciaQr.trim() : null,
-                montoRecibido: recibidoCentavos === null ? null : centavosABolivianos(recibidoCentavos),
-                cambioEntregado: cambioQueSaleDeCaja,
-                conFactura: conFacturaVenta,
-                tipoComprobante: conFacturaVenta ? 'factura' : 'recibo',
-                clienteNitCi: conFacturaVenta && nitClienteVenta.trim() !== '' ? nitClienteVenta.trim() : null,
-                clienteRazonSocial: conFacturaVenta && razonSocialVenta.trim() !== '' ? razonSocialVenta.trim() : null,
-                clienteTipoDocumento: conFacturaVenta ? tipoDocumentoCliente : null,
-                clienteComplemento: conFacturaVenta ? complementoCliente.trim() : null,
-                clienteCorreo: conFacturaVenta ? correoCliente.trim() : null,
-                clienteExcepcionIdentificacion: conFacturaVenta ? motivoExcepcion.trim() : null,
-                motivoDescuento: descuentoAplicadoNum > 0 ? motivoDescuento.trim() : null,
-                descripcion: `${descripcionVenta} (Operador: ${usuarioActual?.nombre || 'Cajero'})`,
-                canalVenta: canalVentaCalculado,
-                datosEntrega: datosEntregaPayload,
-                referenciaExterna: referenciaExternaPayload
-            };
-
-            claveVentaRef.current ||= crypto.randomUUID();
-            payload.claveVenta = claveVentaRef.current;
+            let payload = cobroIncierto ?? ventaConClave();
 
             const estaOffline = intento.current ? intento.current.fila.intento.via === 'cola'
                 : contextCaja?.estaOffline || !navigator.onLine;
+            if (estaOffline && (requierePin || pendiente)) throw new Error('La aprobación exige conexión.');
+            if (estaOffline && payload.propina) throw new Error('La propina exige conexión.');
             if (estaOffline) {
                 payload = {
                     ...payload, usuarioId: usuarioActual?.id,
@@ -362,9 +456,21 @@ function FormularioCobro({
             }
 
             // Con conexión — flujo normal
+            if (requierePin || pendiente) {
+                payload = supervisor.iniciarEnvio();
+                if (!payload) return;
+            }
+            if (payload.propina) setCobroIncierto(payload);
             const res = await registrarVentaAction(payload);
             if (!res.ok) {
-                if (borrador && [401, 403].includes(res.status)) {
+                if (payload.propina && res.status < 500 && !(cobroIncierto && res.status === 401)) {
+                    setCobroIncierto(null);
+                }
+                if (payload.autorizacionId && [403, 422].includes(res.status)) {
+                    supervisor.descartar(res.error);
+                    if (!borrador) return;
+                }
+                if (borrador && (res.status === 401 || (res.status === 403 && !payload.autorizacionId))) {
                     if (contextCaja.cobroVigente()) contextCaja.invalidarSesion();
                     return;
                 }
@@ -381,11 +487,14 @@ function FormularioCobro({
                 throw new Error(res.error || 'Error al procesar la venta.');
             }
 
-            if (borrador) {
+            if (borrador || payload.autorizacionId || payload.propina) {
                 const evidencia = evidenciaRespuesta(payload.claveVenta, res);
                 if (!evidencia) throw new Error('El servidor no confirmó la clave y el movimiento.');
-                await finalizarIntento(evidencia);
-                if (!contextCaja.cobroVigente()) return;
+                if (payload.autorizacionId) supervisor.confirmar();
+                if (borrador) {
+                    await finalizarIntento(evidencia);
+                    if (!contextCaja.cobroVigente()) return;
+                }
             }
             resetearFormularioCobro();
             claveVentaRef.current = null;
@@ -450,14 +559,21 @@ function FormularioCobro({
     if (!isOpen) return null;
 
     const hayCantidadInvalida = carrito.some(cantidadInvalida);
+    const importesValidos = propinaValida && carrito.length > 0 && totalCentavos > 0 && !faltaDineroRecibido &&
+        !cambioInvalido && !hayCantidadInvalida && !mixtoDescuadrado && !descuentoInvalido;
 
     return (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-150">
-            <div role="dialog" aria-modal="true" aria-labelledby="titulo-modal-cobro" className="bg-white rounded-xl shadow-2xl border border-slate-200 max-w-[580px] w-full max-h-[92vh] flex flex-col overflow-hidden">
+        <dialog ref={dialogoRef} data-pos-cobro-dialogo aria-labelledby="titulo-modal-cobro"
+            onCancel={(evento) => {
+                evento.preventDefault();
+                cancelarCobro();
+            }}
+            className="fixed inset-0 m-auto max-h-[92vh] w-[calc(100%_-_2rem)] max-w-[580px] overflow-hidden rounded-xl border border-slate-200 bg-white shadow-2xl backdrop:bg-slate-900/60 backdrop:backdrop-blur-xs">
+            <div className="flex max-h-[92vh] flex-col overflow-hidden">
                 {/* Cabecera del Modal */}
                 <div className="px-5 py-4 border-b border-slate-200 bg-slate-50 flex justify-between items-center shrink-0">
                     <div>
-                        <h3 id="titulo-modal-cobro" className="text-lg font-bold text-slate-900 flex items-center gap-2">
+                        <h3 id="titulo-modal-cobro" ref={tituloRef} tabIndex={-1} className="text-lg font-bold text-slate-900 flex items-center gap-2">
                             <CreditCard className="w-5 h-5 text-sky-600" />
                             <span>Cobro y Salida de Cambio</span>
                         </h3>
@@ -467,8 +583,9 @@ function FormularioCobro({
                     </div>
                     <button
                         type="button"
-                        onClick={onClose}
-                        disabled={Boolean(borrador && guardando)}
+                        data-pos-cancelar-cobro
+                        onClick={cancelarCobro}
+                        disabled={cierreBloqueado}
                         className="text-slate-400 hover:text-slate-600 hover:bg-slate-200/60 rounded-md p-1.5 transition-colors cursor-pointer"
                         aria-label="Cerrar modal"
                     >
@@ -477,11 +594,11 @@ function FormularioCobro({
                 </div>
 
                 {/* Contenido / Formulario de Cobro */}
-                <form onSubmit={handleConfirmarCobro} className="p-5 overflow-y-auto flex-1 flex flex-col gap-4 text-slate-800">
+                <div className="p-4 sm:p-5 overflow-y-auto flex-1 flex flex-col gap-4 text-slate-800">
                     {/* Alerta de Error dentro del Modal */}
                     {errorLocal && (
                         <div className="bg-rose-50 border border-rose-200 rounded-lg p-3 text-rose-800 text-sm">
-                            <div className="font-semibold flex items-center gap-1.5">
+                            <div role="alert" className="font-semibold flex items-center gap-1.5">
                                 <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
                                 <span>Error al procesar: {errorLocal}</span>
                             </div>
@@ -514,7 +631,11 @@ function FormularioCobro({
                         </div>
                     )}
 
-                    <fieldset disabled={guardando || enRevision} className="contents">
+                    <form id="venta-pos" ref={formularioRef} onSubmit={handleConfirmarCobro} className="contents"
+                        onChangeCapture={() => {
+                            if (aprobado && !pendiente) supervisor.descartar();
+                        }}>
+                    <fieldset disabled={guardando || enRevision || pendiente || Boolean(cobroIncierto) || supervisor.estado?.solicitando} className="contents">
                     {/* CASILLAS SUPERIORES: TOTAL / CAMBIO REACTIVO */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div className="bg-sky-50/80 border-2 border-sky-500 rounded-xl p-3.5 flex flex-col justify-between">
@@ -523,7 +644,7 @@ function FormularioCobro({
                                     Total a Cobrar
                                 </div>
                                 <div className="text-2xl font-black text-sky-950 mt-0.5">
-                                    Bs {totalCarrito.toFixed(2)}
+                                    {cobro ? `Bs ${cobro.total.toFixed(2)}` : '—'}
                                 </div>
                             </div>
                             {descuentoAplicadoNum > 0 && !descuentoBloqueado && (
@@ -537,20 +658,20 @@ function FormularioCobro({
                         </div>
 
                         <div className={`border-2 rounded-xl p-3.5 flex flex-col justify-between transition-colors ${
-                            (metodoPago === 'efectivo' || metodoPago === 'mixto')
+                            usaEfectivo
                                 ? (faltaDineroRecibido ? 'bg-rose-50/80 border-rose-400' : 'bg-emerald-50/80 border-emerald-500')
                                 : 'bg-slate-50 border-slate-300'
                         }`}>
                             <div id="etiqueta-cambio-caja" className={`text-xs font-bold uppercase tracking-wide ${
-                                (metodoPago === 'efectivo' || metodoPago === 'mixto')
+                                usaEfectivo
                                     ? (faltaDineroRecibido ? 'text-rose-700' : 'text-emerald-700')
                                     : 'text-slate-500'
                             }`}>
-                                {(metodoPago === 'efectivo' || metodoPago === 'mixto')
+                                {usaEfectivo
                                     ? 'Cambio que Sale de Caja (Bs)'
                                     : (metodoPago === 'qr' ? 'Pago QR (Sin Cambio)' : 'Pago App (Sin Cambio)')}
                             </div>
-                            {(metodoPago === 'efectivo' || metodoPago === 'mixto') ? (
+                            {usaEfectivo ? (
                                 <input
                                     type="number"
                                     aria-labelledby="etiqueta-cambio-caja"
@@ -604,7 +725,7 @@ function FormularioCobro({
                                     <AlertCircle className="w-3.5 h-3.5 shrink-0" />
                                     <span>Ingresa un descuento en centavos de hasta Bs {subtotalBrutoCarrito.toFixed(2)}.</span>
                                 </span>
-                            ) : superaLimiteCajero ? (
+                            ) : superaLimiteCajero && !aprobado && totalCentavos > 0 ? (
                                 <span className="font-semibold text-rose-600 flex items-center gap-1">
                                     <AlertCircle className="w-3.5 h-3.5 shrink-0" />
                                     <span>Tope cajero superado: máx. 15% (Bs {maxDescuentoCajero.toFixed(2)}). Requiere autorización admin.</span>
@@ -711,15 +832,48 @@ function FormularioCobro({
                         </div>
                     </div>
 
+                    {(admitePropina || !cobro || cobro.importe > 0) && (
+                        <div className="min-w-0 space-y-2 rounded-lg border border-slate-200 p-3 text-sm">
+                            <div className="grid gap-2 sm:grid-cols-2">
+                                <label>Propina voluntaria (Bs)
+                                    <input inputMode="decimal" value={propina.importe} aria-invalid={!cobro}
+                                        className="mt-1 block w-full rounded-lg border border-slate-300 p-2"
+                                        onChange={e => setPropina({ ...propina, importe: e.target.value, confirmada: false })} />
+                                </label>
+                                {cobro?.importe > 0 && <label>Medio de la propina
+                                    <select value={propina.medio} className="mt-1 block w-full rounded-lg border border-slate-300 p-2"
+                                        onChange={e => setPropina({ ...propina, medio: e.target.value, confirmada: false })}>
+                                        <option value="efectivo">Efectivo</option>
+                                        <option value="qr">QR</option>
+                                    </select>
+                                </label>}
+                            </div>
+                            {!cobro && <p role="alert">Indica un importe no negativo en centavos exactos.</p>}
+                            {!admitePropina && !cobroIncierto && <p role="alert">La propina requiere venta local en línea con recibo interno y sin PIN. Ponla en cero para continuar sin ella.</p>}
+                            {cobro?.importe > 0 && !mixtoDescuadrado && (
+                                <>
+                                    <div aria-live="polite" className="break-words text-slate-700">
+                                        Productos Bs {totalCarrito.toFixed(2)} · Propina Bs {cobro.importe.toFixed(2)}
+                                        <p className="font-semibold">Efectivo Bs {centavosABolivianos(cobro.efectivo).toFixed(2)} · QR Bs {centavosABolivianos(cobro.qr).toFixed(2)}</p>
+                                    </div>
+                                    <label className="flex items-center gap-2 py-1">
+                                        <input type="checkbox" disabled={!admitePropina} checked={propina.confirmada}
+                                            onChange={e => setPropina({ ...propina, confirmada: e.target.checked })} />
+                                        Confirmo la propina voluntaria en {propina.medio === 'qr' ? 'QR' : 'efectivo'}
+                                    </label>
+                                </>
+                            )}
+                        </div>
+                    )}
                     {/* Inputs según Método de Pago */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
-                        {(metodoPago === 'efectivo' || metodoPago === 'mixto') && (
+                        {usaEfectivo && (
                             <label className="text-xs font-bold text-slate-700 flex flex-col gap-1 sm:col-span-2">
                                 <span>Billete Recibido (Opcional):</span>
                                 <input
                                     type="number"
                                     step="0.01"
-                                    placeholder={`Ej. ${montoEfectivoRequerido.toFixed(2)}`}
+                                    placeholder={`Ej. ${centavosABolivianos(efectivoFisico ?? 0).toFixed(2)}`}
                                     value={montoRecibido}
                                     onChange={(e) => setMontoRecibido(e.target.value)}
                                     className="w-full px-3 py-2 rounded-lg border-2 border-sky-400 bg-white text-base font-bold text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-sky-300"
@@ -759,12 +913,12 @@ function FormularioCobro({
                     </div>
 
                     {/* Botones rápidos de billetes en efectivo */}
-                    {(metodoPago === 'efectivo' || metodoPago === 'mixto') && montoEfectivoRequerido > 0 && (
+                    {usaEfectivo && efectivoFisico > 0 && (
                         <div className="flex gap-1.5 flex-wrap items-center">
                             <span className="text-xs text-slate-500 font-semibold">Billetes rápidos:</span>
                             <button
                                 type="button"
-                                onClick={() => setMontoRecibido(String(montoEfectivoRequerido))}
+                                onClick={() => setMontoRecibido(String(centavosABolivianos(efectivoFisico)))}
                                 className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-sky-50 border border-sky-200 text-sky-700 hover:bg-sky-100 hover:border-sky-300 transition-colors cursor-pointer shadow-xs"
                             >
                                 Exacto
@@ -910,7 +1064,7 @@ function FormularioCobro({
                     )}
 
                     {descuentoAplicadoNum > 0 && (
-                        <input type="text" required value={motivoDescuento} onChange={(e) => setMotivoDescuento(e.target.value)}
+                        <input type="text" required aria-label="Motivo del descuento" value={motivoDescuento} onChange={(e) => setMotivoDescuento(e.target.value)}
                             placeholder="Motivo del descuento" className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs" />
                     )}
                     {/* Respaldo Fiscal / Factura (Régimen General) */}
@@ -967,25 +1121,44 @@ function FormularioCobro({
                     )}
 
                     </fieldset>
+                    </form>
+                    {requierePin && !enRevision && (
+                        <Supervisor supervisor={supervisor} firma={firma} sinRed={sinRed} descuento={descuentoAplicadoNum}
+                            total={totalCarrito} habilitado={importesValidos && Boolean(motivoDescuento.trim())}
+                            solicitar={solicitarAprobacion} />
+                    )}
+                    {pendiente && !guardando && (
+                        <p role="alert" className="break-words rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
+                            Cobro sin confirmar. No vuelvas a pedir el pago. Recupera el resultado con la misma clave{' '}
+                            {supervisor.estado.venta.claveVenta}.
+                        </p>
+                    )}
                     {/* Botones de Acción */}
-                    <div className="flex gap-2.5 pt-2 border-t border-slate-200 justify-end items-center shrink-0">
+                    {cobroIncierto && !guardando && (
+                        <p role="alert" className="rounded-lg bg-amber-50 p-3 text-sm [overflow-wrap:anywhere]">
+                            No vuelvas a cobrar. Recupera el resultado en línea con la misma clave {cobroIncierto.claveVenta}.
+                        </p>
+                    )}
+                    <div className="flex flex-wrap gap-2.5 pt-2 border-t border-slate-200 justify-end items-center shrink-0">
                         <button
                             type="button"
-                            onClick={onClose}
-                            disabled={Boolean(borrador && guardando)}
+                            onClick={cancelarCobro}
+                            disabled={cierreBloqueado}
                             className="px-4 py-2 text-sm font-semibold rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 transition-colors cursor-pointer"
                         >
                             {enRevision ? 'Dejar en revisión' : 'Cancelar'}
                         </button>
-                        {(guardando || !enRevision || borrador.intento.via === 'cola') && (
+                        {(guardando || pendiente || cobroIncierto || !enRevision || borrador.intento.via === 'cola') && (
                         <button
                             type="submit"
-                            disabled={guardando || carrito.length === 0 || totalCentavos === 0 || faltaDineroRecibido ||
-                                cambioInvalido || hayCantidadInvalida || mixtoDescuadrado || descuentoBloqueado}
+                            form="venta-pos"
+                            disabled={guardando || !importesValidos || descuentoBloqueado || (pendiente && sinRed)}
                             className="px-5 py-2 text-sm font-bold rounded-lg bg-sky-600 hover:bg-sky-700 active:bg-sky-800 text-white shadow-xs transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
                         >
                             {guardando ? (
                                 <span>Procesando...</span>
+                            ) : pendiente || cobroIncierto ? (
+                                <span>Recuperar resultado</span>
                             ) : enRevision ? (
                                 <span>Reintentar guardado local</span>
                             ) : (
@@ -1004,8 +1177,11 @@ function FormularioCobro({
                         </button>
                         )}
                     </div>
-                </form>
+                    {['admin', 'propietario'].includes(usuario?.rol) && !guardando && !enRevision && (
+                        <GestionPinSupervisor sinRed={sinRed} />
+                    )}
+                </div>
             </div>
-        </div>
+        </dialog>
     );
 }

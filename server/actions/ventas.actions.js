@@ -4,6 +4,7 @@ import { revalidatePath } from 'next/cache';
 import { ejecutarAction } from './_wrapper';
 import {
     registrarVentaCompleta,
+    solicitarAutorizacionDescuento,
     anularMovimientoConPermiso,
     registrarEgreso,
     registrarIngresoEfectivo
@@ -29,6 +30,57 @@ export async function anularFacturaFiscalAction(datos) {
     });
 }
 
+function opcionesVenta(datos) {
+    return {
+        pagos: datos.pagos || null,
+        propina: datos.propina,
+        montoEfectivo: datos.montoEfectivo,
+        montoQr: datos.montoQr,
+        referenciaQr: datos.referenciaQr || null,
+        descuento: datos.descuento,
+        conFactura: Boolean(datos.conFactura),
+        tipoComprobante: datos.tipoComprobante || (datos.conFactura ? 'factura' : 'recibo'),
+        nroFactura: null,
+        cufAutorizacion: datos.cufAutorizacion || null,
+        clienteNitCi: datos.clienteNitCi || null,
+        clienteRazonSocial: datos.clienteRazonSocial || null,
+        clienteTipoDocumento: datos.clienteTipoDocumento || null,
+        clienteComplemento: datos.clienteComplemento || null,
+        clienteCorreo: datos.clienteCorreo || null,
+        clienteExcepcionIdentificacion: datos.clienteExcepcionIdentificacion || null,
+        motivoDescuento: datos.motivoDescuento || null,
+        canalVenta: datos.canalVenta,
+        datosEntrega: datos.datosEntrega,
+        referenciaExterna: datos.referenciaExterna,
+        claveVenta: datos.claveVenta || null,
+        origen_offline: datos.origen_offline === true,
+        created_at: datos.created_at || null
+    };
+}
+
+export async function solicitarAutorizacionDescuentoAction(datos) {
+    return ejecutarAction(['user'], async (usuario) => {
+        const venta = datos?.venta;
+        if (!venta || typeof venta !== 'object') {
+            throw Object.assign(new Error('Faltan los datos de venta.'), { status: 422 });
+        }
+        try {
+            return await solicitarAutorizacionDescuento(usuario.id, usuario.deviceId, {
+                nombreUsuario: datos.nombreUsuario, pin: datos.pin, subtotalBruto: datos.subtotalBruto,
+                venta: {
+                    ...opcionesVenta(venta), cajaId: Number(venta.cajaId), items: venta.items,
+                    metodoPago: venta.metodoPago, montoRecibido: venta.montoRecibido,
+                    cambioEntregado: venta.cambioEntregado, descripcion: venta.descripcion
+                }
+            });
+        } catch (error) {
+            if (error.status) throw error;
+            if (error.code) throw new Error('No se pudo consultar la autorización.');
+            throw Object.assign(new Error('Revisa el turno, el carrito y los importes de la venta.'), { status: 422 });
+        }
+    });
+}
+
 /**
  * Registra una venta completa con descuento atómico de inventario, soporte mixto (efectivo/QR) y snapshot fiscal.
  */
@@ -39,28 +91,7 @@ export async function registrarVentaAction(datos) {
             throw Object.assign(new Error('Inicia sesión con el operador y negocio originales.'), { status: 403 });
         }
         const opcionesExtra = {
-            pagos: datos.pagos || null,
-            montoEfectivo: datos.montoEfectivo,
-            montoQr: datos.montoQr,
-            referenciaQr: datos.referenciaQr || null,
-            descuento: datos.descuento,
-            conFactura: Boolean(datos.conFactura),
-            tipoComprobante: datos.tipoComprobante || (datos.conFactura ? 'factura' : 'recibo'),
-            nroFactura: null,
-            cufAutorizacion: datos.cufAutorizacion || null,
-            clienteNitCi: datos.clienteNitCi || null,
-            clienteRazonSocial: datos.clienteRazonSocial || null,
-            clienteTipoDocumento: datos.clienteTipoDocumento || null,
-            clienteComplemento: datos.clienteComplemento || null,
-            clienteCorreo: datos.clienteCorreo || null,
-            clienteExcepcionIdentificacion: datos.clienteExcepcionIdentificacion || null,
-            motivoDescuento: datos.motivoDescuento || null,
-            canalVenta: datos.canalVenta,
-            datosEntrega: datos.datosEntrega,
-            referenciaExterna: datos.referenciaExterna,
-            claveVenta: datos.claveVenta || null,
-            origen_offline: datos.origen_offline === true,
-            created_at: datos.created_at || null
+            ...opcionesVenta(datos), autorizacionId: datos.autorizacionId, deviceId: usuario.deviceId
         };
 
         const resultado = await registrarVentaCompleta(
@@ -73,6 +104,13 @@ export async function registrarVentaAction(datos) {
             datos.cambioEntregado,
             opcionesExtra
         ).catch(error => {
+            if (opcionesExtra.propina != null && !error.status && error.code) {
+                throw new Error('No se pudo confirmar la venta. Recupera el resultado con la misma clave.');
+            }
+            if (opcionesExtra.propina != null && !error.status && !error.code &&
+                (error.constructor === Error || error instanceof RangeError)) {
+                error.status = 422;
+            }
             // Conservar los códigos de infraestructura y sesión.
             if (opcionesExtra.origen_offline &&
                 (error.constructor === Error || error instanceof RangeError) && !error.code && !error.status) {

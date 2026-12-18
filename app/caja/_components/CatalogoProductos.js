@@ -1,11 +1,38 @@
 'use client';
 
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect, useRef } from 'react';
 import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
-import { Search, Tag, LayoutGrid, Package, Sparkles, Check, X, AlertTriangle, Calendar, Clock } from 'lucide-react';
+import { Search, Tag, LayoutGrid, Sparkles, Check, X, AlertTriangle, Calendar, Star } from 'lucide-react';
+import { guardarFavoritos, leerFavoritos, normalizarIdFavorito } from '../_lib/favoritos';
+
+// Al cobrar se desmonta el catálogo. Conservamos en esta pestaña solo las
+// escrituras fallidas, separadas por negocio y operador, hasta que se guarden.
+const favoritosPendientes = new Map();
+
+function cargarFavoritos(clave) {
+    const pendientes = favoritosPendientes.get(clave);
+    if (pendientes) return pendientes;
+    try {
+        return { ids: leerFavoritos(clave), error: null };
+    } catch {
+        return { ids: [], error: 'lectura' };
+    }
+}
+
+function persistirFavoritos(clave, ids) {
+    try {
+        guardarFavoritos(clave, ids);
+        favoritosPendientes.delete(clave);
+        return { ids, error: null };
+    } catch {
+        const pendientes = { ids, error: 'escritura' };
+        favoritosPendientes.set(clave, pendientes);
+        return pendientes;
+    }
+}
 
 function obtenerEstadoVencimiento(fechaStr) {
     if (!fechaStr) return { estado: 'normal', dias: 999, clase: '', label: '' };
@@ -31,10 +58,38 @@ export default function CatalogoProductos({
     productos = [],
     categorias = [],
     carrito = [],
+    claveFavoritos,
+    catalogoConfirmado,
     onSeleccionarProducto
 }) {
     const [busquedaPOS, setBusquedaPOS] = useState('');
     const [categoriasSeleccionadas, setCategoriasSeleccionadas] = useState([]);
+    const [favoritos, setFavoritos] = useState(null);
+    const [soloFavoritos, setSoloFavoritos] = useState(false);
+    const filtroFavoritos = useRef(null);
+    const favoritosCargados = Boolean(claveFavoritos && favoritos && favoritos.error !== 'lectura');
+
+    useEffect(() => {
+        if (claveFavoritos) setFavoritos(cargarFavoritos(claveFavoritos));
+    }, [claveFavoritos]);
+
+    const idsFavoritos = useMemo(() => new Set(favoritos?.ids), [favoritos]);
+    const idsActivos = useMemo(() => new Set(productos.map(p => normalizarIdFavorito(p.id))), [productos]);
+
+    useEffect(() => {
+        if (!favoritosCargados || !catalogoConfirmado) return;
+        const depurados = favoritos.ids.filter(id => idsActivos.has(id));
+        if (depurados.length !== favoritos.ids.length) {
+            setFavoritos(persistirFavoritos(claveFavoritos, depurados));
+        }
+    }, [catalogoConfirmado, claveFavoritos, favoritos, favoritosCargados, idsActivos]);
+
+    function alternarFavorito(id, marcado) {
+        if (!favoritosCargados || !idsActivos.has(id)) return;
+        const ids = marcado ? favoritos.ids.filter(actual => actual !== id) : [...favoritos.ids, id];
+        if (soloFavoritos && marcado) filtroFavoritos.current?.focus();
+        setFavoritos(persistirFavoritos(claveFavoritos, ids));
+    }
 
     function toggleFiltroCategoria(nombreCat) {
         const nomLower = nombreCat.toLowerCase();
@@ -86,6 +141,8 @@ export default function CatalogoProductos({
                 return false;
             }
 
+            if (soloFavoritos && !idsFavoritos.has(normalizarIdFavorito(p.id))) return false;
+
             if (busquedaPOS.trim()) {
                 const termino = busquedaPOS.toLowerCase();
                 const coincideNombre = (p.nombre || '').toLowerCase().includes(termino);
@@ -107,7 +164,7 @@ export default function CatalogoProductos({
                 return catsProd.includes(catSelLower);
             });
         });
-    }, [productos, busquedaPOS, categoriasSeleccionadas]);
+    }, [productos, busquedaPOS, categoriasSeleccionadas, idsFavoritos, soloFavoritos]);
 
     function contarProductosEnCategoria(catNombre) {
         const catLower = catNombre.toLowerCase();
@@ -145,7 +202,9 @@ export default function CatalogoProductos({
                     <div className="relative w-full sm:w-64">
                         <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                         <Input
+                            data-pos-buscar
                             type="text"
+                            aria-label="Buscar producto"
                             placeholder="Buscar producto..."
                             value={busquedaPOS}
                             onChange={(e) => setBusquedaPOS(e.target.value)}
@@ -166,6 +225,42 @@ export default function CatalogoProductos({
             </CardHeader>
 
             <CardContent className="p-4 sm:p-5 pt-0">
+                {claveFavoritos && (
+                    <div className="mb-3 flex flex-wrap items-center gap-2">
+                        <Button
+                            ref={filtroFavoritos}
+                            type="button"
+                            variant={soloFavoritos ? 'default' : 'outline'}
+                            aria-pressed={soloFavoritos}
+                            disabled={!favoritosCargados}
+                            onClick={() => setSoloFavoritos(activo => !activo)}
+                            className="min-h-[44px] gap-2"
+                        >
+                            <Star aria-hidden="true" className={soloFavoritos ? 'fill-current' : ''} />
+                            Favoritos
+                        </Button>
+                        {!favoritos && <p role="status" className="text-sm text-slate-600">Cargando favoritos…</p>}
+                        {favoritos?.error && (
+                            <>
+                                <p role="status" className="text-sm text-amber-800">
+                                    {favoritos.error === 'lectura'
+                                        ? 'No se pudieron cargar tus favoritos de este navegador. Puedes seguir vendiendo.'
+                                        : 'No se guardaron tus favoritos en este navegador. Los cambios pueden perderse al salir.'}
+                                </p>
+                                <Button
+                                    type="button"
+                                    variant="outline"
+                                    className="min-h-[44px]"
+                                    onClick={() => setFavoritos(favoritos.error === 'lectura'
+                                        ? cargarFavoritos(claveFavoritos)
+                                        : persistirFavoritos(claveFavoritos, favoritos.ids))}
+                                >
+                                    Reintentar favoritos
+                                </Button>
+                            </>
+                        )}
+                    </div>
+                )}
                 {/* Barra de Categorías */}
                 {(listaCategoriasDisponibles.length > 0 || productosSinCategoria.length > 0) && (
                     <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 mb-4 space-y-2">
@@ -268,14 +363,18 @@ export default function CatalogoProductos({
                     </div>
                 )}
 
-                {productos.length === 0 ? (
+                {productos.length === 0 && !soloFavoritos ? (
                     <div className="text-center py-12 px-4 rounded-xl border-2 border-dashed border-slate-200 bg-slate-50">
                         <p className="text-slate-500 text-sm">No hay productos registrados. Créalos desde el Panel Admin.</p>
                     </div>
                 ) : productosFiltrados.length === 0 ? (
                     <div className="text-center py-10 px-4 rounded-xl border-2 border-dashed border-slate-200 bg-slate-50">
                         <p className="text-slate-600 text-sm mb-3">
-                            {busquedaPOS
+                            {soloFavoritos
+                                ? idsFavoritos.size === 0
+                                    ? 'Aún no tienes productos favoritos.'
+                                    : 'No hay favoritos que coincidan con los filtros actuales.'
+                                : busquedaPOS
                                 ? <>No hay productos que coincidan con &ldquo;<strong>{busquedaPOS}</strong>&rdquo;.</>
                                 : 'No hay productos registrados que coincidan con las categorías seleccionadas.'}
                         </p>
@@ -285,6 +384,7 @@ export default function CatalogoProductos({
                             onClick={() => {
                                 setBusquedaPOS('');
                                 resetearFiltroCategorias();
+                                setSoloFavoritos(false);
                             }}
                             className="min-h-[44px] px-4 font-semibold text-xs"
                         >
@@ -294,82 +394,86 @@ export default function CatalogoProductos({
                 ) : (
                     /* Contenedor con Scroll Propio para Selección de Productos */
                     <div className="max-h-[620px] overflow-y-auto pr-1 pb-2">
-                        <div className="grid grid-cols-2 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-3 2xl:grid-cols-4 gap-3">
+                        <div className="grid grid-cols-1 min-[400px]:grid-cols-2 md:grid-cols-3 2xl:grid-cols-4 gap-3">
                             {productosFiltrados.map((p) => {
                                 const cantidadEnCarrito = cantidadesEnCarritoMap.get(p.id) || 0;
                                 const esLibre = p.tipo_inventario === 'libre' || p.unidades_disponibles === null || p.unidades_disponibles === Infinity;
                                 const disponiblesRestantes = esLibre ? Infinity : Math.max(0, p.unidades_disponibles - cantidadEnCarrito);
                                 const sinStock = !esLibre && disponiblesRestantes <= 0;
                                 const tieneModificadores = p.grupos_modificadores && p.grupos_modificadores.length > 0;
+                                const idFavorito = normalizarIdFavorito(p.id);
+                                const esFavorito = idsFavoritos.has(idFavorito);
 
                                 return (
-                                    <div
-                                        key={p.id}
-                                        role="button"
-                                        aria-label={p.nombre}
-                                        aria-disabled={sinStock}
-                                        tabIndex={sinStock ? -1 : 0}
-                                        onClick={() => !sinStock && onSeleccionarProducto && onSeleccionarProducto(p)}
-                                        onKeyDown={(e) => {
-                                            if (e.key === 'Enter' || e.key === ' ') {
-                                                e.preventDefault();
-                                                if (!sinStock) onSeleccionarProducto?.(p);
-                                            }
-                                        }}
-                                        className={`group relative flex flex-col justify-between text-left p-3.5 rounded-xl border transition-all duration-150 min-h-[140px] select-none ${
-                                            sinStock
-                                                ? 'bg-slate-50 border-slate-200 opacity-60 cursor-not-allowed'
-                                                : cantidadEnCarrito > 0
-                                                    ? 'bg-sky-50/70 border-sky-500 ring-2 ring-sky-500/20 shadow-sm cursor-pointer hover:border-sky-400 hover:shadow-md active:scale-[0.99]'
-                                                    : 'bg-white border-slate-200 hover:border-sky-300 hover:shadow-md shadow-sm cursor-pointer active:scale-[0.99]'
-                                        }`}
-                                    >
-                                        {cantidadEnCarrito > 0 && (
-                                            <Badge className="absolute top-2.5 right-2.5 bg-sky-600 hover:bg-sky-600 text-white font-bold text-[11px] px-2 py-0.5 shadow-sm pointer-events-none">
-                                                {cantidadEnCarrito} en pedido
-                                            </Badge>
-                                        )}
-
-                                        {/* Contenido principal del producto */}
-                                        <div className="w-full pointer-events-none">
-                                            <div className="flex items-center gap-1.5 flex-wrap pr-14 mb-1">
-                                                <Badge variant="outline" className="text-[10px] text-slate-600 bg-slate-50 border-slate-200 px-1.5 py-0 font-medium max-w-[130px] truncate">
-                                                    {(p.categoria && p.categoria.trim()) ? p.categoria : 'Sin categoría'}
+                                    <div key={p.id} className="flex min-w-0 flex-col">
+                                        <div
+                                            role="button"
+                                            aria-label={p.nombre}
+                                            aria-disabled={sinStock}
+                                            tabIndex={sinStock ? -1 : 0}
+                                            onClick={() => !sinStock && onSeleccionarProducto && onSeleccionarProducto(p)}
+                                            onKeyDown={(e) => {
+                                                if (e.key === 'Enter' || e.key === ' ') {
+                                                    e.preventDefault();
+                                                    if (!e.repeat && !e.nativeEvent.isComposing && e.keyCode !== 229 && !sinStock) {
+                                                        onSeleccionarProducto?.(p);
+                                                    }
+                                                }
+                                            }}
+                                            className={`group relative flex flex-1 flex-col justify-between text-left p-3.5 rounded-xl border transition-all duration-150 min-h-[140px] select-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-sky-600 ${
+                                                sinStock
+                                                    ? 'bg-slate-50 border-slate-200 opacity-60 cursor-not-allowed'
+                                                    : cantidadEnCarrito > 0
+                                                        ? 'bg-sky-50/70 border-sky-500 ring-2 ring-sky-500/20 shadow-sm cursor-pointer hover:border-sky-400 hover:shadow-md active:scale-[0.99]'
+                                                        : 'bg-white border-slate-200 hover:border-sky-300 hover:shadow-md shadow-sm cursor-pointer active:scale-[0.99]'
+                                            }`}
+                                        >
+                                            {cantidadEnCarrito > 0 && (
+                                                <Badge className="absolute top-2.5 right-2.5 bg-sky-600 hover:bg-sky-600 text-white font-bold text-[11px] px-2 py-0.5 shadow-sm pointer-events-none">
+                                                    {cantidadEnCarrito} en pedido
                                                 </Badge>
-                                                <Badge variant="secondary" className="text-[10px] text-slate-500 bg-slate-100 border-0 px-1.5 py-0 font-normal capitalize">
-                                                    {p.tipo_inventario}
-                                                </Badge>
-                                            </div>
-
-                                            {tieneModificadores && (
-                                                <div className="mt-1">
-                                                    <Badge variant="outline" className="text-[10px] text-sky-700 bg-sky-50 border-sky-200 font-semibold px-1.5 py-0 inline-flex items-center gap-1">
-                                                        <Sparkles className="w-2.5 h-2.5 text-sky-600" />
-                                                        <span>Con opciones</span>
-                                                    </Badge>
-                                                </div>
                                             )}
 
-                                            {p.fecha_vencimiento && (() => {
-                                                const estadoV = obtenerEstadoVencimiento(p.fecha_vencimiento);
-                                                return (
+                                            {/* Contenido principal del producto */}
+                                            <div className="w-full pointer-events-none">
+                                                <div className="flex items-center gap-1.5 flex-wrap pr-14 mb-1">
+                                                    <Badge variant="outline" className="text-[10px] text-slate-600 bg-slate-50 border-slate-200 px-1.5 py-0 font-medium max-w-[130px] truncate">
+                                                        {(p.categoria && p.categoria.trim()) ? p.categoria : 'Sin categoría'}
+                                                    </Badge>
+                                                    <Badge variant="secondary" className="text-[10px] text-slate-500 bg-slate-100 border-0 px-1.5 py-0 font-normal capitalize">
+                                                        {p.tipo_inventario}
+                                                    </Badge>
+                                                </div>
+
+                                                {tieneModificadores && (
                                                     <div className="mt-1">
-                                                        <Badge
-                                                            variant="outline"
-                                                            className={`text-[10px] font-semibold px-1.5 py-0 inline-flex items-center gap-1 ${
-                                                                estadoV.estado === 'proximo'
-                                                                    ? 'bg-amber-100 text-amber-900 border-amber-300 font-bold'
-                                                                    : estadoV.estado === 'vencido'
-                                                                        ? 'bg-rose-100 text-rose-800 border-rose-300 font-bold'
-                                                                        : 'bg-slate-50 text-slate-700 border-slate-200'
-                                                            }`}
-                                                        >
-                                                            <Calendar className="w-2.5 h-2.5" />
-                                                            <span>Vencimiento informativo: {p.fecha_vencimiento}</span>
-                                                            {(estadoV.estado === 'proximo' || estadoV.estado === 'vencido') && (
-                                                                <span className="font-bold underline ml-0.5">({estadoV.label})</span>
-                                                            )}
+                                                        <Badge variant="outline" className="text-[10px] text-sky-700 bg-sky-50 border-sky-200 font-semibold px-1.5 py-0 inline-flex items-center gap-1">
+                                                            <Sparkles className="w-2.5 h-2.5 text-sky-600" />
+                                                            <span>Con opciones</span>
                                                         </Badge>
+                                                    </div>
+                                                )}
+
+                                                {p.fecha_vencimiento && (() => {
+                                                    const estadoV = obtenerEstadoVencimiento(p.fecha_vencimiento);
+                                                    return (
+                                                        <div className="mt-1">
+                                                            <Badge
+                                                                variant="outline"
+                                                                className={`text-[10px] font-semibold px-1.5 py-0 inline-flex items-center gap-1 ${
+                                                                    estadoV.estado === 'proximo'
+                                                                        ? 'bg-amber-100 text-amber-900 border-amber-300 font-bold'
+                                                                        : estadoV.estado === 'vencido'
+                                                                            ? 'bg-rose-100 text-rose-800 border-rose-300 font-bold'
+                                                                            : 'bg-slate-50 text-slate-700 border-slate-200'
+                                                                }`}
+                                                            >
+                                                                <Calendar className="w-2.5 h-2.5" />
+                                                                <span>Vencimiento informativo: {p.fecha_vencimiento}</span>
+                                                                {(estadoV.estado === 'proximo' || estadoV.estado === 'vencido') && (
+                                                                    <span className="font-bold underline ml-0.5">({estadoV.label})</span>
+                                                                )}
+                                                            </Badge>
                                                     </div>
                                                 );
                                             })()}
@@ -409,6 +513,21 @@ export default function CatalogoProductos({
                                                     )}
                                                 </div>
                                         </div>
+                                    </div>
+                                    {favoritosCargados && idFavorito && (
+                                        <Button
+                                            type="button"
+                                            variant="ghost"
+                                            size="icon"
+                                            className="mt-1 size-11 self-end text-slate-600 aria-pressed:text-amber-800"
+                                            aria-label={`Favorito: ${p.nombre}`}
+                                            aria-pressed={esFavorito}
+                                            title={esFavorito ? 'Quitar de favoritos' : 'Marcar como favorito'}
+                                            onClick={() => alternarFavorito(idFavorito, esFavorito)}
+                                        >
+                                            <Star aria-hidden="true" className={esFavorito ? 'fill-amber-300' : ''} />
+                                        </Button>
+                                    )}
                                     </div>
                                 );
                             })}

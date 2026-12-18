@@ -32,6 +32,10 @@ import { OPCIONES_UNIDADES_MEDIDA } from './TabCatalogo';
 import FormularioEditarInsumo from './FormularioEditarInsumo';
 import FormularioEliminarInsumo from './FormularioEliminarInsumo';
 import FormularioCorregirCompra from './FormularioCorregirCompra';
+import Adjuntos from './Adjuntos';
+import Ordenes from './Ordenes';
+import Precios from './Precios';
+import Intermedios, { VerElaboracion } from './Intermedios';
 
 const empaqueInicial = { modo: 'base', presentacionId: '', nombre: '', factor: '', envases: '', cantidadBaseReal: '' };
 
@@ -153,6 +157,13 @@ export default function TabKardex({
     const [compraFechaVencimiento, setCompraFechaVencimiento] = useState('');
     const [compraCostoTotal, setCompraCostoTotal] = useState('');
     const [compraACorregir, setCompraACorregir] = useState(null);
+    const [registrandoCompra, setRegistrandoCompra] = useState(false);
+    const [revisionPrecios, setRevisionPrecios] = useState(0);
+
+    function recargarTrasCompra() {
+        setRevisionPrecios(revision => revision + 1);
+        return cargarTodo?.();
+    }
     const [textoQrEscaneado, setTextoQrEscaneado] = useState('');
 
     function procesarLecturaQR(texto) {
@@ -280,6 +291,8 @@ export default function TabKardex({
 
     async function handleCompraCPP(e) {
         e.preventDefault();
+        if (registrandoCompra) return;
+        setRegistrandoCompra(true);
         limpiarAlertas?.();
         try {
             const insumoId = Number(compraInsumoId || datos?.insumos?.[0]?.id);
@@ -310,7 +323,8 @@ export default function TabKardex({
 
             if (!res.ok) throw new Error(res.error || 'Error al registrar la compra.');
 
-            setMensaje?.(`Compra registrada: +${res.data?.compra?.cantidadBase ?? cantidadBase} ${insumo.unidad_medida}. CPP y costos de recetas recalculados.`);
+            const { compraId, cantidadBase: cantidadRegistrada } = res.data.compra;
+            setMensaje?.(`Compra registrada: +${cantidadRegistrada ?? cantidadBase} ${insumo.unidad_medida}. CPP y costos de recetas recalculados. Para adjuntar fotos, abre la compra #${compraId} en Kardex.`);
             setCompraCantidad('');
             setCompraEmpaque(empaqueInicial);
             setCompraFechaVencimiento('');
@@ -323,9 +337,11 @@ export default function TabKardex({
             setCompraNroAutorizacionCuf('');
             setCompraCodigoControl('0');
             setTextoQrEscaneado('');
-            await cargarTodo?.();
+            await recargarTrasCompra();
         } catch (err) {
             setError?.(err.message);
+        } finally {
+            setRegistrandoCompra(false);
         }
     }
 
@@ -424,7 +440,12 @@ export default function TabKardex({
     const insumoCompra = (datos?.insumos || []).find((i) => String(i.id) === String(compraInsumoId || datos?.insumos?.[0]?.id));
 
     return (
-        <div className="flex flex-col gap-6">
+        <div className="flex min-w-0 flex-col gap-6">
+            <Intermedios insumos={datos?.insumos || []} cargarTodo={cargarTodo} />
+            <Ordenes insumos={datos?.insumos || []} presentaciones={datos?.presentacionesStock || []}
+                cargarTodo={recargarTrasCompra} />
+            <Precios insumos={datos?.insumos || []} kardex={datos?.kardexDetallado?.kardexInsumos || []}
+                revision={revisionPrecios} />
             {/* SECCIÓN PUNTO DE REORDEN Y ESTADO DE INSUMOS */}
             <section className="bg-white p-5 rounded-lg border border-slate-200 shadow-sm">
                 <div className="flex justify-between items-center flex-wrap gap-3 mb-4">
@@ -721,8 +742,8 @@ export default function TabKardex({
                             Costo Total Pagado por la Compra (Bs):
                             <Input type="number" step="0.01" placeholder="Ej. 150.00" required value={compraCostoTotal} onChange={(e) => setCompraCostoTotal(e.target.value)} className="bg-white" />
                         </label>
-                        <Button type="submit" className="bg-slate-900 hover:bg-slate-800 text-white font-bold mt-1">
-                            Registrar Compra y Actualizar Costos
+                        <Button type="submit" disabled={registrandoCompra} className="bg-slate-900 hover:bg-slate-800 text-white font-bold mt-1">
+                            {registrandoCompra ? 'Registrando compra…' : 'Registrar Compra y Actualizar Costos'}
                         </Button>
                     </form>
                 </section>
@@ -900,7 +921,7 @@ export default function TabKardex({
 
             <section className="bg-white p-5 rounded-lg border border-slate-200 shadow-sm flex flex-col gap-3">
                 <h3 className="text-lg font-bold text-slate-900 m-0">Conteo físico de insumos</h3>
-                <p className="text-xs text-slate-600 m-0">Cuenta envases cerrados enteros y añade la cantidad suelta en la unidad del almacén. El sistema registrará la diferencia con motivo en el Kardex.</p>
+                <p className="text-xs text-slate-600 m-0">Ajuste inmediato de un insumo. Para guardar avances y revisar movimientos desde el corte, abre Inventario físico desde el celular.</p>
                 {(() => {
                     const insumo = (datos?.insumos || []).find((i) => String(i.id) === String(conteoInsumoId || datos?.insumos?.[0]?.id));
                     const presentaciones = (datos?.presentacionesStock || []).filter((p) => Number(p.insumo_id) === Number(insumo?.id));
@@ -944,7 +965,7 @@ export default function TabKardex({
                     type="button"
                     onClick={() => setMostrarKardex((prev) => !prev)}
                     aria-expanded={mostrarKardex}
-                    className={`w-full flex items-center justify-between p-4 sm:p-5 bg-gradient-to-r from-slate-50 via-white to-slate-50 hover:bg-slate-100/80 transition-colors text-left cursor-pointer ${
+                    className={`w-full flex flex-wrap gap-2 items-center justify-between p-4 sm:p-5 bg-gradient-to-r from-slate-50 via-white to-slate-50 hover:bg-slate-100/80 transition-colors text-left cursor-pointer ${
                         mostrarKardex ? 'border-b border-slate-200' : ''
                     }`}
                 >
@@ -995,6 +1016,7 @@ export default function TabKardex({
 
                 {/* CONTENIDO DESPLEGABLE CON ANIMACIÓN DE ACORDEÓN SUAVE */}
                 <div
+                    inert={!mostrarKardex}
                     className={`grid transition-[grid-template-rows] duration-300 ease-in-out ${
                         mostrarKardex ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'
                     }`}
@@ -1020,7 +1042,7 @@ export default function TabKardex({
                                 <Button
                                     type="button"
                                     onClick={handleVerificarIntegridadKardex}
-                                    className="bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs gap-1.5"
+                                    className="max-w-full h-auto py-2 whitespace-normal bg-emerald-700 hover:bg-emerald-800 text-white font-bold text-xs gap-1.5"
                                 >
                                     <Search className="w-3.5 h-3.5" />
                                     <span>Auditar Integridad del Kardex Ahora</span>
@@ -1084,6 +1106,10 @@ export default function TabKardex({
                                                             <Badge variant="outline" className="bg-blue-50 text-blue-700 border-blue-300 font-bold text-[10px]">
                                                                 CONSUMO VENTA
                                                             </Badge>
+                                                        ) : k.tipo === 'produccion' || k.tipo === 'consumo_produccion' ? (
+                                                            <Badge variant="outline" className="bg-indigo-50 text-indigo-900 text-[10px]">
+                                                                {k.tipo === 'produccion' ? 'PRODUCCIÓN' : 'CONSUMO DE PRODUCCIÓN'}
+                                                            </Badge>
                                                         ) : k.tipo === 'compra' ? (
                                                             <Badge className="bg-emerald-100 text-emerald-800 border-emerald-300 hover:bg-emerald-100 font-bold text-[10px]">
                                                                 {k.movimiento_origen_id ? 'REEMPLAZO · CPP PROVISIONAL' : 'COMPRA'}
@@ -1108,12 +1134,22 @@ export default function TabKardex({
                                                     <TableCell className="text-right">Bs {Number(k.costo_promedio_resultante ?? 0).toFixed(6)}</TableCell>
                                                     <TableCell className="text-right">Bs {Number(k.monto_total || 0).toFixed(2)}</TableCell>
                                                     <TableCell>
-                                                        {k.motivo}
+                                                        {k.elaboracion_id ? (
+                                                            <VerElaboracion clave={k.elaboracion_id} entradaId={k.movimiento_origen_id ?? k.id} />
+                                                        ) : <span>{k.motivo}</span>}
                                                         {k.nro_factura_compra ? ` (Fact. #${k.nro_factura_compra}${k.nro_autorizacion_cuf ? ` | Aut: ${k.nro_autorizacion_cuf}` : ''})` : ''}
+                                                        {k.tipo === 'ajuste' && k.conteo_envases_cerrados != null && (
+                                                            <div className="mt-1 text-slate-600">Responsable · {k.operador}</div>
+                                                        )}
                                                         {k.tipo === 'compra' && (
-                                                            <Button type="button" size="sm" variant="outline" className="ml-2 h-7 text-[10px]" onClick={() => {
-                                                                setCompraACorregir(k);
-                                                            }}>Corregir digitación</Button>
+                                                            <div className="mt-1 flex flex-wrap gap-1">
+                                                                <Button type="button" size="sm" variant="outline" className="h-7 text-[10px]" onClick={() => {
+                                                                    setCompraACorregir(k);
+                                                                }}>Corregir digitación</Button>
+                                                                <Adjuntos compraId={k.id} className="h-7 text-[10px]">
+                                                                    Fotos de la compra #{k.id}
+                                                                </Adjuntos>
+                                                            </div>
                                                         )}
                                                     </TableCell>
                                                 </TableRow>
@@ -1164,7 +1200,7 @@ export default function TabKardex({
             {compraACorregir && (
                 <FormularioCorregirCompra key={compraACorregir.id}
                     compra={compraACorregir} onClose={() => setCompraACorregir(null)}
-                    limpiarAlertas={limpiarAlertas} setMensaje={setMensaje} setError={setError} cargarTodo={cargarTodo} />
+                    limpiarAlertas={limpiarAlertas} setMensaje={setMensaje} setError={setError} cargarTodo={recargarTrasCompra} />
             )}
         </div>
     );

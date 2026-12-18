@@ -67,6 +67,15 @@ PR. Los comandos y el aislamiento están en [Pruebas](../PRUEBAS.md).
 | VENTA-007. Turno con venta y administrador habilitado. | Preparar una anulación en administración y cerrar el turno desde el POS. Confirmar la anulación pendiente. Abrir otro turno en la misma estación con otro cajero e intentar reabrir el turno cerrado. Cerrar el turno de ese cajero. Abrir un turno para el titular original en otra estación e intentar reabrir de nuevo. Cerrar el turno que genera el segundo conflicto. | La anulación se rechaza y conserva venta, detalle, pagos, stock, Kardex y auditoría tras el cierre. Cada reapertura incompatible deja intacto el turno cerrado, su contador, su historial, sus eventos de auditoría y sus trabajos de correo. El turno que causa el conflicto sigue abierto. |
 | Turno original cerrado y libre de ambas colisiones. Dos sesiones administrativas independientes. | Preparar la reapertura del mismo turno en ambas sesiones con motivos distintos y confirmar a la vez. En el POS del titular, volver a cerrar el turno con un conteo distinto. Comparar la bitácora, el historial del turno y los trabajos de correo. | Una sola sesión confirma la reapertura y el contador aumenta una vez. El evento guarda al ejecutor y su motivo. Se conservan ambos arqueos y sus diferencias. Hay un trabajo de correo por cierre. La reapertura y su rechazo producen cero trabajos adicionales. |
 
+<a id="m29"></a>
+### M29 · Devoluciones parciales
+
+| Precondiciones | Acciones | Resultado esperado |
+| --- | --- | --- |
+| VENTA-009. Negocio sintético v16, administrador, fondo Bs 100, stock 10, receta de una unidad con costo Bs 2,50. | Vender tres unidades de Bs 4 con descuento de Bs 2, efectivo Bs 4 y QR Bs 6. En el historial a 360 px, abrir **Devolver** con Enter. Interrumpir la consulta, reconectar y reintentar. Pedir cuatro unidades. Probar un motivo de dos caracteres y luego uno válido. | Carga y error visibles. Tras reintentar hay tres disponibles. El motivo corto impide avanzar y el exceso se rechaza sin egreso. Tab recorre cantidad, reposición y motivo. El diálogo cabe en la pantalla. |
+| Misma venta. | Devolver una unidad cada vez. Reponer la primera y la tercera. En el escenario AD de Chromium se pierde la primera respuesta después de guardar. Pulsar **Recuperar resultado**. Revisar cada destino y cerrar el diálogo con Escape. | Bs 3,33, 3,34 y 3,33. Efectivo Bs 1,33, 1,34 y 1,33 más QR Bs 2 cada vez, sin confirmación externa. El resultado recuperado advierte contra una segunda entrega. El foco vuelve a **Devolver**. Tres egresos, stock 9, ventas netas cero, CMV Bs 2,50, arqueo Bs 100 y QR cero. El ticket original queda intacto y sin saldo. |
+| Otra venta igual y dos vistas administrativas de la última unidad. Recibo con solicitud fiscal sintética y sesión de cajero separada. | Autorizar la última unidad en ambas vistas. Reconsultar el saldo, intentar anular la venta y el egreso. Comprobar el recibo fiscal y el acceso del cajero. | Solo una autorización añade una salida. Sin cuarta unidad, anulación ni devolución fiscal. El cajero carece del botón. No se realizan operaciones bancarias ni fiscales reales. |
+
 <a id="m08"></a>
 ### M08 · Multicaja
 
@@ -97,7 +106,28 @@ PR. Los comandos y el aislamiento están en [Pruebas](../PRUEBAS.md).
 | --- | --- | --- |
 | Producto con receta de leche entera, insumo sustituto y extras. | Configurar grupo único obligatorio con opción por defecto, leche de almendras +Bs 1,50, y grupo múltiple opcional con extra de café +Bs 3, sirope +Bs 2 y variantes operativas como «Sin azúcar». Asignarlos al producto. Probar selección incompleta y cobrar con reemplazo y extra. | Aparece el modal, se exige completar obligatorios y el precio sube Bs 4,50 con las dos opciones. Se descuentan las cantidades exactas de sustituto y extra. La leche entera queda intacta. El ticket conserva costo y recargo de las opciones. |
 | Ticket anterior y administrador. | Anular el ticket y cotejar movimientos con `detalle_movimientos_modificadores`. | Se reintegran sustituto y extra según el consumo original y la leche entera conserva su saldo. |
-| Catálogo con varias categorías y resultados de búsqueda. | Activar varias categorías, usar el buscador y confirmar una venta. | Listado y contadores se actualizan al filtrar. Registra si el filtro persiste tras cobrar. El checklist anterior esperaba un reinicio, pero el [catálogo actual](../../app/caja/_components/CatalogoProductos.js#L36) mantiene estado local y expone controles explícitos para limpiarlo. |
+| Catálogo con varias categorías y resultados de búsqueda. | Activar varias categorías, usar el buscador y confirmar una venta. | Listado y contadores se actualizan al filtrar. El [catálogo](../../app/caja/_components/CatalogoProductos.js) mantiene el estado local y ofrece controles explícitos para limpiarlo. |
+
+<a id="m27"></a>
+### M27 · Productos favoritos
+
+| Precondiciones | Acciones | Resultado esperado |
+| --- | --- | --- |
+| Turno abierto en un negocio de prueba y navegador de 360 px. Catálogo con dos categorías, un producto con stock unitario y otro con opción obligatoria. | En el primer acceso, comprobar la carga antes de habilitar Favoritos. Con Tab, Shift+Tab, Espacio y Enter, activar el filtro vacío, salir, marcar ambos productos y volver a filtrar. Buscar un término que los excluya y repetir con una categoría distinta. Quitar un favorito desde el listado filtrado. | La carga se anuncia y el catálogo sigue disponible. Se distinguen la lista vacía y la falta de coincidencias. Apagar Favoritos conserva búsqueda y categorías. Marcar y quitar mantienen el carrito. Al quitar desde el filtro, el foco vuelve a Favoritos. Los controles caben en pantalla. |
+| Favoritos guardados y turno abierto. | Cambiar el precio del producto con opción y recargar. Seleccionarlo desde Favoritos, intentar confirmar sin la opción obligatoria y luego elegirla. Intentar agregar el producto de stock unitario dos veces. Dar de baja un favorito y recargar. | Se ve el precio actualizado. El selector exige la opción y la cantidad disponible limita el agregado. El ID dado de baja se retira del almacenamiento tras recibir el catálogo confirmado. |
+| Dos operadores de A y un negocio B con el mismo ID local de operador y producto que A. | Marcar en A con el primer operador, entrar como el segundo desde el mismo perfil y después entrar en B. Volver al operador original de A. | El segundo operador y B tienen listas propias. Al volver a la primera sesión reaparece su selección. |
+| Perfil de prueba con favoritos y almacenamiento local controlable mediante un doble, como en el E2E. | Rechazar primero la lectura y luego una escritura de favoritos. Desactivar el filtro y cobrar otro producto durante el fallo. Restablecer el almacenamiento, pulsar **Reintentar favoritos** y recargar. | El rechazo muestra el aviso correspondiente. La venta se confirma y, tras el reintento, la lista guardada se recupera al recargar. |
+
+<a id="m28"></a>
+### M28 · Atajos de teclado del POS
+
+| Precondiciones | Acciones | Resultado esperado |
+| --- | --- | --- |
+| Turno de prueba, ancho de 360 px y carga demorada. | Pulsar Ctrl+Mayús+3 durante la carga y con el carrito vacío. Llegar a «Atajos de venta» con Tab y desactivarlos con Espacio. Probar Ctrl+Mayús+1 y reactivar la opción. | Durante la carga aparece el indicador. El carrito vacío impide abrir el cobro. La ayuda cabe en pantalla y al desactivar la opción los controles ordinarios siguen disponibles. |
+| Un producto de prueba y atajos activos. | Buscar con Ctrl+Mayús+1, escribir, elegir con Enter y enfocar el carrito con Ctrl+Mayús+2 fuera de los campos. Introducir cantidad 0, probar Ctrl+Mayús+3 con el campo enfocado, luego validar con Enter. Corregir a 1 y reintentar. Probar las combinaciones desde el PIN y mientras un IME compone texto. | Los campos conservan el foco y su entrada. La cantidad inválida muestra el aviso y bloquea la apertura. La corrección permite abrir el cobro. |
+| Carrito válido y foco fuera de campos de edición. | Mantener pulsado Ctrl+Mayús+3. Recorrer el cobro con Tab y Shift+Tab. Mantener Escape y comprobar el foco y la cantidad. Abrir otra capa con sus controles y probar Ctrl+Mayús+3. Ir al historial, volver, abrir con el atajo y confirmar una vez desde el botón. | Solo aparece un cobro, Escape devuelve el foco al origen y la cantidad queda intacta. Las otras capas mantienen sus controles. En el historial no se abre el cobro con el atajo. Al volver, el botón se acciona una sola vez y se emite un ticket. |
+| Un producto con opciones. | Abrir el selector desde la tarjeta con Enter, probar Ctrl+Mayús+3 y pulsar Escape. | El selector conserva prioridad hasta cancelar. Escape devuelve el foco a la tarjeta y el carrito mantiene sus cantidades. |
+| Captura de barras integrada en una revisión posterior. | Mantener activa la captura, enviar una etiqueta con ceros iniciales y sufijo Enter. Probar cada combinación con el campo de captura enfocado o con la captura global activa. Repetir con la opción «Atajos de venta» apagada. | La captura recibe toda la secuencia y el terminador. Se agrega una unidad por lectura válida y el menú de cobro permanece cerrado. |
 
 <a id="m13"></a>
 ### M13 · Combos
@@ -123,6 +153,9 @@ PR. Los comandos y el aislamiento están en [Pruebas](../PRUEBAS.md).
 | Ticket de Bs 30. | Cobrar Bs 10 en efectivo y Bs 20 en QR con Bs 50 recibidos. Probar también un desglose que difiera un centavo. | Se muestra Bs 40 de cambio y se guardan ambas porciones con el mismo ID de movimiento. El desglose incorrecto se rechaza. |
 | VENTA-004. Turno abierto, ticket bruto de Bs 10,00 y cuentas de cajero y administrador. | Probar Bs 1,50 y Bs 1,51 con ambos roles. Como administrador, probar también descuentos de Bs 9,99, Bs 10,00 y Bs 10,01. Comparar venta, detalle, pagos, stock, Kardex y auditoría antes y después de cada rechazo. | El cajero puede cobrar Bs 8,50 y recibe el aviso del tope para Bs 1,51. Administración puede cobrar Bs 8,50, Bs 8,49 y Bs 0,01. El descuento de Bs 10,00 deja neto cero y el cobro ordinario exige un neto positivo. El descuento de Bs 10,01 excede el bruto. Cada rechazo deja el estado comercial intacto. |
 | VENTA-004. Ticket bruto de Bs 35,90 y cajero. | Probar Bs 5,39 y Bs 5,40 como descuentos. | El 15 % equivale a Bs 5,385. El redondeo permite Bs 5,39 y se rechaza Bs 5,40 sin cambios comerciales. |
+| AUTH-004. Negocio sintético en v15, dos estaciones y dos perfiles de navegador separados. | En el cobro del administrador, abrir **Gestionar mi PIN de aprobación**, ingresar su contraseña actual y guardar un PIN de prueba. Cancelar el cobro. En el otro perfil y la segunda estación, abrir un turno de cajero con Bs 100. | La gestión limpia las credenciales y confirma el alta. El cajero conserva su sesión y carece del control de gestión. Mantener las credenciales fuera de capturas y registros. |
+| VENTA-004. Producto de Bs 10 en pantalla de 360 px. | Descontar Bs 2. Probar sin red, volver a conectar, escribir el motivo y avanzar con Tab. Probar un PIN incorrecto y luego el correcto con Enter. Cambiar a Bs 2,01 y volver a Bs 2. Aprobar, pulsar Escape y reabrir. | El cobro queda bloqueado sin aprobación. La solicitud requiere conexión y motivo. El error permite reintentar con el PIN vacío. Aprobar nunca cobra. Editar y cancelar invalidan la aprobación. Los controles caben sin desplazamiento horizontal. |
+| AUTH-004 y VENTA-004. Mismo cajero y carrito. | Aprobar y dejar vencer dos minutos. Volver a aprobar y revocar el PIN desde el perfil administrativo antes de cobrar. Tras el rechazo, configurar un PIN nuevo y aprobar. En el escenario AB de Chromium se pierde la respuesta después del registro. Pulsar **Recuperar resultado** y cerrar declarando Bs 108. | Vencimiento y revocación impiden el cobro. La recuperación deja un movimiento, un pago de Bs 8 y un consumo. El evento conserva cajero, aprobador y motivo. El arqueo del cajero queda sin diferencia. |
 | Ticket de tres precios distintos, subtotal Bs 40. | Aplicar Bs 5 de descuento y cotejar los netos en el detalle del Excel. | Los descuentos reparten Bs 5 y los ingresos suman Bs 35. |
 
 <a id="m16"></a>
@@ -138,6 +171,62 @@ PR. Los comandos y el aislamiento están en [Pruebas](../PRUEBAS.md).
 | Precondiciones | Acciones | Resultado esperado |
 | --- | --- | --- |
 | Presentación de café de 170 g, con CPP y saldo conocidos. | Comprar una, registrar una merma de envase cerrado y contar dos envases y 35 g sueltos. Declarar vencimientos sucesivos con saldo positivo y con saldo cero. | Compra y merma mueven 170 g cada una. El Kardex guarda nombre y factor, la merma y el conteo conservan el CPP y el conteo guarda 375 g, desglose y delta. Con saldo se conserva la fecha más próxima. Con saldo cero se adopta la nueva. El radar informa fechas y carece de selector de lotes. |
+
+<a id="m35"></a>
+### M35 · Órdenes de compra
+
+| Precondiciones | Acciones | Resultado esperado |
+| --- | --- | --- |
+| INV-011. Negocio sintético v21 con insumo en gramos sin stock, presentación Caja de 12 g y administrador autorizado. | En Insumos abrir Órdenes de compra a proveedores con el teclado. Comprobar la carga, la lista vacía y el reintento tras un fallo de consulta. Crear una orden de 10 cajas a Bs 24 por caja y emitir internamente. | El borrador y la emisión conservan stock, CPP, caja y compras en cero. La orden muestra 10 cajas pendientes y 120 g nominales. |
+| Orden emitida de 10 cajas. | Recibir 4 por Bs 96, intentar recibir 7, después recibir 6 por Bs 216. Simular pérdida de respuesta después de confirmar la segunda entrega, recargar la misma pestaña y reintentar. | El exceso se rechaza con 6 pendientes. La orden final muestra 10 recibidas, cero pendientes, dos compras de 48 y 72 g, stock 120 g y CPP Bs 2,60. Se destaca Bs 216 frente a Bs 144 acordados. El reintento recupera la misma compra. |
+| Otra orden emitida de 10 cajas. | Recibir 4 con contenido real total de 45,5 g por Bs 91; cancelar el saldo con motivo. Revisar a 390 px y recorrer los controles con Tab y Enter. | Se destaca el cambio de contenido. Quedan 4 recibidas, 6 canceladas y cero pendientes, con la compra preservada. Los controles son accesibles y el panel permite leer los saldos y operar a ancho estrecho. |
+
+<a id="m36"></a>
+### M36 · Historial de precios por proveedor
+
+| Precondiciones | Acciones | Resultado esperado |
+| --- | --- | --- |
+| INV-012. Negocio sintético v21, administrador, insumo en kilos y orden emitida por 3 kg con NIT y precio acordado de Bs 8 por kg. | En **Insumos**, consulta el historial con Tab y Enter. En un navegador de prueba, deja la consulta en vuelo, interrumpe su respuesta y reintenta al recuperar la conexión. | Se distinguen carga, error y reintento. Tras recuperar la lectura se muestra una serie vacía mientras la orden no tenga recepciones. |
+| Misma orden. | Recibe 2 kg por Bs 20 y 1 kg por Bs 12, esta última con factura sintética. Consulta por proveedor y por fecha. Abre **Comprobante de compra** con Enter y luego **Ver orden**. | Bs 10/kg y Bs 12/kg. La segunda compra muestra +2 Bs/kg y +20 %. La primera indica que carece de antecedente comparable. La factura conserva su fecha y el detalle de orden muestra Bs 8/kg acordados. |
+| Dos compras registradas y pantalla de 390 px. | Intenta corregir la primera desde Kardex. Luego corrige la segunda a Bs 14, vuelve a consultar el historial y abre el mismo comprobante. Con otro insumo, registra una compra a costo cero y una positiva del mismo proveedor. | La primera corrección se rechaza. Persisten dos observaciones para el insumo original y la segunda llega a versión 2, Bs 14/kg y +40 %. La factura de origen se conserva. Con antecedente cero aparece la diferencia absoluta, con el motivo de la ausencia de porcentaje. El panel se puede leer y recorrer con el teclado. |
+
+<a id="m37"></a>
+### M37 · Fotografías de compras y comprobantes
+
+| Precondiciones | Acciones | Resultado esperado |
+| --- | --- | --- |
+| INV-013. Dos negocios sintéticos con v22 y compras del mismo ID local. Administrador en cada negocio, imagen JPEG o PNG sintética y pantalla de 390 px. | Registra 2 unidades por Bs 20 con factura sintética sin fecha. Despliega Kardex y abre **Fotos de la compra** con Enter en la fila del ID que indica la confirmación. Revisa carga y estado vacío. Repite con una consulta interrumpida y pulsa **Reintentar consulta**. | Se anuncia la carga, se muestra el error al interrumpirla y el reintento recupera la lista vacía. El diálogo cabe en la pantalla. Tab recorre los controles y Escape vuelve al botón de origen. |
+| Compra ya guardada. | Pulsa **Tomar foto** en un móvil de prueba o **Seleccionar foto** en escritorio. Revisa la vista previa y confirma **Guardar foto**. Interrumpe la respuesta de la carga y reenvía la misma foto con **Reintentar foto**. | La vista previa aparece antes de la confirmación. El reintento deja un vínculo y una compra. Al volver a abrir desde Kardex, aparece el JPEG. El número de factura y el pendiente por falta de fecha se conservan. |
+| Foto visible en el primer negocio. | Intenta subir un falso PNG y una imagen de más de 5 MiB. Abre el enlace de la foto desde la sesión del segundo negocio, en su propio host y con el mismo ID de compra. Corrige luego la primera compra desde el Kardex del negocio original. | Se rechazan el falso formato, el exceso y la lectura ajena. La foto previa sigue visible. La compra corregida conserva acceso a la imagen de la compra original. |
+
+<a id="m38"></a>
+### M38 · Inventario físico desde el celular
+
+| Precondiciones | Acciones | Resultado esperado |
+| --- | --- | --- |
+| INV-014. Negocio sintético con v23, administrador o propietario y pantalla de 360 px. Un insumo con 20 unidades, otro con saldo positivo, uno con 10 g y bolsas de 4,625 g, y otro para omitir. | En **Insumos**, abrir **Inventario físico desde el celular** con Enter. Comprobar carga, ausencia de sesión, fallo de consulta y reintento. Iniciar, buscar, capturar 18 y volver a abrir la vista tras recargar. Guardar cero explícito en el segundo y dos bolsas más 0,125 g en el tercero. Dejar el último sin contar. | Se conserva el avance guardado. La revisión muestra −2 unidades, cero explícito, 9,375 g con diferencia −0,625 g y un insumo sin contar. El saldo previo sigue vigente. Tab y Enter permiten operar y la vista cabe sin desplazamiento lateral. |
+| Conteo revisado y venta de prueba disponible en otro terminal. | Vender una unidad del primer insumo y, desde la revisión anterior, intentar confirmar con motivo. Actualizar la revisión y acordar con el responsable si se recuenta o se omite el insumo. Si se recuenta, guardar una nueva cantidad y volver a revisar. | La confirmación anterior se rechaza, el saldo queda en 19 y el Kardex contiene la venta. El recuento muestra 19 al corte de la línea, borra la captura anterior y bloquea la confirmación hasta completar u omitir la línea. |
+| Revisión lista para confirmar. | Pulsar dos veces **Confirmar y aplicar ajustes** e interrumpir la respuesta después de guardar en el servidor. Recuperar la conexión y elegir **Reintentar la misma operación**. Abrir Kardex y localizar los ID indicados. | Hay un ajuste por diferencia aplicada. Cada ajuste conserva fecha, responsable, motivo y desglose de la captura. El insumo omitido conserva su saldo. El reintento recupera los mismos ID. |
+
+<a id="m39"></a>
+### M39 · Producción de insumos intermedios
+
+| Precondiciones | Acciones | Resultado esperado |
+| --- | --- | --- |
+| INV-015. Negocio sintético v24, administrador, 2.000 g de azúcar por Bs 36, 750 ml de agua por Bs 3 y 200 ml de jarabe por Bs 4. Pantalla de 360 px. | En **Insumos**, abrir **Preparar elaboración** con Enter. Elegir jarabe, interrumpir la consulta y reintentar. Con Tab definir una tanda de 1.000 ml con 500 g de azúcar y 751 ml de agua. Guardar y revisar con 800 ml reales. | Se ven carga, error, reintento y fórmula vacía. Falta 1 ml de agua y la confirmación está deshabilitada. El diálogo cabe sin desplazamiento lateral. Saldos y Kardex se conservan. |
+| Fórmula anterior. | Editar el agua a 750 ml, guardar y revisar primero con cero y luego con 800 ml. Confirmar e interrumpir la respuesta después de guardar, como en el escenario AT. Pulsar **Reintentar confirmación**. | Se rechaza cero. Con 800 ml se registran Bs 12, Bs 0,015/ml y merma de 200 ml. Quedan 1.000 ml con CPP de Bs 0,016/ml. El reintento devuelve la misma entrada y dos salidas. |
+| Bebida con receta de 50 ml de jarabe y turno abierto. | Desplegar Kardex, consultar **Ver lote** desde una salida y auditar. Vender una bebida. Comprobar los saldos y volver a consultar el lote tras editar la fórmula. | El Kardex concilia +800 ml, −500 g y −750 ml. La venta consume solo 50 ml por Bs 0,80. Quedan 950 ml, 1.500 g y 0 ml respectivamente. El lote conserva versión, cantidades, costos, fecha, responsable y movimientos originales. |
+| INV-015. Dos pestañas del mismo negocio de prueba, 200 ml de jarabe y 750 ml de agua. Fórmula de prueba con 750 ml de agua y salida de 700 ml. | Revisar en las dos pestañas. Confirmar en una, perder la respuesta, recargar esa pestaña y abrir **Preparar elaboración**. Intentar confirmar desde la segunda pestaña. | Se recupera la clave original. La segunda revisión informa que faltan 750 ml de agua y bloquea otra confirmación. Hay un lote con dos movimientos y el saldo de jarabe es 900 ml. |
+
+<a id="m40"></a>
+### M40 · Simulador de rentabilidad
+
+| Precondiciones | Acciones | Resultado esperado |
+| --- | --- | --- |
+| INV-016. Negocio sintético, administrador, receta de 125 g de harina a Bs 0,048 por gramo y PVP Bs 10. Sustituto de la misma unidad a Bs 0,06 por gramo. Pantalla de 360 px. | Entrar en **Catálogo → Simulador de rentabilidad** con Tab y Enter. Seleccionar receta, variar CPP a Bs 0,06, luego rendimiento a 2,5 y cantidad a 100,125 g. Revisar ambas columnas. | Base Bs 6 de costo, Bs 4 de ganancia, 40 % de margen y 66,67 % de recargo. Alternativa Bs 7,50, Bs 2,50, 25 % y 33,33 % con rendimiento 1. Con rendimiento 2,5 y 125 g cuesta Bs 3. Con 100,125 g, CPP Bs 0,06 y rendimiento 1, cuesta Bs 6,0075. La base permanece igual. |
+| Misma receta, un insumo sin CPP registrado y otro con CPP cero. | Poner rendimiento cero, corregirlo a uno, sustituir por el insumo sin costo y completarlo o elegir el sustituto. Poner PVP cero. Seleccionar el insumo de CPP cero. | Se informa el error y la corrección recupera los resultados. El precio cero muestra margen indefinido. El costo ausente impide valorar. El CPP cero muestra advertencia y el recargo queda indefinido si el CMV es cero. |
+| Catálogo sin recetas, luego una receta registrada en otro acceso de prueba. | Abrir el simulador vacío. Interrumpir la actualización del catálogo, observar carga y error, recuperar conexión y reintentar la actualización. | Se distinguen carga, ausencia de recetas y fallo de consulta. Tras recuperar la conexión puede seleccionarse la receta creada. |
+| Receta original y escenario modificado. | Restablecer con Enter. Modificar nuevamente, salir, reabrir, cambiar a Artículos y volver al simulador. Recargar. Comparar receta, compras, insumos y precio real. Vender una unidad sin descuento ni modificadores en el negocio de prueba. | El foco vuelve al selector al salir, el escenario se descarta y la pantalla de 360 px permite operar sin desbordar el simulador. Los registros reales son idénticos antes de vender. El detalle de la venta congela Bs 6 de costo y Bs 10 de precio. |
 
 <a id="m18"></a>
 ### M18 · Respaldo de compras
@@ -172,6 +261,55 @@ Usa un perfil de prueba y conserva los datos del sitio. Los [fallos controlados 
 | OFF-001. Mismo pedido, escritura confirmada en IndexedDB con respuesta perdida para el modal. | Revisar la cola y reintentar primero con otro descuento y luego con el original. Reconectar. | El intento modificado se bloquea. El original recupera la única fila con su clave, fecha y contenido intactos. Se descuenta el stock una sola vez. |
 | OFF-002. Turno abierto con conexión y sin pendientes visibles. | Interrumpir la lectura de pendientes al declarar el arqueo y restaurarla después del intento. | Se informa el error, no se envía el cierre y el turno continúa abierto. |
 | Turno y sesión abiertos, dos terminales y datos de prueba. | Cobrar sin red en una terminal. Intentar cerrar allí, cerrar desde la otra terminal, reconectar la primera y revisar tickets locales. Reabrir el turno original con autorización y reintentar el ticket sin cambiar su contenido. | El guardado local se confirma antes de vaciar el carrito. El arqueo local se bloquea y el cierre remoto deja el ticket en revisión. Tras reabrir se confirma una vez con el movimiento y el turno originales, siguiendo la [guía de recuperación](../VENTAS_OFFLINE.md#uso-y-recuperación). |
+
+<a id="m30"></a>
+### M30 · Mesas por zona
+
+| Precondiciones | Acciones | Resultado esperado |
+| --- | --- | --- |
+| MESA-001. Negocio de prueba v17 sin mesas, administrador con turno abierto, pantalla de 360 px. | Abrir **Mesas** con Enter. Interrumpir la consulta, restablecer la conexión y reintentar. Añadir el número 4 en Patio y Sala. Cambiar de zona y volver con Escape. | Se distinguen carga, fallo y lista vacía. Cada zona muestra su propia mesa libre. El foco regresa al botón y el diálogo cabe a lo ancho. |
+| Dos cajeros del negocio en turnos distintos, fondo de Bs 100 cada uno. Café de Bs 25 con opción Grande de Bs 1,50 y diez unidades. | Preparar Patio 4 para dos personas en ambas terminales y guardar a la vez. Recargar, retomar y cambiar la cantidad a dos. Cancelar el cobro y probar el cierre. | Una cuenta. El otro cajero ve ocupación sin importe. Se recupera Grande y al editar se muestran Bs 53. La mesa sigue ocupada, sin venta, pago ni consumo. Se rechaza el cierre del titular. |
+| Misma cuenta y producto distinto en el carrito de mostrador. | Confirmar con Bs 60. En un ensayo de respuesta perdida tras el envío, usar **Recuperar resultado** en el diálogo original. Actualizar la otra terminal. Comprobar historial, pagos y existencias. Retirar el producto de mostrador y cerrar el turno. | Mesa libre, carrito intacto hasta retirarlo, un ingreso y un pago de Bs 53, cambio de Bs 7, ocho unidades y efectivo esperado de Bs 153. |
+
+<a id="m31"></a>
+### M31 · Traslado de mesas
+
+| Precondiciones | Acciones | Resultado esperado |
+| --- | --- | --- |
+| MESA-002. Negocio de prueba v17, turno abierto, Patio 4 con dos cafés de Bs 25 y opción Grande de Bs 1,50 por unidad, un jugo de Bs 20 y Patio 7 libre. | Abrir **Mesas**, seleccionar Patio 4 y pulsar **Trasladar mesa**. Elegir Patio 7, revisar las dos líneas y el saldo, introducir el motivo y confirmar. | Patio 4 libre. Patio 7 ocupada con la misma cuenta, turno, dos líneas, opción y saldo de Bs 73. Un evento con el motivo. Ventas, pagos y existencias conservan sus valores. |
+| Mismo origen, destino libre cuando se abre el formulario y segunda sesión del negocio. | Antes de confirmar, ocupar Patio 7 desde la segunda sesión. Confirmar desde la primera y revisar ambas mesas. Liberar Patio 7 mediante otro traslado y volver a intentarlo. | El rechazo actualiza el plano y Patio 4 conserva la cuenta íntegra. Al volver a confirmarlo con Patio 7 libre, queda un solo traslado de la cuenta original. |
+| Pantalla de 360 px. Origen guardado, sin otra mesa libre. | Entrar con teclado, interrumpir la consulta y volver a intentarla. Habilitar un destino libre, actualizar y navegar por destino, motivo y confirmación con Tab. Cancelar con Escape. En otro intento, simular la pérdida de la respuesta después del registro y pulsar **Recuperar traslado**. | Carga, error y falta de destinos distinguibles. Controles visibles y accesibles por teclado. Escape devuelve el foco al detalle al cancelar antes del envío. La recuperación muestra la ubicación actual y conserva un evento por traslado. |
+
+<a id="m32"></a>
+### M32 · División de cuentas
+
+| Precondiciones | Acciones | Resultado esperado |
+| --- | --- | --- |
+| MESA-003. Negocio sintético v18 con facturación y proveedor fiscal deshabilitados. Fondo de Bs 100, diez cafés de Bs 25, Patio 4 y 7 libres. Cajero y administración con sesiones y turnos propios. | Guardar cuatro cafés en Patio 4. Preparar desde administración un traslado a Patio 7 sin confirmar. En caja, pulsar **Dividir cuenta**, elegir tres personas y **Previsualizar reparto**. Cobrar la primera con Bs 40. Cancelar el cobro de la segunda. Confirmar el traslado preparado y probar el cierre del cajero. | Partes de Bs 33,33, 33,33 y 33,34. Cambio de Bs 6,67. Una venta, neto pendiente de Bs 66,67 y 2,6667 unidades libres. Traslado y cierre rechazados. Patio 7 libre. Al retomar Patio 4 se ven los pagos y solo se ofrecen las partes libres. |
+| Misma cuenta en ambas terminales. | Preparar la segunda parte en ambas. En caja cobrar mixto con Bs 13,33 en efectivo, Bs 15 recibidos y Bs 20 en QR. Simular la pérdida de la respuesta tras registrar la venta. Confirmar desde administración. En caja pulsar **Recuperar resultado**. Cobrar la última por QR y cerrar el turno. | Conflicto en administración. Recuperación de la misma venta, cambio de Bs 1,67. Tres recibos por Bs 100, cuatro pagos, seis cafés disponibles y mesa libre. Arqueo con Bs 146,66 en efectivo y Bs 53,34 en QR. |
+| Cuenta nueva de un café. Pantalla de 360 px. | Abrir la división con Enter, interrumpir la consulta y reintentar. Elegir reparto por cantidad. Aplicar Bs 0,03 con motivo. Asignar 0,25 y 1. Tras el rechazo corregir a 0,25 y 0,75. Revisar con Tab, cancelar con Escape y completar ambos cobros. | Se distinguen carga, error y ausencia de pagos. Sin desbordamiento horizontal. El exceso no genera venta. Escape devuelve el foco al título. Importes de Bs 6,24 y Bs 18,73, con descuentos de Bs 0,01 y Bs 0,02 y consumo de una unidad. |
+
+<a id="m33"></a>
+### M33 · Propinas voluntarias y custodia por turno
+
+Usa un negocio sintético v19 con fondo de Bs 100, recibos internos y tres personas activas. Abre el POS como cajero y Arqueos como administrador en sesiones separadas. Simula las entregas, sin transferencias reales.
+
+| Precondiciones | Acciones | Resultado esperado |
+| --- | --- | --- |
+| VENTA-010. Turno nuevo, 360 px de ancho. | Con Tab y Enter abre **Ver propinas**. Interrumpe la consulta y reintenta. Prepara una venta de Bs 40. Prueba Bs 0,001 y después Bs 5. Cambia de medio tras confirmar y cancela con Escape. | Se ven carga, error y turno vacío. Los controles son accesibles sin desplazamiento horizontal. Se rechaza la fracción y se exige volver a confirmar. Al abrir de nuevo la propina está en cero. |
+| Mismo carrito. | Confirma Bs 5 de propina en efectivo, recibe Bs 50 y simula pérdida de la respuesta tras el registro. Usa **Recuperar resultado**. Actualiza el turno. | Una venta de Bs 40, una propina de Bs 5 con receptor, total Bs 45 y vuelto Bs 5. Solo Bs 40 en pagos comerciales. |
+| Propina pendiente. | Selecciona a las tres personas en orden inverso. Confirma el pago y pierde la respuesta después de registrar. Pulsa **Reintentar operación**. Intenta anular la venta antes de compensar. Luego compensa con motivo. | Un pago con cuotas de Bs 1,67, 1,67 y 1,66 por ID ascendente. Anulación rechazada. La compensación conserva la liquidación, agrega tres cuotas negativas y restituye Bs 5 a custodia. |
+| Venta compensada vigente. | Cobra Bs 30 en efectivo sin propina y Bs 30 en mixto a medias con Bs 3,25 de propina QR. Cierra con Bs 190 y Bs 18,25 QR. Liquida ambas propinas después del cierre y actualiza. | Tres ventas por Bs 100, dos propinas y diferencias cero. Custodia al cierre de Bs 5 y Bs 3,25 QR. Custodia actual cero. El arqueo guardado se conserva. |
+| Turno reabierto por administración. | Compensa la liquidación de Bs 5 con motivo y anula la primera venta con motivo válido. Actualiza y vuelve a cerrar. | La propina anulada conserva su historial. Quedan Bs 60 de productos, Bs 145 esperados en efectivo y Bs 15 en QR. |
+
+<a id="m34"></a>
+### M34 · Pedidos para recoger en el local
+
+| Preparación | Pasos | Resultado esperado |
+| --- | --- | --- |
+| RETIRO-001. Negocio de prueba v20, turno abierto, dos cafés de Bs 25 con opción Grande de Bs 1,50 y diez unidades de insumo. Pantalla de 360 px. | Abrir **Pedidos para recoger** con Enter, interrumpir la consulta y reintentar. Reservar los dos cafés el 29/02/2096 de 23:20 a 23:50. Reprogramar al 01/03/2096 de 00:05 a 00:30. Buscar por referencia desde la agenda anterior. | Carga, error y vacío diferenciados. Estimado Bs 53. La agenda cambia de día según hora boliviana. Stock y caja conservan sus saldos. La lista omite datos personales. |
+| Pedido listo, otra sesión puede modificar el catálogo. | Cambiar el café a Bs 26 antes de confirmar el cobro. Actualizar tras el rechazo. Agotar el insumo y volver a actualizar. Reponer las unidades y revisar ambas cotizaciones. Aceptar el cambio y cobrar Bs 35 en efectivo, Bs 20 en QR y recibir Bs 40. | Se rechaza la cotización anterior. El pedido sigue listo. El faltante bloquea el cobro. El nuevo total Bs 55 requiere aceptación. Vuelto Bs 5. |
+| Mismo pedido, pérdida de respuesta tras confirmar la operación. | Recargar la misma pestaña, pulsar **Recuperar operación de retiro** y **Recuperar resultado**. Consultar los registros. Reservar otro pedido y cancelarlo con motivo. Volver con Escape. | Una venta por Bs 55, dos pagos, dos unidades de consumo y un movimiento de Kardex. Estado retirado y pago pagado. La cancelación registra actor y motivo sin venta. El foco vuelve al botón y el diálogo cabe a lo ancho. |
 
 <a id="m26"></a>
 ### M26 · Ventas en espera

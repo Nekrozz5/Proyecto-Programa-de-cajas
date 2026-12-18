@@ -40,6 +40,13 @@ async function obtenerInsumos() {
     return await allQuery(`SELECT * FROM insumos WHERE activo = 1 ORDER BY nombre`);
 }
 
+async function recalcularCostosPorInsumo(insumoId) {
+    const productos = await allQuery(
+        'SELECT producto_id FROM recetas WHERE insumo_id = $1 ORDER BY producto_id', [insumoId]
+    );
+    for (const producto of productos) await recalcularCostoProductoPorReceta(producto.producto_id);
+}
+
 async function obtenerPresentacionesStock() {
     return allQuery(`SELECT p.id, p.insumo_id, p.nombre, p.cantidad_base
                      FROM presentaciones_stock p
@@ -85,7 +92,9 @@ async function resolverCantidadBase(insumoId, cantidadBase, presentacion = null)
              WHERE id = $1 AND insumo_id = $2 AND activo = 1 FOR SHARE`,
             [presentacion.presentacionId, insumoId]
         );
-        if (!fila) throw new Error('La presentación no pertenece al insumo seleccionado o está inactiva.');
+        if (!fila) {
+            throw Object.assign(new Error('La presentación no pertenece al insumo seleccionado o está inactiva.'), { status: 409 });
+        }
     } else if (presentacion.nuevaPresentacion) {
         const nombre = String(presentacion.nuevaPresentacion.nombre || '').trim();
         if (!nombre || nombre.length > 100) throw new Error('Indica un nombre de presentación de hasta 100 caracteres.');
@@ -172,7 +181,7 @@ async function registrarCompraInsumo(insumoId, cantidadComprada, costoTotalCompr
             motivoFinal += ` [Fact. #${nroFac}${provNit ? ` | NIT: ${provNit}` : ''}]`;
         }
 
-        await runQuery(
+        const compra = await runQuery(
             `INSERT INTO movimientos_insumos (
                 insumo_id, tipo, cantidad, stock_resultante, costo_unitario, costo_promedio_resultante, motivo,
                 proveedor_nombre, proveedor_nit, nro_factura_compra, con_factura, nro_autorizacion_cuf, codigo_control, monto_total_compra, usuario_id,
@@ -180,7 +189,8 @@ async function registrarCompraInsumo(insumoId, cantidadComprada, costoTotalCompr
                 factor_base_snapshot, nombre_presentacion_snapshot,
                 proveedor_id, fecha_factura, datos_fiscales_pendientes
              )
-             VALUES ($1, 'compra', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)`,
+             VALUES ($1, 'compra', $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)
+             RETURNING id`,
             [
                 insumoId,
                 cantValidada,
@@ -208,13 +218,10 @@ async function registrarCompraInsumo(insumoId, cantidadComprada, costoTotalCompr
             ]
         );
 
-        // Actualizar en cascada el costo de todos los productos que usan este insumo
-        const productosAfectados = await allQuery(`SELECT DISTINCT producto_id FROM recetas WHERE insumo_id = $1`, [insumoId]);
-        for (const prod of productosAfectados) {
-            await recalcularCostoProductoPorReceta(prod.producto_id);
-        }
+        await recalcularCostosPorInsumo(insumoId);
 
         return {
+            compraId: compra.lastID,
             insumoId: Number(insumoId),
             nuevoStock,
             nuevoCostoUnitario: cppResultante,
@@ -246,12 +253,14 @@ async function corregirCompraInsumo({ insumoId, compraId, cantidadNueva, costoNu
         const reemplazoPrevio = await getQuery("SELECT id FROM movimientos_insumos WHERE tipo = 'compra' AND movimiento_origen_id = $1 LIMIT 1", [compra]);
         if (reemplazoPrevio) throw new Error('Esta compra ya fue corregida; selecciona su reemplazo vigente en el Kardex.');
         const posterior = await getQuery(
-            `SELECT id FROM movimientos_insumos
+            `SELECT id, tipo FROM movimientos_insumos
              WHERE insumo_id = $1 AND id > $2
                AND ((tipo = 'compra' AND movimiento_origen_id IS NULL)
+                 OR tipo = 'produccion'
                  OR (tipo = 'ajuste' AND costo_promedio_resultante IS DISTINCT FROM cpp_antes))
              ORDER BY id ASC LIMIT 1`, [id, compra]
         );
+        if (posterior?.tipo === 'produccion') throw new Error('No se puede corregir la compra porque hay una producción posterior.');
         if (posterior) throw new Error('No se puede corregir: existe una compra o ajuste de costo posterior. Corrige el costo manualmente con un ajuste motivado.');
 
         const cantidadOriginal = validarCantidadBase(original.cantidad, 'La cantidad original');
@@ -304,8 +313,7 @@ async function corregirCompraInsumo({ insumoId, compraId, cantidadNueva, costoNu
         );
         await runQuery('UPDATE insumos SET stock_actual = $1, costo_por_unidad = $2 WHERE id = $3', [stockFinal, cppFinal, id]);
 
-        const productos = await allQuery('SELECT DISTINCT producto_id FROM recetas WHERE insumo_id = $1', [id]);
-        for (const producto of productos) await recalcularCostoProductoPorReceta(producto.producto_id);
+        await recalcularCostosPorInsumo(id);
         return { insumoId: id, compraOriginalId: compra, compraReemplazoId: reemplazo.id, stockFinal, cppFinal };
     });
 }
@@ -389,30 +397,31 @@ async function ajustarStockPorConteo(insumoId, { presentacionId = null, envasesC
         if (delta === 0) return { insumoId: Number(insumoId), stockAnterior, conteoBase, diferencia: 0, sinCambio: true };
 
         const actualizado = await runQuery(
-            'UPDATE insumos SET stock_actual = $1 WHERE id = $2 AND stock_actual >= $3',
-            [conteoBase, insumoId, delta < 0 ? -delta : 0]
+            'UPDATE insumos SET stock_actual = $1 WHERE id = $2 AND stock_actual = $3',
+            [conteoBase, insumoId, stockAnterior]
         );
         if (actualizado.changes !== 1) throw new Error('El stock cambió durante el conteo; vuelve a intentarlo.');
         const cpp = insumo.costo_por_unidad;
-        await runQuery(
+        const ajuste = await runQuery(
             `INSERT INTO movimientos_insumos (
                 insumo_id, usuario_id, tipo, cantidad, stock_resultante,
                 costo_unitario, costo_promedio_resultante, monto_total_compra, motivo,
                 presentacion_id, nombre_presentacion_snapshot, conteo_envases_cerrados,
                 conteo_sueltos_base, conteo_factor_base_snapshot
-             ) VALUES ($1, $2, 'ajuste', $3, $4, $5, $5, $6, $7, $8, $9, $10, $11, $12)`,
+             ) VALUES ($1, $2, 'ajuste', $3, $4, $5, $5, $6, $7, $8, $9, $10, $11, $12)
+             RETURNING id`,
             [insumoId, usuarioId ? Number(usuarioId) : null, delta, conteoBase, cpp,
                 valorarCantidad(delta, cpp), motivoLimpio, presentacion?.id || null,
                 presentacion?.nombre || null, envases, sueltos,
                 presentacion ? factor : null]
         );
-        return { insumoId: Number(insumoId), stockAnterior, conteoBase, diferencia: delta, sinCambio: false };
+        return { insumoId: Number(insumoId), stockAnterior, conteoBase, diferencia: delta, sinCambio: false, ajusteId: String(ajuste.lastID) };
     });
 }
 
 // Consulta de control de integridad para Insumos: verifica que el saldo del Kardex de insumos coincida con insumos.stock_actual
 async function verificarIntegridadKardexInsumos() {
-    // En movimientos de tipo 'ajuste', cantidad lleva signo: positiva entra y negativa sale.
+    // Los ajustes, reversos y movimientos de producción ya llevan signo.
     const filas = await allQuery(
         `SELECT i.id as insumo_id,
                 i.nombre,
@@ -420,7 +429,8 @@ async function verificarIntegridadKardexInsumos() {
                 ROUND(COALESCE(i.stock_actual::text::numeric, 0), 4)::text as stock_insumo,
                 ROUND(COALESCE((
                     SELECT SUM(CASE
-                        WHEN mi.tipo IN ('inventario_inicial', 'compra', 'reingreso_anulacion', 'reverso_compra', 'ajuste')
+                        WHEN mi.tipo IN ('inventario_inicial', 'compra', 'reingreso_anulacion', 'reingreso_devolucion',
+                                         'reverso_compra', 'ajuste', 'produccion', 'consumo_produccion')
                             THEN mi.cantidad::text::numeric
                         WHEN mi.tipo IN ('consumo_venta', 'merma') THEN -mi.cantidad::text::numeric
                         ELSE 0
@@ -530,6 +540,16 @@ async function obtenerKardexDetallado({ insumoId = null, desde = null, hasta = n
             [...paramsIns, lim]
         );
 
+    // El Kardex también se consulta durante actualizaciones desde versiones
+    // anteriores a v24. Resolver en bloque solo los lotes presentes en la página.
+    const produccion = kardexInsumos.filter(m => m.tipo === 'produccion' || m.tipo === 'consumo_produccion');
+    if (produccion.length) {
+        const entrada = m => m.movimiento_origen_id ?? m.id;
+        const lotes = await allQuery('SELECT entrada_id, clave FROM elaboraciones WHERE entrada_id = ANY($1::bigint[])',
+            [produccion.map(entrada)]);
+        const claves = new Map(lotes.map(lote => [lote.entrada_id, lote.clave]));
+        for (const fila of produccion) fila.elaboracion_id = claves.get(entrada(fila));
+    }
     return { kardexInsumos };
 }
 
@@ -542,13 +562,14 @@ async function obtenerPrediccionComprasInsumos(diasAnalisis = 30, diasCobertura 
             `SELECT COALESCE(SUM(
                 CASE
                     WHEN tipo IN ('consumo_venta', 'merma') THEN cantidad
-                    WHEN tipo = 'reingreso_anulacion' THEN -cantidad
+                    WHEN tipo = 'consumo_produccion' THEN -cantidad
+                    WHEN tipo IN ('reingreso_anulacion', 'reingreso_devolucion') THEN -cantidad
                     ELSE 0
                 END
              ), 0) as total_consumido
              FROM movimientos_insumos
              WHERE insumo_id = $1
-               AND tipo IN ('consumo_venta', 'merma', 'reingreso_anulacion')
+               AND tipo IN ('consumo_venta', 'merma', 'consumo_produccion', 'reingreso_anulacion', 'reingreso_devolucion')
                AND ${fechaLocal('fecha_hora')} >= (${fechaLocal('CURRENT_TIMESTAMP')} + $2::interval)::date`,
             [ins.id, `-${diasAnalisis} days`]
         );
@@ -676,11 +697,7 @@ async function actualizarInsumo(insumoId, datos = {}, usuarioId = null) {
                 ]
             );
 
-            // Recalcular en cascada el costo de todos los productos y combos que usan este insumo
-            const productosAfectados = await allQuery(`SELECT DISTINCT producto_id FROM recetas WHERE insumo_id = $1`, [id]);
-            for (const prod of productosAfectados) {
-                await recalcularCostoProductoPorReceta(prod.producto_id);
-            }
+            await recalcularCostosPorInsumo(id);
         } else {
             await runQuery(
                 `UPDATE insumos
@@ -772,6 +789,7 @@ module.exports = {
     eliminarInsumo,
     obtenerInsumos,
     obtenerPresentacionesStock,
+    recalcularCostosPorInsumo,
     registrarCompraInsumo,
     corregirCompraInsumo,
     registrarMermaInsumo,

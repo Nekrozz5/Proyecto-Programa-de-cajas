@@ -364,8 +364,17 @@ async function obtenerTotalesTurno(cajaId, fondo, { respaldoCabecera = false } =
             WHERE m.caja_id = $1 AND m.estado = 'completado' AND m.tipo IN ('ingreso', 'egreso')
               AND ($2 OR p.movimiento_id IS NOT NULL)
             GROUP BY m.id
+        ), custodia AS (
+            SELECT t.importe, t.medio
+            FROM por_movimiento m JOIN propinas t ON t.venta_id = m.id
+            JOIN cajas c ON c.id = $1
+            WHERE (SELECT o.tipo FROM operaciones_propina o
+                   WHERE o.venta_id = t.venta_id AND o.desde_apertura <= COALESCE(c.veces_reabierta, 0)
+                   ORDER BY o.version DESC LIMIT 1) IS DISTINCT FROM 'liquidar'
         )
         SELECT COALESCE(SUM(efectivo) FILTER (WHERE clase IN ('local', 'mototaxi')), 0)::text AS ventas_efectivo,
+               (SELECT COALESCE(SUM(importe), 0)::text FROM custodia WHERE medio = 'efectivo') AS propinas_efectivo,
+               (SELECT COALESCE(SUM(importe), 0)::text FROM custodia WHERE medio = 'qr') AS propinas_qr,
                COALESCE(SUM(qr) FILTER (WHERE clase IN ('local', 'mototaxi')), 0)::text AS ventas_qr,
                COALESCE(SUM(monto) FILTER (WHERE clase = 'local'), 0)::text AS ventas_locales,
                COALESCE(SUM(monto) FILTER (WHERE clase = 'mototaxi'), 0)::text AS ventas_mototaxi,
@@ -394,12 +403,15 @@ async function obtenerTotalesTurno(cajaId, fondo, { respaldoCabecera = false } =
     const ingresosEfectivo = sumarCentavos(ventasEfectivo, aportes);
     const egresosEfectivo = bolivianosACentavos(fila.egresos_efectivo);
     const egresosQr = bolivianosACentavos(fila.egresos_qr);
+    const propinasEfectivo = bolivianosACentavos(fila.propinas_efectivo);
+    const propinasQr = bolivianosACentavos(fila.propinas_qr);
 
     return {
         fondoInicial, ventasEfectivo, ventasQr, pedidosYa, yango, ventasApps,
         aportes, ingresosEfectivo, egresosEfectivo, egresosQr,
-        efectivoEsperado: restarCentavos(sumarCentavos(fondoInicial, ingresosEfectivo), egresosEfectivo),
-        qrEsperado: restarCentavos(ventasQr, egresosQr),
+        propinasEfectivo, propinasQr,
+        efectivoEsperado: sumarCentavos(restarCentavos(sumarCentavos(fondoInicial, ingresosEfectivo), egresosEfectivo), propinasEfectivo),
+        qrEsperado: sumarCentavos(restarCentavos(ventasQr, egresosQr), propinasQr),
         totalVentas: sumarCentavos(sumarCentavos(ventasEfectivo, ventasQr), ventasApps),
         ventasLocales: bolivianosACentavos(fila.ventas_locales),
         ventasMototaxi: bolivianosACentavos(fila.ventas_mototaxi),
@@ -440,6 +452,11 @@ async function cerrarCaja(
 
         if (Number(caja.usuario_id) !== Number(ejecutor.id) && !esRolAdministrativo(ejecutor.rol)) {
             throw new Error('Permiso denegado: solo el cajero titular de la caja o un Administrador puede cerrarla.');
+        }
+
+        // Abrir una cuenta toma el mismo bloqueo de turno antes de ocupar la mesa.
+        if (await getQuery('SELECT 1 FROM cuentas_mesa WHERE caja_id = $1 AND venta_id IS NULL LIMIT 1', [cajaId])) {
+            throw Object.assign(new Error('Hay cuentas de mesa abiertas en el turno. Confirma sus ventas antes de cerrar.'), { status: 409 });
         }
 
         const totales = await obtenerTotalesTurno(cajaId, caja.monto_inicial);
@@ -496,6 +513,8 @@ async function cerrarCaja(
             ventasEfectivo: centavosABolivianos(totales.ventasEfectivo),
             reposicionesEfectivo: centavosABolivianos(totales.aportes),
             ingresosEfectivo: centavosABolivianos(totales.ingresosEfectivo),
+            propinasEfectivo: centavosABolivianos(totales.propinasEfectivo),
+            propinasQr: centavosABolivianos(totales.propinasQr),
             egresosEfectivo: centavosABolivianos(totales.egresosEfectivo),
             efectivoEsperado,
             efectivoReal: efectivoRealValidado,
@@ -548,6 +567,8 @@ async function obtenerResumenCaja(cajaId) {
         ventas_mototaxi: centavosABolivianos(totales.ventasMototaxi),
         reposiciones_efectivo: centavosABolivianos(totales.aportes),
         ingresos_efectivo: centavosABolivianos(totales.ingresosEfectivo),
+        propinas_efectivo: centavosABolivianos(totales.propinasEfectivo),
+        propinas_qr: centavosABolivianos(totales.propinasQr),
         egresos_efectivo: centavosABolivianos(totales.egresosEfectivo),
         egresos_qr: centavosABolivianos(totales.egresosQr),
         total_egresos: centavosABolivianos(totales.totalEgresos),
@@ -594,6 +615,8 @@ async function obtenerDatosCierreParaNotificacion(cajaId) {
             totalVentas: centavosABolivianos(totales.totalVentas),
             totalVentasEfectivo: centavosABolivianos(totales.ventasEfectivo),
             totalVentasQR: centavosABolivianos(totales.ventasQr),
+            propinasEfectivo: centavosABolivianos(totales.propinasEfectivo),
+            propinasQr: centavosABolivianos(totales.propinasQr),
             ventas_pedidos_ya: centavosABolivianos(totales.pedidosYa),
             ventas_yango: centavosABolivianos(totales.yango),
             ventas_apps_total: centavosABolivianos(totales.ventasApps),

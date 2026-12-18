@@ -18,6 +18,7 @@ import {
     Bike
 } from 'lucide-react';
 import ModalDetalleMovimiento from './ModalDetalleMovimiento';
+import Propinas from '../../caja/_components/Propinas';
 import { abrirTurnoAction, reabrirTurnoAction } from '../../../server/actions/turnos.actions';
 import {
     probarEmailAction,
@@ -67,6 +68,8 @@ export default function TabTurnosArqueos({
     const [movimientoParaDetalle, setMovimientoParaDetalle] = useState(null);
 
     const cajaAuditada = datos?.cajaAuditada;
+    const turnoPropinas = datos?.historialCajas?.find(c => String(c.id) === String(cajaAuditada?.id))
+        ?? cajaAuditada ?? datos?.historialCajas?.[0];
     const totalAppsAuditada = (() => {
         const pagosApps = (datos?.desglosePagos || [])
             .filter((p) => p.metodoPago === 'pedidos_ya' || p.metodoPago === 'yango')
@@ -762,6 +765,10 @@ export default function TabTurnosArqueos({
                 </div>
             )}
 
+            {turnoPropinas && (
+                <Propinas key={`${turnoPropinas.id}:${turnoPropinas.estado}:${turnoPropinas.veces_reabierta}`}
+                    turno={turnoPropinas} />
+            )}
             {/* AUDITORÍA FISCAL Y DE MOVIMIENTOS DEL TURNO SELECCIONADO */}
             {cajaAuditada && (
                 <div className="mt-4 border-t border-slate-200 pt-5 flex flex-col gap-3">

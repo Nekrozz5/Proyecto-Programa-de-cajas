@@ -953,6 +953,528 @@ const migraciones = [
                     'reingreso_anulacion', 'ajuste', 'reverso_compra', 'ajuste_offline'
                 ));
         `
+    },
+    {
+        version: 15,
+        sql: `
+            CREATE TABLE pines_supervisor (
+                tenant_id UUID NOT NULL,
+                usuario_id BIGINT NOT NULL,
+                version_pin UUID NOT NULL,
+                pin_hash TEXT,
+                expira_en TIMESTAMPTZ NOT NULL,
+                revocado_en TIMESTAMPTZ,
+                PRIMARY KEY (tenant_id, usuario_id),
+                FOREIGN KEY (tenant_id, usuario_id) REFERENCES usuarios (tenant_id, id),
+                CHECK ((pin_hash IS NULL) = (revocado_en IS NOT NULL))
+            );
+
+            -- Una baja y posterior reactivación tampoco debe rehabilitar el PIN.
+            CREATE FUNCTION invalidar_pin_supervisor() RETURNS trigger LANGUAGE plpgsql AS $pin$
+            BEGIN
+                UPDATE pines_supervisor SET pin_hash = NULL, revocado_en = clock_timestamp()
+                WHERE tenant_id = OLD.tenant_id AND usuario_id = OLD.id AND revocado_en IS NULL;
+                RETURN NEW;
+            END $pin$;
+            CREATE TRIGGER usuarios_invalidar_pin AFTER UPDATE OF activo, rol, pin_o_password ON usuarios
+                FOR EACH ROW WHEN (OLD.activo IS DISTINCT FROM NEW.activo OR OLD.rol IS DISTINCT FROM NEW.rol
+                    OR OLD.pin_o_password IS DISTINCT FROM NEW.pin_o_password)
+                EXECUTE FUNCTION invalidar_pin_supervisor();
+
+            CREATE TABLE autorizaciones_descuento (
+                id UUID PRIMARY KEY,
+                tenant_id UUID NOT NULL,
+                operador_id BIGINT NOT NULL,
+                aprobador_id BIGINT NOT NULL,
+                version_pin UUID NOT NULL,
+                caja_id BIGINT NOT NULL REFERENCES cajas(id),
+                reapertura INTEGER NOT NULL,
+                dispositivo_id BIGINT NOT NULL REFERENCES dispositivos_pos(id),
+                clave_venta UUID NOT NULL,
+                huella_solicitud TEXT NOT NULL,
+                huella_catalogo TEXT NOT NULL,
+                bruto_centavos BIGINT NOT NULL,
+                descuento_centavos BIGINT NOT NULL,
+                motivo TEXT NOT NULL CHECK (btrim(motivo) <> ''),
+                emitida_en TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+                expira_en TIMESTAMPTZ NOT NULL,
+                cancelada_en TIMESTAMPTZ,
+                consumida_en TIMESTAMPTZ,
+                movimiento_id BIGINT UNIQUE REFERENCES movimientos(id),
+                FOREIGN KEY (tenant_id, operador_id) REFERENCES usuarios (tenant_id, id),
+                FOREIGN KEY (tenant_id, aprobador_id) REFERENCES usuarios (tenant_id, id),
+                CHECK (operador_id <> aprobador_id),
+                CHECK (descuento_centavos > 0 AND descuento_centavos < bruto_centavos),
+                CHECK ((consumida_en IS NULL) = (movimiento_id IS NULL)),
+                CHECK (cancelada_en IS NULL OR consumida_en IS NULL)
+            );
+            CREATE UNIQUE INDEX autorizaciones_descuento_clave_uq
+                ON autorizaciones_descuento (clave_venta) WHERE cancelada_en IS NULL;
+            CREATE INDEX autorizaciones_operador_idx ON autorizaciones_descuento (tenant_id, operador_id);
+            CREATE INDEX autorizaciones_aprobador_idx ON autorizaciones_descuento (tenant_id, aprobador_id);
+            CREATE INDEX autorizaciones_caja_idx ON autorizaciones_descuento (caja_id);
+            CREATE INDEX autorizaciones_dispositivo_idx ON autorizaciones_descuento (dispositivo_id);
+        `
+    },
+    {
+        version: 16,
+        sql: `
+            -- NULL identifica el histórico sin atribución de insumos por detalle.
+            ALTER TABLE detalle_movimientos ADD COLUMN consumo_congelado JSONB;
+            ALTER TABLE movimientos_pagos ADD COLUMN pago_origen_id BIGINT REFERENCES movimientos_pagos(id);
+            CREATE INDEX pagos_origen_idx ON movimientos_pagos (pago_origen_id) WHERE pago_origen_id IS NOT NULL;
+
+            ALTER TABLE movimientos
+                DROP CONSTRAINT movimientos_categoria_ck,
+                ADD CONSTRAINT movimientos_categoria_ck CHECK (categoria_contable IN (
+                    'venta', 'aporte_cambio', 'gasto_operativo', 'compra_insumo', 'pago_proveedor',
+                    'retiro_dueno', 'otro', 'devolucion'
+                )),
+                ADD CONSTRAINT devolucion_egreso_ck CHECK (categoria_contable <> 'devolucion' OR
+                    (tipo = 'egreso' AND estado = 'completado' AND tipo_comprobante = 'recibo'
+                     AND monto > 0 AND monto = monto_efectivo + monto_qr));
+            ALTER TABLE movimientos_insumos
+                DROP CONSTRAINT movimientos_insumos_tipo_ck,
+                ADD CONSTRAINT movimientos_insumos_tipo_ck CHECK (tipo IN (
+                    'inventario_inicial', 'compra', 'consumo_venta', 'merma', 'reingreso_anulacion',
+                    'ajuste', 'reverso_compra', 'ajuste_offline', 'reingreso_devolucion'
+                ));
+
+            -- El egreso y sus pagos conservan titular, fecha, turno y medios originales.
+            CREATE TABLE devoluciones (
+                movimiento_id BIGINT PRIMARY KEY REFERENCES movimientos(id),
+                venta_id BIGINT NOT NULL REFERENCES movimientos(id),
+                clave UUID NOT NULL UNIQUE,
+                huella TEXT NOT NULL,
+                rol_autorizante TEXT NOT NULL CHECK (rol_autorizante IN ('admin', 'propietario')),
+                motivo TEXT NOT NULL CHECK (length(btrim(motivo)) BETWEEN 3 AND 500),
+                resultado JSONB NOT NULL,
+                CHECK (venta_id <> movimiento_id)
+            );
+            CREATE INDEX devoluciones_venta_idx ON devoluciones (venta_id);
+            CREATE TABLE devoluciones_detalle (
+                movimiento_id BIGINT NOT NULL REFERENCES devoluciones(movimiento_id),
+                detalle_id BIGINT NOT NULL REFERENCES detalle_movimientos(id),
+                cantidad NUMERIC(16,4) NOT NULL CHECK (cantidad > 0),
+                reponer BOOLEAN NOT NULL,
+                neto NUMERIC(16,2) NOT NULL CHECK (neto >= 0),
+                descuento NUMERIC(16,2) NOT NULL CHECK (descuento >= 0),
+                costo NUMERIC(16,2) NOT NULL CHECK (costo >= 0),
+                PRIMARY KEY (movimiento_id, detalle_id)
+            );
+            CREATE INDEX devoluciones_detalle_idx ON devoluciones_detalle (detalle_id);
+            CREATE FUNCTION proteger_devolucion() RETURNS trigger LANGUAGE plpgsql AS $dev$
+            BEGIN
+                IF TG_TABLE_NAME = 'movimientos' THEN
+                    IF OLD.categoria_contable <> 'devolucion' AND NOT EXISTS (
+                        SELECT 1 FROM devoluciones WHERE venta_id = OLD.id
+                    ) THEN RETURN NEW; END IF;
+                END IF;
+                RAISE EXCEPTION 'La devolución y su venta son inmutables';
+            END $dev$;
+            CREATE TRIGGER movimientos_con_devolucion BEFORE UPDATE ON movimientos
+                FOR EACH ROW EXECUTE FUNCTION proteger_devolucion();
+            CREATE TRIGGER devoluciones_inmutables BEFORE UPDATE OR DELETE OR TRUNCATE ON devoluciones
+                FOR EACH STATEMENT EXECUTE FUNCTION proteger_devolucion();
+            CREATE TRIGGER devoluciones_detalle_inmutable BEFORE UPDATE OR DELETE OR TRUNCATE ON devoluciones_detalle
+                FOR EACH STATEMENT EXECUTE FUNCTION proteger_devolucion();
+        `
+    },
+    {
+        version: 17,
+        sql: `
+            -- El negocio ya está aislado por base. La ocupación se deriva de la cuenta sin venta.
+            CREATE TABLE mesas (
+                id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+                zona TEXT NOT NULL CHECK (zona = btrim(zona) AND length(zona) BETWEEN 1 AND 60),
+                numero INTEGER NOT NULL CHECK (numero > 0)
+            );
+            CREATE UNIQUE INDEX mesas_zona_numero_uq ON mesas (lower(zona), numero);
+
+            CREATE TABLE cuentas_mesa (
+                id UUID PRIMARY KEY,
+                mesa_id UUID NOT NULL REFERENCES mesas(id),
+                caja_id BIGINT NOT NULL REFERENCES cajas(id),
+                apertura INTEGER NOT NULL CHECK (apertura >= 0),
+                abierta_por BIGINT NOT NULL REFERENCES usuarios(id),
+                abierta_en TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                huella_apertura TEXT NOT NULL,
+                version INTEGER NOT NULL DEFAULT 1 CHECK (version > 0),
+                ocupacion INTEGER NOT NULL CHECK (ocupacion > 0),
+                lineas JSONB NOT NULL CHECK (jsonb_typeof(lineas) = 'array' AND jsonb_array_length(lineas) > 0),
+                total_estimado NUMERIC NOT NULL CHECK (total_estimado > 0 AND total_estimado = round(total_estimado, 2)),
+                venta_id BIGINT UNIQUE REFERENCES movimientos(id),
+                huella_cobro TEXT,
+                CHECK ((venta_id IS NULL) = (huella_cobro IS NULL))
+            );
+            CREATE UNIQUE INDEX cuentas_mesa_abierta_uq ON cuentas_mesa (mesa_id) WHERE venta_id IS NULL;
+            CREATE INDEX cuentas_mesa_caja_idx ON cuentas_mesa (caja_id, venta_id);
+            CREATE INDEX cuentas_mesa_operador_idx ON cuentas_mesa (abierta_por);
+        `
+    },
+    {
+        version: 18,
+        sql: `
+            CREATE TABLE divisiones_mesa (
+                cuenta_id UUID PRIMARY KEY REFERENCES cuentas_mesa(id),
+                version_base INTEGER NOT NULL CHECK (version_base > 0),
+                plan JSONB NOT NULL CHECK (CASE WHEN jsonb_typeof(plan -> 'partes') = 'array'
+                    THEN jsonb_array_length(plan -> 'partes') BETWEEN 2 AND 50 ELSE FALSE END)
+            );
+            CREATE TABLE cobros_division_mesa (
+                cuenta_id UUID NOT NULL REFERENCES divisiones_mesa(cuenta_id),
+                parte INTEGER NOT NULL CHECK (parte BETWEEN 1 AND 50),
+                movimiento_id BIGINT NOT NULL UNIQUE REFERENCES movimientos(id),
+                huella TEXT NOT NULL,
+                resultado JSONB NOT NULL,
+                PRIMARY KEY (cuenta_id, parte)
+            );
+
+            CREATE FUNCTION proteger_cuenta_dividida() RETURNS trigger LANGUAGE plpgsql AS $division$
+            DECLARE
+                base INTEGER;
+                partes JSONB;
+                cantidad INTEGER;
+                conciliado BOOLEAN;
+            BEGIN
+                SELECT version_base, plan -> 'partes' INTO base, partes
+                    FROM divisiones_mesa WHERE cuenta_id = OLD.id;
+                IF NOT FOUND THEN RETURN NEW; END IF;
+
+                SELECT count(*), bool_and((p.parte <= jsonb_array_length(partes)
+                    AND m.estado = 'completado' AND m.caja_id = OLD.caja_id
+                    AND m.tipo = 'ingreso' AND m.categoria_contable = 'venta' AND m.tipo_comprobante = 'recibo'
+                    AND m.monto * 100 = (asignada ->> 'netoCentavos')::numeric
+                    AND m.descuento_total * 100 = (asignada ->> 'descuentoCentavos')::numeric
+                    AND m.subtotal_bruto * 100 = (asignada ->> 'brutoCentavos')::numeric
+                    AND m.monto = (SELECT sum(monto) FROM movimientos_pagos WHERE movimiento_id = m.id)
+                    AND (SELECT jsonb_agg(jsonb_build_array(d.producto_id, d.cantidad::text::numeric, d.subtotal * 100)
+                                          ORDER BY d.id) FROM detalle_movimientos d WHERE d.movimiento_id = m.id)
+                      = (SELECT jsonb_agg(jsonb_build_array(
+                            OLD.lineas -> ((l ->> 'linea')::integer - 1) -> 'productoId',
+                            l -> 'cantidad', l -> 'brutoCentavos') ORDER BY (l ->> 'linea')::integer)
+                         FROM jsonb_array_elements(asignada -> 'lineas') l)) IS TRUE)
+                    INTO cantidad, conciliado
+                    FROM cobros_division_mesa p JOIN movimientos m ON m.id = p.movimiento_id
+                    CROSS JOIN LATERAL (SELECT partes -> (p.parte - 1) AS asignada) cuota
+                    WHERE p.cuenta_id = OLD.id;
+                IF (to_jsonb(NEW) - 'version' - 'venta_id' - 'huella_cobro')
+                       IS DISTINCT FROM (to_jsonb(OLD) - 'version' - 'venta_id' - 'huella_cobro')
+                    OR OLD.venta_id IS NOT NULL OR conciliado IS DISTINCT FROM TRUE
+                    OR NEW.version <> OLD.version + 1 OR NEW.version <> base + cantidad
+                    OR (NEW.venta_id IS NULL) <> (cantidad < jsonb_array_length(partes))
+                    OR (NEW.venta_id IS NOT NULL AND NOT EXISTS (
+                        SELECT 1 FROM cobros_division_mesa WHERE cuenta_id = OLD.id
+                            AND movimiento_id = NEW.venta_id AND huella = NEW.huella_cobro
+                    ))
+                THEN
+                    RAISE EXCEPTION 'La mesa tiene una división en cobro.' USING ERRCODE = 'P1801';
+                END IF;
+                RETURN NEW;
+            END $division$;
+            CREATE TRIGGER cuentas_mesa_proteger_division BEFORE UPDATE ON cuentas_mesa
+                FOR EACH ROW EXECUTE FUNCTION proteger_cuenta_dividida();
+
+            CREATE FUNCTION proteger_cobro_dividido() RETURNS trigger LANGUAGE plpgsql AS $division$
+            DECLARE venta BIGINT;
+            BEGIN
+                IF TG_TABLE_NAME = 'devoluciones' THEN
+                    venta := NEW.venta_id;
+                ELSE
+                    venta := NEW.id;
+                END IF;
+                IF EXISTS (
+                    SELECT 1 FROM cobros_division_mesa p JOIN cuentas_mesa c ON c.id = p.cuenta_id
+                    WHERE p.movimiento_id = venta AND c.venta_id IS NULL
+                ) THEN
+                    RAISE EXCEPTION 'Primero concilia las partes pendientes de la mesa.' USING ERRCODE = 'P1802';
+                END IF;
+                RETURN NEW;
+            END $division$;
+            CREATE TRIGGER movimientos_proteger_division BEFORE UPDATE OF estado ON movimientos
+                FOR EACH ROW WHEN (NEW.estado = 'anulado') EXECUTE FUNCTION proteger_cobro_dividido();
+            CREATE TRIGGER devoluciones_proteger_division BEFORE INSERT ON devoluciones
+                FOR EACH ROW EXECUTE FUNCTION proteger_cobro_dividido();
+
+            CREATE FUNCTION proteger_historial_division() RETURNS trigger LANGUAGE plpgsql AS $division$
+            BEGIN
+                RAISE EXCEPTION 'El historial de división es inmutable.';
+            END $division$;
+            CREATE TRIGGER divisiones_mesa_inmutables BEFORE UPDATE OR DELETE OR TRUNCATE ON divisiones_mesa
+                FOR EACH STATEMENT EXECUTE FUNCTION proteger_historial_division();
+            CREATE TRIGGER cobros_division_mesa_inmutables BEFORE UPDATE OR DELETE OR TRUNCATE ON cobros_division_mesa
+                FOR EACH STATEMENT EXECUTE FUNCTION proteger_historial_division();
+        `
+    },
+    {
+        version: 19,
+        sql: `
+            -- La venta identifica el turno y conserva su propia anulación auditada.
+            CREATE TABLE propinas (
+                venta_id BIGINT PRIMARY KEY REFERENCES movimientos(id),
+                receptor_id BIGINT NOT NULL REFERENCES usuarios(id),
+                importe NUMERIC NOT NULL CHECK (importe > 0 AND importe < 'Infinity' AND importe = round(importe, 2)),
+                medio TEXT NOT NULL CHECK (medio IN ('efectivo', 'qr')),
+                huella TEXT NOT NULL
+            );
+            CREATE INDEX propinas_receptor_idx ON propinas (receptor_id);
+
+            CREATE TABLE operaciones_propina (
+                clave UUID PRIMARY KEY,
+                venta_id BIGINT NOT NULL REFERENCES propinas(venta_id),
+                version INTEGER NOT NULL CHECK (version > 0),
+                tipo TEXT NOT NULL CHECK (tipo IN ('liquidar', 'compensar')),
+                actor_id BIGINT NOT NULL REFERENCES usuarios(id),
+                motivo TEXT,
+                reparto JSONB NOT NULL CHECK (jsonb_typeof(reparto) = 'array' AND jsonb_array_length(reparto) > 0),
+                fecha TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+                -- Si se opera tras cerrar, el saldo solo se recalcula al reabrir.
+                desde_apertura INTEGER NOT NULL CHECK (desde_apertura >= 0),
+                UNIQUE (venta_id, version),
+                CHECK ((tipo = 'liquidar' AND version % 2 = 1 AND motivo IS NULL)
+                    OR (tipo = 'compensar' AND version % 2 = 0 AND motivo IS NOT NULL
+                        AND length(btrim(motivo)) BETWEEN 3 AND 500))
+            );
+            CREATE INDEX operaciones_propina_actor_idx ON operaciones_propina (actor_id);
+            CREATE FUNCTION proteger_historial_propina() RETURNS trigger LANGUAGE plpgsql AS $propina$
+            BEGIN
+                RAISE EXCEPTION 'El historial de propinas es inmutable.';
+            END $propina$;
+            CREATE TRIGGER propinas_inmutables BEFORE UPDATE OR DELETE OR TRUNCATE ON propinas
+                FOR EACH STATEMENT EXECUTE FUNCTION proteger_historial_propina();
+            CREATE TRIGGER operaciones_propina_inmutables BEFORE UPDATE OR DELETE OR TRUNCATE ON operaciones_propina
+                FOR EACH STATEMENT EXECUTE FUNCTION proteger_historial_propina();
+        `
+    },
+    {
+        version: 20,
+        sql: `
+            -- Cada base operativa tiene su propia agenda. El pago se consulta en la venta.
+            CREATE TABLE pedidos_retiro (
+                referencia TEXT PRIMARY KEY DEFAULT upper(left(replace(gen_random_uuid()::text, '-', ''), 12)),
+                inicio TIMESTAMPTZ NOT NULL,
+                fin TIMESTAMPTZ NOT NULL,
+                estado TEXT NOT NULL CHECK (estado IN ('reservado', 'listo', 'retirado', 'cancelado')),
+                version INTEGER NOT NULL DEFAULT 1 CHECK (version > 0),
+                lineas JSONB NOT NULL CHECK (jsonb_typeof(lineas) = 'array' AND jsonb_array_length(lineas) > 0),
+                total_estimado NUMERIC NOT NULL CHECK (total_estimado > 0 AND total_estimado < 'Infinity'
+                    AND total_estimado = round(total_estimado, 2)),
+                venta_id BIGINT UNIQUE REFERENCES movimientos(id),
+                CHECK ((estado = 'retirado') = (venta_id IS NOT NULL)),
+                CHECK (inicio < fin AND (inicio AT TIME ZONE 'America/La_Paz')::date
+                    = (fin AT TIME ZONE 'America/La_Paz')::date)
+            );
+            CREATE INDEX pedidos_retiro_agenda_idx ON pedidos_retiro (inicio, referencia);
+
+            CREATE TABLE operaciones_retiro (
+                clave UUID PRIMARY KEY,
+                referencia TEXT NOT NULL REFERENCES pedidos_retiro(referencia),
+                version INTEGER NOT NULL CHECK (version > 0),
+                actor_id BIGINT NOT NULL REFERENCES usuarios(id),
+                tipo TEXT NOT NULL CHECK (tipo IN ('reservar', 'reprogramar', 'listo', 'cancelar', 'cobrar')),
+                fecha TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+                inicio TIMESTAMPTZ NOT NULL,
+                fin TIMESTAMPTZ NOT NULL,
+                motivo TEXT,
+                huella TEXT NOT NULL,
+                UNIQUE (referencia, version),
+                CHECK ((tipo = 'cancelar' AND motivo IS NOT NULL AND length(btrim(motivo)) BETWEEN 3 AND 250)
+                    OR (tipo <> 'cancelar' AND motivo IS NULL))
+            );
+            CREATE INDEX operaciones_retiro_actor_idx ON operaciones_retiro (actor_id);
+        `
+    },
+    {
+        version: 21,
+        sql: `
+            -- La referencia identifica el alta incluso si se pierde la respuesta.
+            -- El número comercial pertenece solo a esta base operativa.
+            CREATE TABLE ordenes_compra (
+                referencia UUID PRIMARY KEY,
+                numero BIGSERIAL UNIQUE NOT NULL,
+                huella TEXT NOT NULL,
+                proveedor_nombre TEXT NOT NULL CHECK (btrim(proveedor_nombre) <> ''),
+                proveedor_nit TEXT,
+                estado TEXT NOT NULL DEFAULT 'borrador'
+                    CHECK (estado IN ('borrador', 'emitida', 'parcial', 'recibida', 'cancelada')),
+                creada_por BIGINT NOT NULL REFERENCES usuarios(id),
+                creada_en TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+                emitida_por BIGINT REFERENCES usuarios(id),
+                emitida_en TIMESTAMPTZ,
+                cancelada_por BIGINT REFERENCES usuarios(id),
+                cancelada_en TIMESTAMPTZ,
+                motivo_cancelacion TEXT,
+                CHECK ((emitida_por IS NULL) = (emitida_en IS NULL)),
+                CHECK (estado = 'cancelada' OR (estado = 'borrador') = (emitida_en IS NULL)),
+                CHECK ((estado = 'cancelada') = (cancelada_por IS NOT NULL)),
+                CHECK ((estado = 'cancelada') = (cancelada_en IS NOT NULL)),
+                CHECK ((estado = 'cancelada') = (motivo_cancelacion IS NOT NULL))
+            );
+            CREATE INDEX ordenes_creador_idx ON ordenes_compra (creada_por);
+            CREATE INDEX ordenes_emisor_idx ON ordenes_compra (emitida_por);
+            CREATE INDEX ordenes_cancelador_idx ON ordenes_compra (cancelada_por);
+
+            CREATE TABLE ordenes_compra_lineas (
+                orden UUID NOT NULL REFERENCES ordenes_compra(referencia),
+                linea INTEGER NOT NULL CHECK (linea > 0),
+                insumo_id BIGINT NOT NULL REFERENCES insumos(id),
+                insumo_nombre TEXT NOT NULL,
+                unidad_base TEXT NOT NULL,
+                presentacion_id BIGINT REFERENCES presentaciones_stock(id),
+                unidad TEXT NOT NULL,
+                factor_base NUMERIC(18,4) NOT NULL CHECK (factor_base > 0),
+                pedido NUMERIC(18,4) NOT NULL CHECK (pedido > 0),
+                precio_acordado NUMERIC(18,6) NOT NULL CHECK (precio_acordado >= 0),
+                PRIMARY KEY (orden, linea),
+                CHECK (CASE WHEN presentacion_id IS NULL THEN factor_base = 1 AND unidad = unidad_base
+                            ELSE pedido = trunc(pedido) END)
+            );
+            CREATE INDEX ordenes_insumo_idx ON ordenes_compra_lineas (insumo_id);
+            CREATE INDEX ordenes_presentacion_idx ON ordenes_compra_lineas (presentacion_id);
+
+            -- La cantidad comercial puede diferir del peso real guardado en la compra.
+            CREATE TABLE ordenes_compra_recepciones (
+                clave UUID PRIMARY KEY,
+                huella TEXT NOT NULL,
+                orden UUID NOT NULL,
+                linea INTEGER NOT NULL,
+                cantidad NUMERIC(18,4) NOT NULL CHECK (cantidad > 0),
+                compra_id BIGINT UNIQUE NOT NULL REFERENCES movimientos_insumos(id),
+                FOREIGN KEY (orden, linea) REFERENCES ordenes_compra_lineas(orden, linea)
+            );
+            CREATE INDEX ordenes_recepciones_linea_idx ON ordenes_compra_recepciones (orden, linea);
+        `
+    },
+    {
+        version: 22,
+        sql: `
+            -- Una fila contiene tanto el vínculo como la copia privada ya procesada.
+            CREATE TABLE adjuntos_compra (
+                id UUID PRIMARY KEY,
+                tenant_id UUID NOT NULL,
+                compra_id BIGINT NOT NULL REFERENCES movimientos_insumos(id),
+                creado_por BIGINT NOT NULL,
+                creado_en TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+                huella BYTEA NOT NULL CHECK (octet_length(huella) = 32),
+                ancho INTEGER NOT NULL CHECK (ancho BETWEEN 1 AND 8192),
+                alto INTEGER NOT NULL CHECK (alto BETWEEN 1 AND 8192),
+                imagen BYTEA NOT NULL CHECK (octet_length(imagen) BETWEEN 1 AND 5242880),
+                CHECK (ancho * alto <= 20000000),
+                FOREIGN KEY (tenant_id, creado_por) REFERENCES usuarios (tenant_id, id),
+                UNIQUE (compra_id, tenant_id, huella)
+            );
+            CREATE INDEX adjuntos_compra_autor_idx ON adjuntos_compra (tenant_id, creado_por);
+
+            CREATE FUNCTION proteger_adjuntos_compra() RETURNS trigger LANGUAGE plpgsql AS $adjunto$
+            BEGIN
+                RAISE EXCEPTION 'Los adjuntos de compra son inmutables.';
+            END $adjunto$;
+            CREATE TRIGGER adjuntos_compra_inmutables BEFORE UPDATE OR DELETE OR TRUNCATE ON adjuntos_compra
+                FOR EACH STATEMENT EXECUTE FUNCTION proteger_adjuntos_compra();
+        `
+    },
+    {
+        version: 23,
+        sql: `
+            CREATE TABLE conteos (
+                id UUID PRIMARY KEY,
+                tenant_id UUID NOT NULL,
+                iniciado_por BIGINT NOT NULL,
+                corte TIMESTAMPTZ NOT NULL DEFAULT statement_timestamp(),
+                version INTEGER NOT NULL DEFAULT 0 CHECK (version >= 0),
+                estado TEXT NOT NULL DEFAULT 'abierto' CHECK (estado IN ('abierto','confirmado','cancelado')),
+                cerrado_por BIGINT,
+                cerrado_en TIMESTAMPTZ,
+                motivo TEXT,
+                FOREIGN KEY (tenant_id, iniciado_por) REFERENCES usuarios (tenant_id, id),
+                FOREIGN KEY (tenant_id, cerrado_por) REFERENCES usuarios (tenant_id, id),
+                CHECK ((estado = 'abierto') = (cerrado_por IS NULL)),
+                CHECK ((estado = 'abierto') = (cerrado_en IS NULL)),
+                CHECK ((estado = 'abierto') = (motivo IS NULL))
+            );
+            CREATE UNIQUE INDEX conteos_abierto_idx ON conteos (tenant_id) WHERE estado = 'abierto';
+            CREATE INDEX conteos_inicio_idx ON conteos (tenant_id, iniciado_por);
+            CREATE INDEX conteos_cierre_idx ON conteos (tenant_id, cerrado_por);
+
+            -- Fotos del corte. El saldo operativo sigue en insumos.
+            CREATE TABLE conteos_lineas (
+                sesion UUID NOT NULL REFERENCES conteos(id),
+                insumo_id BIGINT NOT NULL REFERENCES insumos(id),
+                corte TIMESTAMPTZ NOT NULL,
+                nombre TEXT NOT NULL,
+                unidad TEXT NOT NULL,
+                saldo_corte NUMERIC NOT NULL,
+                movimientos_corte BIGINT NOT NULL,
+                presentaciones JSONB NOT NULL,
+                captura JSONB,
+                recuento_pendiente BOOLEAN NOT NULL DEFAULT FALSE,
+                ajuste_id BIGINT UNIQUE REFERENCES movimientos_insumos(id),
+                PRIMARY KEY (sesion, insumo_id),
+                CHECK (saldo_corte = trunc(saldo_corte, 4)),
+                CHECK (NOT recuento_pendiente OR captura IS NULL),
+                CHECK (ajuste_id IS NULL OR captura IS NOT NULL)
+            );
+            CREATE INDEX conteos_insumo_idx ON conteos_lineas (insumo_id);
+
+            -- Cada versión acepta una sola orden, también tras perder la respuesta.
+            CREATE TABLE conteos_operaciones (
+                sesion UUID NOT NULL REFERENCES conteos(id),
+                version INTEGER NOT NULL,
+                actor BIGINT NOT NULL REFERENCES usuarios(id),
+                fecha TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+                solicitud JSONB NOT NULL,
+                PRIMARY KEY (sesion, version)
+            );
+            CREATE INDEX conteos_actor_idx ON conteos_operaciones (actor);
+        `
+    },
+    {
+        version: 24,
+        sql: `
+            -- Una fórmula vigente por insumo. Cada elaboración conserva su propia copia valorada.
+            CREATE TABLE formulas_intermedios (
+                salida_id BIGINT PRIMARY KEY REFERENCES insumos(id),
+                tenant_id UUID NOT NULL,
+                usuario_id BIGINT NOT NULL,
+                version INTEGER NOT NULL CHECK (version > 0),
+                unidad_salida TEXT NOT NULL CHECK (btrim(unidad_salida) <> ''),
+                rendimiento_esperado NUMERIC(18,4) NOT NULL CHECK (rendimiento_esperado > 0),
+                componentes JSONB NOT NULL CHECK (jsonb_typeof(componentes) = 'array' AND jsonb_array_length(componentes) > 0),
+                actualizada_en TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+                FOREIGN KEY (tenant_id, usuario_id) REFERENCES usuarios(tenant_id, id)
+            );
+            CREATE INDEX formulas_intermedios_usuario_idx ON formulas_intermedios (tenant_id, usuario_id);
+
+            ALTER TABLE movimientos_insumos
+                DROP CONSTRAINT movimientos_insumos_tipo_ck,
+                ADD CONSTRAINT movimientos_insumos_tipo_ck CHECK (tipo IN (
+                    'inventario_inicial', 'compra', 'consumo_venta', 'merma', 'reingreso_anulacion',
+                    'ajuste', 'reverso_compra', 'ajuste_offline', 'reingreso_devolucion',
+                    'produccion', 'consumo_produccion'
+                )),
+                ADD CONSTRAINT movimientos_insumos_produccion_ck CHECK (
+                    (tipo <> 'produccion' OR (cantidad > 0 AND movimiento_origen_id IS NULL))
+                    AND (tipo <> 'consumo_produccion' OR (cantidad < 0 AND movimiento_origen_id IS NOT NULL))
+                );
+            CREATE UNIQUE INDEX consumo_produccion_idx ON movimientos_insumos (movimiento_origen_id, insumo_id)
+                WHERE tipo = 'consumo_produccion';
+
+            -- La entrada identifica el lote y es el origen de cada salida de componentes.
+            CREATE TABLE elaboraciones (
+                clave UUID PRIMARY KEY,
+                tenant_id UUID NOT NULL,
+                usuario_id BIGINT NOT NULL,
+                fecha TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+                entrada_id BIGINT UNIQUE NOT NULL REFERENCES movimientos_insumos(id),
+                salida_id BIGINT NOT NULL REFERENCES insumos(id),
+                detalle JSONB NOT NULL CHECK (jsonb_typeof(detalle) = 'object'),
+                FOREIGN KEY (tenant_id, usuario_id) REFERENCES usuarios(tenant_id, id)
+            );
+            CREATE INDEX elaboraciones_usuario_idx ON elaboraciones (tenant_id, usuario_id);
+            CREATE INDEX elaboraciones_salida_idx ON elaboraciones (salida_id, fecha);
+            CREATE TRIGGER elaboraciones_inmutables BEFORE UPDATE OR DELETE ON elaboraciones
+                FOR EACH ROW EXECUTE FUNCTION proteger_eventos_auditoria();
+        `
     }
 ];
 
@@ -1015,7 +1537,7 @@ module.exports = {
 // Solo los fixtures pueden iniciar un historial parcial. El CLI siempre aplica la secuencia completa.
 if (require.main !== module && process.env.NODE_ENV !== 'production' && process.env.POSTGRES_TEST_URL) {
     module.exports.crearEsquemaDePrueba = async (pool, version) => {
-        if (![7, 11, 12, 13].includes(version)) throw new Error('Versión de prueba no admitida.');
+        if (![7, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23].includes(version)) throw new Error('Versión de prueba no admitida.');
         const { rows: [destino] } = await pool.query(`
             SELECT current_database() AS base,
                    EXISTS (SELECT 1 FROM pg_tables WHERE schemaname = 'public') AS tiene_tablas

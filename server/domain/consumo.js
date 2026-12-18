@@ -44,6 +44,19 @@ function finalizarConsumos(consumos) {
     return resultado;
 }
 
+// Diferencia entre acumulados redondeados. Incluso con ingredientes compartidos,
+// la suma de las líneas coincide con la única salida de Kardex del ticket.
+function consumoPorDetalle(antes, despues) {
+    const insumos = {};
+    for (const [id, insumo] of Object.entries(despues)) {
+        if (antes[id] === insumo) continue;
+        const inicio = redondearA4(cantidadExactaConsumo(antes[id]), ESCALA_CONSUMO);
+        const fin = redondearA4(cantidadExactaConsumo(insumo), ESCALA_CONSUMO);
+        insumos[id] = sumarCantidades(fin, -inicio);
+    }
+    return insumos;
+}
+
 function agruparItemsVenta(items) {
     const mapaItemsAgrupados = new Map();
     for (const item of items) {
@@ -225,4 +238,4 @@ function planificarLineaConsumo({ itemAgrupado, prod, recetaBase = [], opcionesM
     };
 }
 
-module.exports = { agruparItemsVenta, validarVigenciaCombo, planificarLineaConsumo, finalizarConsumos };
+module.exports = { agruparItemsVenta, validarVigenciaCombo, planificarLineaConsumo, finalizarConsumos, consumoPorDetalle };

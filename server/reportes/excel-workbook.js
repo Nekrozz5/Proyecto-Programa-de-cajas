@@ -80,6 +80,9 @@ async function generarReporteExcelDesdeDatos({
     let sumCostoVentas = 0;
     let sumUtilidadVentas = 0;
     let sumEgresos = 0;
+    let sumDevoluciones = 0;
+    let efectivoDevuelto = 0;
+    let qrDevuelto = 0;
     let sumGastosOperativos = 0;
     let sumAportesCambio = 0;
     let sumIvaVentas = 0;
@@ -95,8 +98,9 @@ async function generarReporteExcelDesdeDatos({
         const descNum = Number(m.descuento_total || 0);
         const efNum = Number(m.monto_efectivo || 0);
         const qrNum = Number(m.monto_qr || 0);
-        const costoNum = esVentaCompletada ? redondear2(m.costo_cmv) : 0;
-        const utilidadNum = esVentaCompletada ? restarImportes(montoNum, costoNum) : 0;
+        const esDevolucion = esCompletado && m.categoria_contable === 'devolucion';
+        const costoNum = esVentaCompletada || esDevolucion ? redondear2(m.costo_cmv) : 0;
+        const utilidadNum = esVentaCompletada || esDevolucion ? restarImportes(esDevolucion ? -montoNum : montoNum, costoNum) : 0;
 
         const tieneSnapshot = m.regimen_tributario !== null && m.regimen_tributario !== undefined;
         let ivaNum = 0;
@@ -111,17 +115,24 @@ async function generarReporteExcelDesdeDatos({
             }
         }
 
-        if (esVentaCompletada) {
-            sumSubtotalVentas = redondear2(sumSubtotalVentas + subtotalNum);
-            sumDescuentoVentas = redondear2(sumDescuentoVentas + descNum);
-            sumMontoVentas = sumarImportes(sumMontoVentas, montoNum);
-            sumEfectivoVentas = redondear2(sumEfectivoVentas + efNum);
-            sumQrVentas = redondear2(sumQrVentas + qrNum);
+        if (esVentaCompletada || esDevolucion) {
+            const signo = esDevolucion ? -1 : 1;
+            sumSubtotalVentas = sumarImportes(sumSubtotalVentas, signo * subtotalNum);
+            sumDescuentoVentas = sumarImportes(sumDescuentoVentas, signo * descNum);
+            sumMontoVentas = sumarImportes(sumMontoVentas, signo * montoNum);
+            sumEfectivoVentas = sumarImportes(sumEfectivoVentas, signo * efNum);
+            sumQrVentas = sumarImportes(sumQrVentas, signo * qrNum);
+            if (esDevolucion) {
+                sumDevoluciones = sumarImportes(sumDevoluciones, montoNum);
+                efectivoDevuelto = sumarImportes(efectivoDevuelto, efNum);
+                qrDevuelto = sumarImportes(qrDevuelto, qrNum);
+            }
             sumCostoVentas = sumarImportes(sumCostoVentas, costoNum);
             sumUtilidadVentas = sumarImportes(sumUtilidadVentas, utilidadNum);
             sumIvaVentas = redondear2(sumIvaVentas + ivaNum);
             sumItVentas = redondear2(sumItVentas + itNum);
-        } else if (esCompletado && m.tipo === 'egreso') {
+        }
+        if (esCompletado && m.tipo === 'egreso') {
             sumEgresos = sumarImportes(sumEgresos, montoNum);
             if (m.categoria_contable === 'gasto_operativo') sumGastosOperativos = sumarImportes(sumGastosOperativos, montoNum);
         } else if (esCompletado && m.tipo === 'ingreso' && m.categoria_contable === 'aporte_cambio') {
@@ -618,6 +629,13 @@ async function generarReporteExcelDesdeDatos({
     hojaRes.addRow({ concepto: 'Generado por Usuario', valor: usuarioGenerador });
     hojaRes.addRow({ concepto: 'Fecha de Generación (Hora Local Bolivia)', valor: new Date().toLocaleString('es-BO', { timeZone: ZONA_REPORTES }) });
     hojaRes.addRow({ concepto: '--- ESTADO DE RESULTADOS OPERATIVO ---', valor: '' });
+    const otrosEgresos = restarImportes(sumEgresos, sumDevoluciones);
+    if (sumDevoluciones) {
+        hojaRes.addRow({ concepto: 'Cobros originales', valor: sumarImportes(sumMontoVentas, sumDevoluciones) });
+        hojaRes.addRow({ concepto: 'Devoluciones ya descontadas de ventas', valor: sumDevoluciones });
+        hojaRes.addRow({ concepto: 'Devuelto en efectivo', valor: efectivoDevuelto });
+        hojaRes.addRow({ concepto: 'Devuelto por QR (registro interno sin confirmación externa)', valor: qrDevuelto });
+    }
     hojaRes.addRow({ concepto: '(+) Ventas Brutas de Productos/Servicios', valor: sumSubtotalVentas });
     hojaRes.addRow({ concepto: '(-) Descuentos Otorgados en Ventas', valor: sumDescuentoVentas });
     hojaRes.addRow({ concepto: '(=) Ventas Netas Cobradas', valor: sumMontoVentas });
@@ -625,13 +643,15 @@ async function generarReporteExcelDesdeDatos({
     hojaRes.addRow({ concepto: 'Cobrado en Efectivo Físico', valor: sumEfectivoVentas });
     hojaRes.addRow({ concepto: 'Cobrado por QR / Banco', valor: sumQrVentas });
     hojaRes.addRow({ concepto: 'Egresos de Caja Totales', valor: sumEgresos });
-    hojaRes.addRow({ concepto: 'Flujo Neto de Caja (ventas + aportes - egresos)', valor: redondear2(sumMontoVentas + sumAportesCambio - sumEgresos) });
+    hojaRes.addRow({ concepto: sumDevoluciones ? 'Flujo Neto de Caja (ventas netas + aportes - otros egresos)' : 'Flujo Neto de Caja (ventas + aportes - egresos)',
+        valor: restarImportes(sumarImportes(sumMontoVentas, sumAportesCambio), otrosEgresos) });
     hojaRes.addRow({ concepto: '--- RESULTADO OPERATIVO ESTIMADO ---', valor: '' });
     hojaRes.addRow({ concepto: '(-) Costo de Mercadería Vendida (CMV - NIC 2 CPP)', valor: sumCostoVentas });
     hojaRes.addRow({ concepto: '(=) UTILIDAD / GANANCIA BRUTA EN VENTAS', valor: sumUtilidadVentas });
     hojaRes.addRow({ concepto: '(-) Gastos Operativos', valor: sumGastosOperativos });
     hojaRes.addRow({ concepto: '(=) RESULTADO OPERATIVO ESTIMADO', valor: restarImportes(sumUtilidadVentas, sumGastosOperativos) });
-    hojaRes.addRow({ concepto: 'Flujo neto (ganancia bruta - egresos)', valor: restarImportes(sumUtilidadVentas, sumEgresos) });
+    hojaRes.addRow({ concepto: sumDevoluciones ? 'Flujo neto (ganancia bruta - otros egresos)' : 'Flujo neto (ganancia bruta - egresos)',
+        valor: restarImportes(sumUtilidadVentas, otrosEgresos) });
     hojaRes.addRow({ concepto: '(i) Aportes de Cambio / Sencillo (No son ingreso de venta)', valor: sumAportesCambio });
     hojaRes.addRow({ concepto: '(i) Compras de Inventario del Periodo (Inventario)', valor: sumMontoCompras });
     hojaRes.addRow({ concepto: '(i) Mermas de Inventario del Periodo (Inventario)', valor: sumMontoMermas });
@@ -767,11 +787,15 @@ async function construirPaqueteMensualExcel({
     const cmv = detallesVentas.filter((d) => d.estado === 'completado').reduce((s, d) => sumarImportes(s, d.costo_total), 0);
     const gastos = redondear2(egresos.filter((e) => e.estado === 'completado' && e.categoria_contable === 'gasto_operativo').reduce((s, e) => s + Number(e.monto), 0));
     const egresosCaja = redondear2(egresos.filter((e) => e.estado === 'completado').reduce((s, e) => s + Number(e.monto), 0));
+    const devoluciones = egresos.filter(e => e.estado === 'completado' && e.categoria_contable === 'devolucion')
+        .reduce((s, e) => sumarImportes(s, e.monto), 0);
+    const neto = restarImportes(totalVentas, devoluciones);
     const totalPagos = redondear2(pagos.reduce((s, p) => s + Number(p.monto), 0));
     hoja('Resumen Mensual', ['Concepto', 'Valor'], [
         ['Negocio', datos.negocio?.nombre_negocio || ''], ['Mes', mes], ['Ventas completadas', totalVentas],
         ['Pagos registrados', totalPagos], ['Diferencia ventas - pagos', redondear2(totalVentas - totalPagos)],
-        ['CMV', cmv], ['Gastos operativos', gastos], ['Resultado operativo estimado', redondear2(totalVentas - cmv - gastos)],
+        ...(devoluciones ? [['Devoluciones', devoluciones], ['Ventas netas', neto]] : []),
+        ['CMV', cmv], ['Gastos operativos', gastos], ['Resultado operativo estimado', restarImportes(restarImportes(neto, cmv), gastos)],
         ['Egresos de caja totales', egresosCaja], ['Facturas de compra pendientes', cantidadComprasPendientes],
         ['Ventas fiscales pendientes', pendientes.length - cantidadComprasPendientes],
         ['Diferencias con proveedor', conciliacion.filter((c) => !['Coincide', 'Cotejo pendiente'].includes(c.diferencias)).length],

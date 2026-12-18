@@ -16,6 +16,7 @@ import {
 import { Receipt, RefreshCw, Ban, Printer, FileText, CheckCircle2 } from 'lucide-react';
 import { anularVentaAction } from '../../../server/actions/ventas.actions';
 import { VistaPreviaTicket } from './TicketTermico';
+import Devoluciones from './Devoluciones';
 
 function esVenta(movimiento) {
     return movimiento.tipo === 'ingreso' && movimiento.categoria_contable === 'venta';
@@ -43,7 +44,13 @@ export default function HistorialTurno({
     const [motivoAnulacionCaja, setMotivoAnulacionCaja] = useState('');
     const [anulando, setAnulando] = useState(false);
     const [ticketSeleccionadoId, setTicketSeleccionadoId] = useState(null);
+    const [ventaADevolver, setVentaADevolver] = useState(null);
     const ticketSeleccionado = movimientos.find(m => m.id === ticketSeleccionadoId && permiteCopia(m, cajaAbierta, usuarioActual));
+    // El listado solo expone la referencia en la descripción del egreso.
+    // El servidor comprueba el vínculo real bajo bloqueo al anular.
+    const ventasConDevolucion = new Set(movimientos
+        .filter(m => m.categoria_contable === 'devolucion')
+        .map(m => /^Devolución de venta #(\d+) · /.exec(m.descripcion || m.motivo)?.[1]));
 
     async function confirmarAnularMovimiento(movimientoId) {
         if (typeof onLimpiarAlertas === 'function') onLimpiarAlertas();
@@ -99,6 +106,14 @@ export default function HistorialTurno({
             </CardHeader>
 
             <CardContent className="p-4 sm:p-5 pt-2 space-y-3">
+                {ventaADevolver && (
+                    <Devoluciones
+                        ventaId={ventaADevolver}
+                        conectado={conectado}
+                        actualizarHistorial={onActualizar}
+                        alCerrar={() => setVentaADevolver(null)}
+                    />
+                )}
                 {ticketSeleccionado && (
                     <VistaPreviaTicket
                         key={ticketSeleccionado.id}
@@ -139,6 +154,11 @@ export default function HistorialTurno({
                             <TableBody>
                                 {movimientos.map((m) => {
                                     const esAnulado = m.estado === 'anulado';
+                                    const esDevolucion = m.categoria_contable === 'devolucion';
+                                    const permiteDevolver = permiteCopia(m, cajaAbierta, usuarioActual) &&
+                                        ['admin', 'propietario'].includes(usuarioActual.rol) &&
+                                        m.tipo_comprobante === 'recibo' && !m.estado_emision &&
+                                        ['local', 'mototaxi'].includes(m.canal_venta);
                                     return (
                                         <TableRow
                                             key={m.id}
@@ -163,7 +183,7 @@ export default function HistorialTurno({
                                                                 : 'bg-sky-100 text-sky-800 border-sky-200'
                                                     }`}
                                                 >
-                                                    {esVenta(m) ? 'Venta' : m.tipo}
+                                                    {esVenta(m) ? 'Venta' : esDevolucion ? 'Devolución' : m.tipo}
                                                 </Badge>
                                             </TableCell>
                                             <TableCell className="uppercase font-medium text-slate-700">
@@ -197,7 +217,12 @@ export default function HistorialTurno({
                                                 )}
                                             </TableCell>
                                             <TableCell>
-                                                <div className="text-slate-800">{m.motivo}</div>
+                                                <div className="text-slate-800 break-words">{esDevolucion ? m.descripcion || m.motivo : m.motivo}</div>
+                                                {esDevolucion && (
+                                                    <p className="text-slate-600">
+                                                        Egreso interno{Number(m.monto_qr) > 0 && ' · QR sin confirmación externa'}
+                                                    </p>
+                                                )}
                                                 {esAnulado && m.motivo_anulacion && (
                                                     <div className="text-[11px] text-rose-700 mt-0.5">
                                                         <strong>Anulado:</strong> {m.motivo_anulacion}
@@ -255,7 +280,19 @@ export default function HistorialTurno({
                                             </TableCell>
                                             {usuarioActual?.rol !== 'user' && (
                                                 <TableCell>
-                                                    {!esAnulado && (
+                                                    {permiteDevolver && (
+                                                        <Button type="button" variant="outline" size="sm"
+                                                            className="mr-2 min-h-10"
+                                                            disabled={!conectado || anulando}
+                                                            onClick={() => {
+                                                                setMovimientoAAnularId(null);
+                                                                setMotivoAnulacionCaja('');
+                                                                setVentaADevolver(m.id);
+                                                            }}>
+                                                            Devolver
+                                                        </Button>
+                                                    )}
+                                                    {!esAnulado && !esDevolucion && !ventasConDevolucion.has(String(m.id)) && (
                                                         movimientoAAnularId === m.id ? (
                                                             <div className="flex flex-col gap-1.5 min-w-[200px]">
                                                                 <Input

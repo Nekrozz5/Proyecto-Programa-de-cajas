@@ -61,9 +61,9 @@ export function AdminProvider({ children }) {
         return null;
     }
 
-    async function cargarTodo(cajaAuditadaOpcional = turnoAuditadoId) {
+    async function cargarTodo(cajaAuditadaOpcional = turnoAuditadoId, { mostrarCarga = true } = {}) {
         try {
-            setCargando(true);
+            if (mostrarCarga) setCargando(true);
             const urlCaja = cajaAuditadaOpcional ? `/api/caja?cajaAuditadaId=${cajaAuditadaOpcional}` : '/api/caja';
             const resCaja = await fetch(urlCaja);
             const dataCaja = await resCaja.json();
@@ -85,10 +85,12 @@ export function AdminProvider({ children }) {
             } else {
                 setAdminAutenticado(null);
             }
+            return true;
         } catch (err) {
             setError(err.message);
+            return false;
         } finally {
-            setCargando(false);
+            if (mostrarCarga) setCargando(false);
         }
     }
 

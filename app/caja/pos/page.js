@@ -5,6 +5,8 @@ import CatalogoProductos from '../_components/CatalogoProductos';
 import CarritoVenta from '../_components/CarritoVenta';
 import AperturaTurno from '../_components/AperturaTurno';
 import VentasEnEspera from '../_components/VentasEnEspera';
+import Mesas from '../_components/Mesas';
+import Retiro from '../_components/Retiro';
 
 export default function PosPage() {
     const {
@@ -15,6 +17,8 @@ export default function PosPage() {
         setError,
         limpiarAlertas,
         productos,
+        catalogoConfirmado,
+        claveFavoritos,
         categorias,
         carrito,
         handleSeleccionarProducto,
@@ -51,9 +55,18 @@ export default function PosPage() {
     }
 
     return (
-        <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
-            <div className="xl:col-span-7 2xl:col-span-8" inert={ventasEnEspera.ocupado || posOcupado}>
+        <div data-pos className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
+            {ambitoTicket && ['user', 'admin', 'propietario'].includes(usuarioActual.rol) && (
+                <div key={ambitoTicket} className="xl:col-span-12 flex flex-wrap gap-2">
+                    <Mesas />
+                    <Retiro />
+                </div>
+            )}
+            <div className="min-w-0 xl:col-span-7 2xl:col-span-8" inert={ventasEnEspera.ocupado || posOcupado}>
                 <CatalogoProductos
+                    key={claveFavoritos}
+                    claveFavoritos={claveFavoritos}
+                    catalogoConfirmado={catalogoConfirmado}
                     productos={productos}
                     categorias={categorias}
                     carrito={carrito}
@@ -62,6 +75,13 @@ export default function PosPage() {
             </div>
 
             <div className="xl:col-span-5 2xl:col-span-4 sticky top-4">
+                {ultimoTicket?.propina && (
+                    <div role="status" className="mb-3 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-950">
+                        <strong>Venta #{ultimoTicket.movimientoId} · Total Bs {ultimoTicket.totalConPropina.toFixed(2)}</strong>
+                        <p>Productos Bs {ultimoTicket.montoTotal.toFixed(2)} · Propina Bs {ultimoTicket.propina.importe.toFixed(2)} en {ultimoTicket.propina.medio === 'qr' ? 'QR' : 'efectivo'}</p>
+                        {ultimoTicket.repetida && <p>Registro recuperado. No vuelvas a cobrar.</p>}
+                    </div>
+                )}
                 <CarritoVenta
                     key={ambitoTicket}
                     carrito={carrito}

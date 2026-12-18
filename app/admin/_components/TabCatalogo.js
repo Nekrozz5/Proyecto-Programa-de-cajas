@@ -7,6 +7,7 @@ import { Badge } from '@/components/ui/badge';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { calcularCostoProducto } from './calcularCostoProducto';
 import FormularioEditarProducto from './FormularioEditarProducto';
+import Simulador from './Simulador';
 import { 
     Package, 
     Sparkles, 
@@ -97,7 +98,7 @@ export default function TabCatalogo({
     const usaRecetas = Boolean(configActual.usa_recetas_ensamblaje ?? false);
 
     // Sub-sección interna de Catálogo
-    const [subSeccionCatalogo, setSubSeccionCatalogo] = useState('articulos'); // 'articulos' | 'modificadores'
+    const [subSeccionCatalogo, setSubSeccionCatalogo] = useState('articulos');
 
     // Categorías y Pestañas
     const [categoriaTabActiva, setCategoriaTabActiva] = useState('todas');
@@ -486,7 +487,7 @@ export default function TabCatalogo({
 
     return (
         <div className="flex flex-col gap-5">
-            {/* SELECTOR DE SUB-SECCIÓN: ARTÍCULOS O MODIFICADORES */}
+            {/* Selector de sub-sección */}
             <div className="flex gap-2 bg-slate-200 p-1.5 rounded-lg self-start flex-wrap">
                 <Button
                     type="button"
@@ -516,10 +517,23 @@ export default function TabCatalogo({
                     <Sparkles className="w-4 h-4" />
                     <span>Complementos y Modificadores ({(datos?.gruposModificadores || []).length})</span>
                 </Button>
+                <Button
+                    type="button"
+                    size="sm"
+                    variant={subSeccionCatalogo === 'simulador' ? 'default' : 'ghost'}
+                    aria-pressed={subSeccionCatalogo === 'simulador'}
+                    onClick={() => setSubSeccionCatalogo('simulador')}
+                    className={`text-xs font-bold gap-1.5 ${subSeccionCatalogo === 'simulador'
+                        ? 'bg-white text-sky-700 shadow-sm hover:bg-white'
+                        : 'text-slate-600 hover:text-sky-700'}`}
+                >
+                    Simulador de rentabilidad
+                </Button>
             </div>
 
-            {/* VISTA: MODIFICADORES O ARTÍCULOS */}
-            {subSeccionCatalogo === 'modificadores' ? (
+            {subSeccionCatalogo === 'simulador' ? (
+                <Simulador datos={datos} cargarTodo={cargarTodo} />
+            ) : subSeccionCatalogo === 'modificadores' ? (
                 /* VISTA: MODIFICADORES */
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-start">
                     {/* CREAR NUEVO GRUPO */}

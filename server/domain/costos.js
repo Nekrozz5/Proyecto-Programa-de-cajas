@@ -125,6 +125,11 @@ function calcularCostoPromedioPonderado({
     costoTotalCompra,
     decimales = 4
 }) {
+    const importe = BigInt(bolivianosACentavos(costoTotalCompra)) * UNIDADES_POR_CENTAVO;
+    return promediarEntrada(stockActual, costoActual, cantidadComprada, importe, decimales);
+}
+
+function promediarEntrada(stockActual, costoActual, cantidadComprada, importe, decimales) {
     if (decimales !== 4 && decimales !== 6) throw new RangeError('El CPP requiere 4 o 6 decimales.');
     const stock = leerEscalado(stockActual, 4, 'El stock anterior');
     const ponderable = stock > 0n ? stock : 0n;
@@ -132,7 +137,6 @@ function calcularCostoPromedioPonderado({
     if (costo < 0n) throw new RangeError('El CPP anterior no admite negativos.');
     const cantidad = escalar(cantidadComprada, 4, 'La cantidad comprada');
     if (cantidad <= 0n) throw new RangeError('La cantidad comprada debe ser mayor a 0 para calcular el CPP.');
-    const importe = BigInt(bolivianosACentavos(costoTotalCompra)) * UNIDADES_POR_CENTAVO;
     const divisorEscala = decimales === 6 ? 1n : 100n;
     const unitario = dividirRedondeado(importe, cantidad * divisorEscala);
     const cpp = dividirRedondeado(ponderable * costo + importe, (ponderable + cantidad) * divisorEscala);
@@ -142,6 +146,31 @@ function calcularCostoPromedioPonderado({
         nuevoStock: desdeEscalado(stock + cantidad, 4, 'El stock resultante'),
         costoUnitarioCompra: desdeEscalado(unitario, decimales, 'El costo de compra'),
         costoPromedioResultante: desdeEscalado(cpp, decimales, 'El CPP resultante')
+    };
+}
+
+// El CPP usa la suma exacta de cantidad × CPP, incluso cuando hay fracciones
+// de centavo. Solo los importes de Kardex se liquidan en centavos por lote.
+function valorarProduccion(componentes, rendimientoReal, stockActual, costoActual) {
+    let total = 0n;
+    const cuotas = componentes.map(({ insumoId, cantidad, cpp }) => {
+        const valor = escalar(validarCantidadBase(cantidad), 4, 'La cantidad')
+            * escalar(validarCostoInsumo(cpp), 6, 'El CPP del componente');
+        total += valor;
+        return { insumoId, centavos: valor / UNIDADES_POR_CENTAVO, resto: valor % UNIDADES_POR_CENTAVO };
+    });
+    const centavos = dividirRedondeado(total, UNIDADES_POR_CENTAVO);
+    const pendientes = centavos - cuotas.reduce((suma, c) => suma + c.centavos, 0n);
+    const orden = [...cuotas].sort((a, b) => Number(b.resto - a.resto) || a.insumoId - b.insumoId);
+    for (let i = 0; i < pendientes; i++) orden[i].centavos++;
+
+    const entrada = promediarEntrada(stockActual, costoActual, rendimientoReal, total, 6);
+    return {
+        importes: cuotas.map(c => centavosABolivianos(Number(c.centavos))),
+        costoTotal: centavosABolivianos(Number(centavos)),
+        costoUnitario: entrada.costoUnitarioCompra,
+        cppResultante: entrada.costoPromedioResultante,
+        stockResultante: entrada.nuevoStock
     };
 }
 
@@ -239,6 +268,7 @@ module.exports = {
     calcularFactorBase,
     valorarCantidad,
     valorarReversoCompra,
+    valorarProduccion,
     calcularCostoPromedioPonderado,
     prorratearDescuentoTicket
 };

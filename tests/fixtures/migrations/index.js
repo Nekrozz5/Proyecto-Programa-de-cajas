@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { crearEsquemaDePrueba, ejecutarMigracionesEnPool } = require('../../../database/migraciones-tenant');
 
-const VERSION_VIGENTE = 14;
+const VERSION_VIGENTE = 24;
 
 async function verificarHistorial(pool, hasta = VERSION_VIGENTE) {
     const { rows } = await pool.query('SELECT version, applied_at FROM schema_migrations ORDER BY version');

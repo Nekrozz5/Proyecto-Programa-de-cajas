@@ -135,7 +135,8 @@ export default function CarritoVenta({
             <CardHeader className="p-4 sm:p-5 pb-3 border-b border-slate-100">
                 <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2">
-                        <CardTitle className="text-lg font-bold text-slate-900 tracking-tight flex items-center gap-2">
+                        <CardTitle data-pos-carrito tabIndex={-1} role="heading" aria-level={2}
+                            className="text-lg font-bold text-slate-900 tracking-tight flex items-center gap-2 focus-visible:outline-2 focus-visible:outline-sky-600">
                             <ShoppingCart className="w-5 h-5 text-sky-600" />
                             <span>Detalle del Pedido</span>
                         </CardTitle>
@@ -263,10 +264,9 @@ export default function CarritoVenta({
                                             onChange={(e) => handleInputCantidad && handleInputCantidad(itemClave, e.target.value, productos)}
                                             onBlur={(e) => finalizarEdicionCantidad && finalizarEdicionCantidad(itemClave, e.target.value, productos)}
                                             onKeyDown={(e) => {
-                                                if (e.key === 'Enter') {
+                                                if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) {
                                                     e.preventDefault();
-                                                    finalizarEdicionCantidad && finalizarEdicionCantidad(itemClave, e.target.value, productos);
-                                                    e.target.blur();
+                                                    if (!e.repeat) e.target.blur();
                                                 }
                                             }}
                                             onFocus={(e) => e.target.select()}
@@ -276,6 +276,7 @@ export default function CarritoVenta({
                                                     : 'border-slate-300 bg-white text-slate-900 focus:border-sky-500 focus:ring-2 focus:ring-sky-500/20'
                                             }`}
                                             title="Escribe la cantidad deseada desde el teclado"
+                                            aria-label={`Cantidad de ${item.nombre}`}
                                             placeholder="Cant"
                                         />
 
@@ -329,6 +330,7 @@ export default function CarritoVenta({
 
                     <Button
                         type="button"
+                        data-pos-abrir-cobro
                         onClick={onAbrirCobro}
                         disabled={bloqueado || carrito.length === 0 || hayCantidadInvalida ||
                             pedidoRecuperado?.perdido || pedidoRecuperado?.cobrado}
