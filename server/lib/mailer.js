@@ -2,6 +2,7 @@
 // MÓDULO DE NOTIFICACIONES POR CORREO (SMTP / Nodemailer)
 // ==========================================
 const nodemailer = require('nodemailer');
+const { esBuzonIndividual, resultadoEntrega, textoResumen } = require('../domain/diario');
 const {
     obtenerConfiguracionSmtp,
     obtenerPasswordSmtp,
@@ -48,7 +49,7 @@ async function obtenerConfiguracionEmail({ permitirSmtpInactivo = true } = {}) {
         ? `"${remitenteNombre}" <${user || 'pos@local.test'}>`
         : String(process.env.EMAIL_REMITENTE || '').trim();
 
-    return { host, port, secure, user, pass, destinatarios, remitente, remitenteNombre, activo };
+    return { host, port, secure, user, pass, destinatarios, buzones: dbDestinatarios, remitente, remitenteNombre, activo };
 }
 
 function tieneConfiguracionEmail(cfg) {
@@ -355,6 +356,34 @@ function construirHtmlCierre({ caja, negocio, metricas }) {
 `;
 }
 
+async function enviarReporteDiario(trabajo, iniciarEnvio) {
+    const { email, fecha, version, resumen, messageId } = trabajo;
+    if (!esBuzonIndividual(email)) return 'cancelado';
+    let transporte, correo;
+    try {
+        const cfg = await obtenerConfiguracionEmail({ permitirSmtpInactivo: false });
+        if (!cfg.buzones.some(d => d?.trim().toLowerCase() === email)) return 'cancelado';
+        if (!cfg.activo || !tieneConfiguracionEmail(cfg)) return 'fallido';
+        const negocio = await obtenerNombreNegocioNotificaciones() || 'POS';
+        const marca = version > 1 ? 'Corrección v' + version + ' · ' : '';
+        transporte = crearTransporter(cfg);
+        correo = {
+            from: cfg.remitente || cfg.user || 'pos@local.test', to: email, messageId,
+            subject: marca + 'Reporte diario · ' + fecha + ' · ' + negocio,
+            text: textoResumen(resumen)
+        };
+    } catch {
+        return 'fallido'; // Aún no se ha invocado el transporte.
+    }
+    // La transición persistente debe confirmar la reserva y la vigencia del buzón.
+    if (!await iniciarEnvio()) return null;
+    try {
+        return resultadoEntrega(email, await transporte.sendMail(correo));
+    } catch (error) {
+        return resultadoEntrega(email, null, error);
+    }
+}
+
 async function enviarNotificacionCierreCaja(cajaId, { trabajo, comprobarReserva } = {}) {
     try {
         const cfg = await obtenerConfiguracionEmail({ permitirSmtpInactivo: !trabajo });
@@ -582,6 +611,7 @@ module.exports = {
     verificarEstadoEmail,
     construirHtmlCierre,
     construirHtmlVerificacion,
+    enviarReporteDiario,
     enviarNotificacionCierreCaja,
     enviarCodigoVerificacionEmail,
     enviarEmailPrueba

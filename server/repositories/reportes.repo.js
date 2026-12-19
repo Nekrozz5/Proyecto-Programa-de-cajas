@@ -1328,6 +1328,8 @@ async function generarPaqueteMensualExcel({ mes, reporteProveedorCsv = '', usuar
 
 module.exports = {
     cmvLineaSql,
+    importesProrrateoSql,
+    prorratearPorMovimiento,
     obtenerEstadisticasCaja,
     obtenerDesgloseMetodosPago,
     obtenerTendenciasVentas,

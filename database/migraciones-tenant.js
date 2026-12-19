@@ -1475,6 +1475,109 @@ const migraciones = [
             CREATE TRIGGER elaboraciones_inmutables BEFORE UPDATE OR DELETE ON elaboraciones
                 FOR EACH ROW EXECUTE FUNCTION proteger_eventos_auditoria();
         `
+    },
+    {
+        version: 25,
+        sql: `
+            CREATE TABLE metas_venta (
+                tenant_id UUID NOT NULL,
+                tipo TEXT NOT NULL CHECK (tipo IN ('diaria', 'mensual')),
+                desde DATE NOT NULL CHECK (tipo <> 'mensual' OR EXTRACT(DAY FROM desde) = 1),
+                version INTEGER NOT NULL CHECK (version > 0),
+                objetivo_centavos BIGINT NOT NULL CHECK (objetivo_centavos BETWEEN 1 AND 9007199254740991),
+                usuario_id BIGINT NOT NULL,
+                registrada_en TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+                clave UUID NOT NULL,
+                PRIMARY KEY (tenant_id, tipo, desde, version),
+                UNIQUE (tenant_id, clave),
+                FOREIGN KEY (tenant_id, usuario_id) REFERENCES usuarios (tenant_id, id),
+                CHECK (registrada_en < ((desde + CASE WHEN tipo = 'diaria' THEN INTERVAL '1 day'
+                    ELSE INTERVAL '1 month' END) AT TIME ZONE 'America/La_Paz'))
+            );
+            CREATE INDEX metas_venta_usuario_idx ON metas_venta (tenant_id, usuario_id);
+            CREATE TRIGGER metas_venta_inmutables BEFORE UPDATE OR DELETE OR TRUNCATE ON metas_venta
+                FOR EACH STATEMENT EXECUTE FUNCTION proteger_eventos_auditoria();
+        `
+    },
+    {
+        version: 26,
+        sql: `
+            CREATE TABLE avisos (
+                tenant_id UUID NOT NULL,
+                id BIGINT GENERATED ALWAYS AS IDENTITY,
+                origen TEXT NOT NULL,
+                incidencia TEXT NOT NULL CHECK (incidencia ~ '^[a-zA-Z0-9][a-zA-Z0-9:._-]{0,119}$'),
+                prioridad TEXT NOT NULL CHECK (prioridad IN ('baja', 'media', 'alta')),
+                insumo_id BIGINT REFERENCES insumos(id),
+                movimiento_id BIGINT REFERENCES movimientos(id),
+                abierto_en TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+                resuelto_en TIMESTAMPTZ CHECK (resuelto_en >= abierto_en),
+                PRIMARY KEY (tenant_id, id),
+                UNIQUE (tenant_id, origen, incidencia),
+                CHECK (
+                    (origen IN ('stock', 'vencimiento') AND insumo_id IS NOT NULL AND movimiento_id IS NULL)
+                    OR (origen IN ('anulacion', 'descuento') AND movimiento_id IS NOT NULL AND insumo_id IS NULL)
+                )
+            );
+            CREATE INDEX avisos_activos_idx ON avisos (tenant_id, id) WHERE resuelto_en IS NULL;
+            CREATE INDEX avisos_insumo_idx ON avisos (insumo_id) WHERE insumo_id IS NOT NULL;
+            CREATE INDEX avisos_movimiento_idx ON avisos (movimiento_id) WHERE movimiento_id IS NOT NULL;
+
+            CREATE TABLE avisos_lecturas (
+                tenant_id UUID NOT NULL,
+                usuario_id BIGINT NOT NULL,
+                aviso_id BIGINT NOT NULL,
+                leido_en TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+                PRIMARY KEY (tenant_id, usuario_id, aviso_id),
+                FOREIGN KEY (tenant_id, usuario_id) REFERENCES usuarios (tenant_id, id),
+                FOREIGN KEY (tenant_id, aviso_id) REFERENCES avisos (tenant_id, id)
+            );
+            CREATE INDEX avisos_lecturas_aviso_idx ON avisos_lecturas (tenant_id, aviso_id);
+        `
+    },
+    {
+        version: 27,
+        sql: `
+            CREATE TABLE programacion_diario (
+                tenant_id UUID PRIMARY KEY,
+                activo BOOLEAN NOT NULL DEFAULT false,
+                hora TEXT NOT NULL CHECK (hora ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$'),
+                usuario_id BIGINT NOT NULL,
+                FOREIGN KEY (tenant_id, usuario_id) REFERENCES usuarios (tenant_id, id)
+            );
+            CREATE TABLE reportes_diarios (
+                tenant_id UUID NOT NULL REFERENCES programacion_diario(tenant_id),
+                fecha DATE NOT NULL,
+                version INTEGER NOT NULL CHECK (version > 0),
+                resumen JSONB NOT NULL,
+                generado_en TIMESTAMPTZ NOT NULL,
+                PRIMARY KEY (tenant_id, fecha, version)
+            );
+            CREATE TRIGGER reportes_diarios_inmutables BEFORE UPDATE OR DELETE OR TRUNCATE ON reportes_diarios
+                FOR EACH STATEMENT EXECUTE FUNCTION proteger_eventos_auditoria();
+
+            -- El borrado de un destinatario no debe borrar el historial ni impedir la baja.
+            CREATE TABLE envios_diarios (
+                tenant_id UUID NOT NULL,
+                fecha DATE NOT NULL,
+                version INTEGER NOT NULL,
+                destinatario_id BIGINT NOT NULL,
+                email TEXT,
+                estado TEXT NOT NULL DEFAULT 'pendiente' CHECK (estado IN
+                    ('pendiente','reservado','enviando','enviado','fallido','incierto','cancelado')),
+                intentos INTEGER NOT NULL DEFAULT 0 CHECK (intentos >= 0),
+                disponible_en TIMESTAMPTZ NOT NULL,
+                reserva_token UUID,
+                enviado_en TIMESTAMPTZ,
+                PRIMARY KEY (tenant_id, fecha, version, destinatario_id),
+                FOREIGN KEY (tenant_id, fecha, version) REFERENCES reportes_diarios(tenant_id, fecha, version),
+                CHECK ((estado IN ('reservado','enviando')) = (reserva_token IS NOT NULL)),
+                CHECK ((estado = 'enviado') = (enviado_en IS NOT NULL)),
+                CHECK ((estado IN ('enviado','cancelado','incierto')) = (email IS NULL))
+            );
+            CREATE INDEX envios_diarios_disponibles_idx ON envios_diarios (tenant_id, disponible_en)
+                WHERE estado IN ('pendiente','fallido','reservado','enviando');
+        `
     }
 ];
 
@@ -1537,7 +1640,7 @@ module.exports = {
 // Solo los fixtures pueden iniciar un historial parcial. El CLI siempre aplica la secuencia completa.
 if (require.main !== module && process.env.NODE_ENV !== 'production' && process.env.POSTGRES_TEST_URL) {
     module.exports.crearEsquemaDePrueba = async (pool, version) => {
-        if (![7, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23].includes(version)) throw new Error('Versión de prueba no admitida.');
+        if (![7, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26].includes(version)) throw new Error('Versión de prueba no admitida.');
         const { rows: [destino] } = await pool.query(`
             SELECT current_database() AS base,
                    EXISTS (SELECT 1 FROM pg_tables WHERE schemaname = 'public') AS tiene_tablas

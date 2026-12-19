@@ -67,6 +67,15 @@ PR. Los comandos y el aislamiento están en [Pruebas](../PRUEBAS.md).
 | VENTA-007. Turno con venta y administrador habilitado. | Preparar una anulación en administración y cerrar el turno desde el POS. Confirmar la anulación pendiente. Abrir otro turno en la misma estación con otro cajero e intentar reabrir el turno cerrado. Cerrar el turno de ese cajero. Abrir un turno para el titular original en otra estación e intentar reabrir de nuevo. Cerrar el turno que genera el segundo conflicto. | La anulación se rechaza y conserva venta, detalle, pagos, stock, Kardex y auditoría tras el cierre. Cada reapertura incompatible deja intacto el turno cerrado, su contador, su historial, sus eventos de auditoría y sus trabajos de correo. El turno que causa el conflicto sigue abierto. |
 | Turno original cerrado y libre de ambas colisiones. Dos sesiones administrativas independientes. | Preparar la reapertura del mismo turno en ambas sesiones con motivos distintos y confirmar a la vez. En el POS del titular, volver a cerrar el turno con un conteo distinto. Comparar la bitácora, el historial del turno y los trabajos de correo. | Una sola sesión confirma la reapertura y el contador aumenta una vez. El evento guarda al ejecutor y su motivo. Se conservan ambos arqueos y sus diferencias. Hay un trabajo de correo por cierre. La reapertura y su rechazo producen cero trabajos adicionales. |
 
+<a id="m41"></a>
+### M41 · Historial unificado de acciones de usuarios
+
+| Precondiciones | Acciones | Resultado esperado |
+| --- | --- | --- |
+| AUD-001. Dos negocios sintéticos con IDs locales iguales, turno cerrado y dos sesiones administrativas. | En Arqueos abre **Historial unificado de acciones de usuarios**. Confirma una reapertura y repite desde la segunda sesión pendiente. Pulsa **Consultar historial** y vuelve a abrir el panel tras recargar la página. | Una sola reapertura confirmada con referencia estable, ejecutor administrativo, turno y motivo. La petición rechazada no añade una acción. La segunda empresa no recibe el evento. El cajero queda fuera de la consulta. |
+| Negocio sintético con una venta anulable, compra corregible, usuario de prueba y descuento supervisado. | Anula la venta, corrige la compra, da de alta y baja al usuario, cambia una credencial y un permiso fiscal, y consume una autorización de descuento. Repite una anulación y una corrección ya confirmadas. Consulta por tipo e ID de ejecutor o aprobador. | Cada hecho confirmado aparece una vez, el reverso de compra y el reingreso de stock quedan excluidos. El descuento muestra ejecutor y autorizador distintos. Las repeticiones rechazadas quedan fuera. No se serializan credenciales ni detalles privados. |
+| Más de 50 hechos simultáneos, navegador a 360 px. | Consulta un día local y recorre las páginas con Tab y Enter. Revisa cobertura, aplica filtros sin coincidencias, interrumpe el POST de consulta y restaura la conexión. Pulsa **Reintentar consulta**. | Orden y referencias estables entre páginas. Se distinguen carga, vacío y error. La consulta recuperada muestra el mismo conjunto solicitado. Los filtros y botones son accesibles con teclado y el historial cabe en el ancho disponible. |
+
 <a id="m29"></a>
 ### M29 · Devoluciones parciales
 
@@ -91,6 +100,12 @@ PR. Los comandos y el aislamiento están en [Pruebas](../PRUEBAS.md).
 | --- | --- | --- |
 | Periodo con ventas, descuentos, compra, anulación y turno cerrado. | Descargar Excel Contable, CSV y PDF de turno. Contrastar el periodo, columnas, movimientos y totales con la fuente. Revisar gráficos de siete días, por hora, por producto y medio de pago. | El Excel contiene las [diez hojas](../ARQUITECTURA.md#reportes-contables-y-auditoría) y conserva CMV histórico, descuento por línea, saldos de Kardex y totales. El CSV abre con las columnas esperadas. El PDF presenta resumen, estimaciones tributarias y movimientos. Los gráficos concilian con ventas completadas. |
 | Compra válida y otra incompleta en el mismo periodo. | Consultar *Pendientes Fiscales*, descargar el paquete mensual e intentar exportar RCV Compras TXT y Excel. Repetir tras completar los datos de prueba. | El pendiente indica origen y campos faltantes. El paquete lo muestra en *Pendientes* y lo excluye de *RCV Compras Validado*. Se bloquea el RCV mientras hay pendientes. El RCV validado tiene 22 columnas. |
+| REP-001. Negocios sintéticos AX y AY de comparación, con estación y canal local, ventas netas de Bs 100 y 125 (AX) y Bs 200 y 250 (AY) el 31/12/2024 y 01/01/2025. | Abrir Inteligencia Comercial → Comparación de ventas con teclado. Elegir el 01/01/2025 y periodo anterior equivalente, filtrar la estación y canal local. Comparar 02/01/2025 y 01/03/2024 para comprobar medianoche y fin de mes. Elegir una base vacía de dos días y luego un periodo futuro. Invertir el rango, corregirlo, interrumpir la consulta y reintentar. Cambiar el canal durante la carga. Repetir en AY y a 360 px. | AX muestra +Bs 25 y +25 %, AY +Bs 50 y +25 %. Las ventas de medianoche pertenecen al día siguiente. Aparecen las advertencias de duración, periodo incompleto y base cero, y los estados de carga, vacío, error y recuperación. El resultado anterior desaparece al editar. Los controles y valores caben en pantalla y se alcanzan con Tab y Enter. |
+| REP-001. Negocios sintéticos AZ y BA con dos ventas completadas el 01/01/2025 a las 00:00 y 23:00 locales. En AZ son Bs 10 y 90 con costos Bs 5 y 81; el segundo producto está inactivo y sin categoría, con dos modificadores. BA tiene el doble de ingresos y los mismos costos. | Entrar en Inteligencia Comercial → Rentabilidad por dimensión con teclado. Filtrar estación y canal local, consultar el 01/01/2025 por producto, hora y categoría y cotejar con el turno. Actualizar el costo del catálogo a Bs 999 y repetir. Ordenar por ganancia y por margen. Consultar 02/01/2025 (devoluciones con y sin reposición), 03/01/2025 (ticket inconsistente) y un día futuro vacío. Invertir fechas, corregirlas, interrumpir la consulta, reintentar y cambiar la dimensión durante la carga. Repetir a 360 px y en BA. | AZ muestra ventas Bs 100, CMV Bs 86, ganancia Bs 14 y margen 14 % en las tres vistas antes y después del cambio de costo. BA muestra Bs 200, 86, 114 y 57 %. Se ven las horas locales, el inactivo y **Sin categoría**. El día 02 devuelve neto Bs -55, CMV Bs -5 y ganancia Bs -50; el día 03 conserva el total y avisa de la falta de desglose. Se muestran vacío, corte incompleto, rechazo y recuperación. El foco llega a los controles y a la tabla desplazable sin desbordamiento de la página. |
+
+Recorrido móvil de REP-001 (12.05). En un negocio sintético con turno abierto, entrar como propietario en Ventas y Resumen. Confirmar el estado sin ventas, vender Bs 25 y actualizar. Revisar turno, fecha de lectura, alertas y datos textuales de los gráficos. A 320, 360 y 390 px comparar los importes con escritorio, abrir Inteligencia y consultar comparación por canal local y rentabilidad por dimensión. Cambiar al canal sin ventas durante una consulta y comprobar que solo aparece el último filtro. Interrumpir la carga de caja, comprobar el aviso y reintentar con conexión. Abrir la misma ruta como cajero y verificar que exige acceso administrativo. Usar Tab y Enter y verificar que la tabla de movimientos y la de márgenes se desplazan dentro de su región.
+
+Recorrido de metas de REP-001, VENTA-007 y AUTH-004 (13.06). En un negocio sintético sin metas y con turno abierto, entrar al Resumen como administrador. Comprobar el estado sin meta, intentar guardar cero y corregir a Bs 100 diarios y Bs 400 mensuales. Cobrar Bs 80, consultar metas y comprobar 80 % y falta Bs 20 en el día, 20 % y falta Bs 320 en el mes parcial. Cobrar Bs 40 más, actualizar el resumen y verificar 120 % y excedente Bs 20. Anular el último cobro y volver a consultar dos veces para obtener 80 % sin duplicar la reversión. Interrumpir la consulta y recuperarla. Editar a Bs 200, perder la respuesta tras guardar y pulsar **Reintentar guardado**. Comprobar dos versiones con responsable y vigencia, y 40 % con falta de Bs 120. Seleccionar un día de un mes cerrado y comprobar solo lectura. Repetir con teclado a 360 px y con otro negocio, sin las metas del primero. Como perfil técnico, comprobar solo consulta y, como cajero, el rechazo de acceso administrativo.
 
 <a id="m11-local"></a>
 ### M11 local · Traducción automática en navegador
@@ -354,6 +369,79 @@ Completa una fila por combinación de estación, impresora, navegador y perfil. 
 | Por identificar | Por registrar | Por registrar | 80 mm nominal. Ancho útil por medir | Por medir en papel | Por comprobar | Pendiente de equipo y copia física |
 
 El contenido del POS reserva 5 mm por lado en 58 mm y 4 mm por lado en 80 mm, con 48 y 72 mm útiles de diseño, respectivamente. La hoja y los márgenes del controlador se seleccionan en el diálogo. La vista previa PDF comprueba el contenido y la paginación del navegador. La ficha en papel acredita la combinación concreta de terminal y controlador.
+
+<a id="m42"></a>
+### M42 · Centro de notificaciones administrativas
+
+Usa dos negocios sintéticos con el esquema v26 y sesiones administrativas independientes. Los datos reproducibles y el productor de prueba están en [avisos.spec.js](../../tests/e2e/avisos.spec.js).
+
+1. Abre Avisos desde el encabezado administrativo a 320 px. Usa Tab y Enter para entrar, recorrer los filtros y abrir el detalle. Escape debe cerrar la bandeja y devolver el foco al indicador. Comprueba que puedas leer el contenido sin desplazarte horizontalmente.
+2. En una bandeja vacía, emite dos veces el mismo episodio desde el productor de prueba. Actualiza y comprueba que aparezca un aviso. Abre el detalle y verifica que conserve el pendiente. Márcalo como leído y verifica que la otra sesión siga mostrando un pendiente.
+3. Emite otro episodio y filtra por origen y prioridad. Marca los visibles como leídos desde la segunda sesión y comprueba que solo cambien las lecturas de esa sesión. Resuelve el episodio original desde el productor y comprueba que desaparezca de activos. En Resueltos debe mostrar su fecha de resolución.
+4. Interrumpe una petición de la bandeja para observar carga, error y Reintentar. Desactiva un insumo entre la consulta y la lectura. El servidor debe rechazar esa lectura. Al reintentar, el filtro debe excluir el aviso. Reactiva el insumo y actualiza para volver a verlo.
+5. Cambia de sesión y de negocio con la bandeja abierta. Comprueba que desaparezcan el detalle, los filtros y el contador anterior. Confirma que ningún contador muestre datos de los insumos o de las ventas.
+
+<a id="m43"></a>
+### M43 · Avisos automáticos de reposición
+
+Usa un negocio sintético con v26. Los recorridos reproducibles están en [reposicion.spec.js](../../tests/e2e/reposicion.spec.js).
+
+1. Prepara una reventa 1:1 con un único insumo, existencia 8 y mínimo 5. Abre Avisos con teclado a 320 px. La bandeja queda vacía si el negocio carece de otros avisos activos.
+2. Cobra 3 unidades en el POS y actualiza. Verifica un aviso activo en 5. Abre su detalle con Enter y comprueba nombre, existencia 5, unidad, mínimo 5 y causa de venta. El diálogo debe poder leerse sin desplazamiento horizontal.
+3. Registra una merma de 1 y corrige una compra anterior reduciéndola en 1. Verifica los saldos 4 y 3 con el mismo episodio. Repite la corrección original y comprueba que se rechace y conserve el saldo y el aviso.
+4. Compra 6 unidades. En 9 se vacía el filtro Activos y en Resueltos se conserva la fecha de cierre. Recarga el catálogo del POS y cobra 7 para llegar a 2. Comprueba un aviso activo distinto, con el anterior resuelto. Actualiza dos veces y verifica que ambos ID se conserven. Anula el segundo cobro y comprueba que el saldo vuelva a 9 y el segundo aviso se resuelva. Escape devuelve el foco al indicador.
+5. En otro negocio del fixture, prepara 50 insumos al mínimo y un déficit histórico de −2 kg con mínimo 0. Retén e interrumpe la segunda página de reconciliación para comprobar carga y mensaje de error. Usa Reintentar con el teclado. Deben quedar 51 avisos activos, con los mismos 50 ID de la primera página confirmada. El detalle del déficit debe mostrar el signo y la causa de revisión del inventario. Simula que el saldo subió a 1 kg sin publicar un evento y actualiza para comprobar su resolución.
+
+<a id="m44"></a>
+### M44 · Avisos internos de vencimiento
+
+Usa un negocio sintético con v26. Las pruebas de [PostgreSQL](../../tests/integration/postgres-vencimientos.test.js) fijan el reloj del servidor y el [recorrido en Chromium](../../tests/e2e/vencimientos.spec.js) prueba la bandeja.
+
+1. Prepara insumos con saldo y fecha informativa para ayer, hoy, en 30 y en 31 días, además de uno sin fecha y uno agotado. Con la opción de vencimiento desactivada, abre Avisos a 320 px por teclado y filtra por Vencimiento. La lista queda vacía.
+2. Activa la opción y actualiza. Debe haber tres avisos. Comprueba los estados Vencido, Hoy y Próximo y sus fechas. Abre un detalle con Enter y revisa la existencia actual y su unidad. Verifica que el diálogo se pueda leer sin desplazamiento horizontal y que Escape devuelva el foco al indicador.
+3. Repite la revisión y compara los ID. En el siguiente día boliviano, sin operaciones de inventario, comprueba que Hoy pase a Vencido, que el insumo que estaba a 31 días entre en la ventana y que se conserven el saldo y el Kardex. Los episodios reemplazados quedan en Resueltos.
+4. Retira una fecha, agota otra existencia y desactiva la opción. Actualiza después de cada cambio y comprueba que los episodios correspondientes salgan de Activos. Al reactivar la opción, un insumo nuevamente elegible recibe un episodio nuevo.
+5. Con 51 insumos elegibles, retén la segunda página para observar la carga. Envía un cursor del día anterior para comprobar el reinicio y corta la continuación después de ese reinicio. La bandeja debe ofrecer Reintentar. Actívalo con Enter y comprueba 51 avisos, con los 50 ID de la primera página confirmada.
+
+<a id="m45"></a>
+### M45 · Avisos de anulaciones y descuentos inusuales
+
+Usa dos negocios sintéticos con v26. Ejecuta la preparación y el productor del [recorrido de anomalías](../../tests/e2e/anomalias.spec.js) con mínimo de tres anulaciones, descuento mínimo del 20 % y cuatro ventas comparables. La hora de la muestra va de 06:00 a 07:00 de Bolivia.
+
+1. Con dos anulaciones y tres ventas comparables, abre Avisos con Tab y Enter a 320 px. La lista queda vacía. Añade la tercera anulación y la cuarta venta comparable. Actualiza y verifica dos avisos. Agrega la cuarta anulación y recalcula. Los mismos ID y la evidencia de apertura se conservan.
+2. Abre ambos detalles por teclado. Revisa el periodo, el valor observado, el umbral y la base. En la muestra de Bs 10,00, el descuento de Bs 1,99 queda fuera y los de Bs 2,00 y Bs 2,01 aparecen. Despliega las operaciones y comprueba los ID separados de vendedor, ejecutor y aprobador. Consulta el historial en Arqueos desde el enlace y comprueba el movimiento anulado. Escape debe devolver el foco al indicador al cerrar la bandeja.
+3. Retén e interrumpe una consulta del centro. Comprueba carga, error y Reintentar. Envía un motivo de dos caracteres y verifica el rechazo. Interrumpe el guardado de un motivo válido, comprueba que se conserve en el campo y vuelve a pulsar **Resolver aviso**.
+4. Comprueba el descenso del contador activo. En Resueltos deben aparecer la evidencia de apertura, el motivo, el revisor y la fecha de resolución. Recalcula la hora y verifica que no se abra otro aviso. Cambia al segundo negocio y revisa su propia muestra, aunque tenga un ID local de aviso coincidente.
+5. Abre el mismo aviso activo con dos revisores. Resuélvelo con el primero e intenta guardarlo desde el segundo con un motivo distinto. La bandeja debe informar que ya se resolvió. Al abrir Resueltos se conserva el motivo del primer revisor.
+
+<a id="m46"></a>
+### M46 · Reporte diario con reloj y transporte simulados
+
+1. En el negocio sintético BR, prepara una venta histórica de Bs 30 con Bs 12 en efectivo y Bs 18 por QR en el día cerrado `2026-01-01`. Prepara dos destinatarios activos y verificados y uno pendiente. Abre **Configuración → Servidor SMTP y Notificaciones → Reporte diario por correo** como propietario.
+2. Consulta `2025-12-31` para ver cero y ningún reporte generado. Introduce `2099-12-31` para comprobar el rechazo y vuelve al `2026-01-01`. Comprueba carga y ausencia de datos previos mientras esperas. Interrumpe la consulta y recupera la vista con **Reintentar consulta**. Coteja un ticket, un turno y los tres importes con el cobro. A 360 px usa Tab y Enter para consultar y el teclado para activar el diario. Comprueba que puedas desplazarte dentro de la tabla de importes.
+3. Activa el diario a las `00:01` de Bolivia. Con el reloj simulado, comprueba a las `00:00:59` que aún no genera. A las `00:01:00`, primero comprueba la programación en modo lectura y luego ejecuta el trabajo. Rechaza un buzón en el transporte simulado. El panel debe mostrar un aceptado y un fallo seguro. A los 29 segundos aún no hay reintento. A los 30 segundos solo se repite el buzón rechazado con el mismo `Message-ID`, y tras consultar de nuevo su contador pasa a dos.
+4. Agrega una venta histórica de Bs 5 por QR al mismo día. Consulta el día original, abre el resumen generado y coteja Bs 35 en la vista previa y Bs 30 en la versión inicial. Ejecuta la revisión explícita con el mismo reloj de ensayo, vuelve a consultar y verifica **Corrección v2** y el historial de ambas versiones. Desactiva la programación y comprueba que el trabajo queda inactivo.
+
+Reproducción en las bases desechables del fixture y Chromium local.
+
+```bash
+npm run test:e2e -- --grep 'BR ·' --retries=0
+```
+
+Desde la raíz, con el entorno de servidor ya dispuesto para el registro y las bases del ensayo, **`--comprobar`** lee la fecha, programación, vencimiento, destinatarios y versión. Sirve para comprobar qué haría el trabajo sin reservar envíos, contactar SMTP ni activar un programador. `negocio-prueba` y la fecha son ejemplos.
+
+```bash
+node scripts/reporte-diario.js --comprobar
+node scripts/reporte-diario.js --comprobar negocio-prueba 2026-01-01
+```
+
+En operación, un programador autorizado puede invocar `--ejecutar` cada minuto. El trabajo atiende ayer según la hora de cada negocio y recupera sus reintentos pendientes, incluidos los de días anteriores. Para recuperar un día omitido o revisar una corrección, indica negocio y fecha cerrada con `--revisar`. Ambos modos pueden enviar correo real y requieren un entorno autorizado. En el ensayo automatizado se usa el mismo procesador con reloj y transporte inyectados.
+
+```bash
+node scripts/reporte-diario.js --ejecutar
+node scripts/reporte-diario.js --ejecutar negocio-prueba
+node scripts/reporte-diario.js --revisar negocio-prueba 2026-01-01
+```
 
 ## SMTP externo
 

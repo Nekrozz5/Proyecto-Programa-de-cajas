@@ -110,16 +110,17 @@ prueba(`base vacía a v${VERSION_VIGENTE} concurrente con rollback completo ante
     await verificarHistorial(pool);
     assert.deepEqual((await tablasPublicas()).rows.map(({ tablename }) => tablename), [
         'adjuntos_compra',
-        'ajustes_fiscales', 'autorizaciones_descuento', 'cajas', 'cajas_fisicas', 'categorias', 'cobros_division_mesa', 'combo_componentes', 'configuracion_negocio',
+        'ajustes_fiscales', 'autorizaciones_descuento', 'avisos', 'avisos_lecturas',
+        'cajas', 'cajas_fisicas', 'categorias', 'cobros_division_mesa', 'combo_componentes', 'configuracion_negocio',
         'configuracion_smtp', 'conteos', 'conteos_lineas', 'conteos_operaciones',
         'correos_cierre', 'cuentas_mesa', 'detalle_movimientos', 'detalle_movimientos_combos',
         'detalle_movimientos_modificadores', 'devoluciones', 'devoluciones_detalle', 'dispositivo_pruebas_usadas', 'dispositivos_pos',
-        'dispositivos_pos_desafios', 'divisiones_mesa', 'elaboraciones', 'eventos_auditoria', 'formulas_intermedios', 'grupos_modificadores',
-        'insumos', 'intentos_fiscales', 'login_intentos', 'mesas', 'modificadores_opciones', 'movimientos', 'movimientos_insumos',
+        'dispositivos_pos_desafios', 'divisiones_mesa', 'elaboraciones', 'envios_diarios', 'eventos_auditoria', 'formulas_intermedios', 'grupos_modificadores',
+        'insumos', 'intentos_fiscales', 'login_intentos', 'mesas', 'metas_venta', 'modificadores_opciones', 'movimientos', 'movimientos_insumos',
         'movimientos_pagos', 'notificacion_destinatarios', 'operaciones_propina', 'operaciones_retiro',
         'ordenes_compra', 'ordenes_compra_lineas', 'ordenes_compra_recepciones', 'pedidos_retiro',
         'pines_supervisor', 'presentaciones_stock',
-        'producto_grupos_modificadores', 'productos', 'propinas', 'proveedores', 'recetas',
+        'producto_grupos_modificadores', 'productos', 'programacion_diario', 'propinas', 'proveedores', 'recetas', 'reportes_diarios',
         'schema_migrations', 'sesiones_admin', 'solicitudes_fiscales', 'usuarios'
     ]);
     assert.equal((await pool.query('SELECT COUNT(*)::int AS total FROM configuracion_negocio')).rows[0].total, 0);

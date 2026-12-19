@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { conBasesPostgres, contextoOperativo } = require('../postgres-fixture');
 const { crearEsquemaDePrueba, ejecutarMigracionesEnPool } = require('../../database/migraciones-tenant');
+const { VERSION_VIGENTE, verificarHistorial } = require('../fixtures/migrations');
 const { ejecutarMigracionesControl } = require('../../database/migraciones-control');
 const { crearTokenSesion, revocarSesionesAdministrativas } = require('../../server/lib/sesion');
 const { ejecutarConContextoTenant, getQuery, allQuery, runQuery } = require('../../server/repositories/db');
@@ -56,7 +57,7 @@ async function estado() {
     };
 }
 
-test('v23 a v24 conserva la compra y el historial después de un fallo, reintento y reaplicación', () =>
+test(`v23 a v${VERSION_VIGENTE} conserva la compra y el historial después de un fallo, reintento y reaplicación`, () =>
     conBasesPostgres(['anterior'], async ({ anterior }) => {
         await crearEsquemaDePrueba(anterior, 23);
         await ejecutarConContextoTenant(contextoOperativo(anterior), async () => {
@@ -70,10 +71,9 @@ test('v23 a v24 conserva la compra y el historial después de un fallo, reintent
             }), /Interrupción de prueba/);
             assert.deepEqual(await historial(), previo);
             assert.equal((await getQuery("SELECT to_regclass('elaboraciones') AS tabla")).tabla, null);
-            assert.equal(await ejecutarMigracionesEnPool(anterior), 24);
-            const final = await historial();
-            assert.deepEqual(final.slice(0, -1), previo);
-            assert.equal(final.at(-1).version, 24);
+            assert.equal(await ejecutarMigracionesEnPool(anterior), VERSION_VIGENTE);
+            const final = await verificarHistorial(anterior);
+            assert.deepEqual(final.slice(0, previo.length), previo);
             await ejecutarMigracionesEnPool(anterior);
             assert.deepEqual(await historial(), final);
             assert.deepEqual(await allQuery('SELECT * FROM movimientos_insumos'), movimientos);

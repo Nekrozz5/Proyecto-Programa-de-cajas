@@ -23,6 +23,26 @@ function formatearBs(valor) {
     return `Bs ${Number(valor || 0).toFixed(2)}`;
 }
 
+function DatosGrafico({ filas, etiqueta, campos }) {
+    if (!filas.length) return null;
+    return (
+        <details className="mt-3 text-sm text-slate-700">
+            <summary className="min-h-[44px] py-3 cursor-pointer font-semibold focus-visible:outline-2 focus-visible:outline-sky-600">Ver datos del gráfico</summary>
+            <ul className="divide-y divide-slate-100">
+                {filas.map((fila, index) => (
+                    <li key={index} className="py-2 break-words">
+                        <strong>{fila[etiqueta]}</strong>
+                        <dl>{campos.map(([campo, nombre]) => (
+                            <div key={campo} className="flex flex-wrap justify-between gap-x-2">
+                                <dt>{nombre}</dt><dd className="break-all tabular-nums">{formatearBs(fila[campo])}</dd>
+                            </div>
+                        ))}</dl>
+                    </li>
+                ))}
+            </ul>
+        </details>
+    );
+}
 /**
  * Panel visual de estadísticas financieras y tendencias operativas usando Recharts integrado con Tailwind CSS.
  */
@@ -30,6 +50,7 @@ export default function GraficosFinancieros({ estadisticas, tendencias, desglose
     const comparativaSemanal = tendencias?.comparativaSemanal || [];
     const ventasPorHora = tendencias?.ventasPorHora || [];
     const topProductos = (estadisticas?.productosMasVendidos || []).slice(0, 6).map((p) => ({
+        nombreCompleto: p.nombre,
         nombre: p.nombre.length > 16 ? `${p.nombre.slice(0, 15)}…` : p.nombre,
         ingresos: Number(p.ingresos_generados || 0),
         ganancia: Number(p.ganancia_generada || 0),
@@ -37,16 +58,17 @@ export default function GraficosFinancieros({ estadisticas, tendencias, desglose
     }));
     const pagos = (desglosePagos || []).map((d) => ({
         name: String(d.metodoPago || 'otro').toUpperCase(),
+        etiqueta: `${String(d.metodoPago || 'otro').toUpperCase()} (${Number(d.porcentaje || 0)} %)`,
         value: Number(d.montoTotal || 0),
         transacciones: Number(d.transacciones || 0),
         porcentaje: Number(d.porcentaje || 0)
     }));
 
     return (
-        <section className="grid grid-cols-1 lg:grid-cols-2 gap-5 mb-6">
+        <section className="grid grid-cols-1 lg:grid-cols-2 gap-5 mb-6 [&>*]:min-w-0 [&_h3]:min-w-0 [&_h3]:break-words [&_h3_svg]:shrink-0 [&_h3+span]:shrink-0">
             {/* 1. Comparativa Semanal: Ingresos vs Egresos */}
             <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm transition-shadow hover:shadow-md flex flex-col justify-between">
-                <div className="flex items-center justify-between mb-3 border-b border-slate-100 pb-2.5">
+                <div className="flex flex-wrap gap-2 items-center justify-between mb-3 border-b border-slate-100 pb-2.5">
                     <h3 className="font-semibold text-sm text-slate-800 flex items-center gap-2">
                         <TrendingUp className="w-4 h-4 text-emerald-600" />
                         <span>Ingresos vs Egresos (Últimos 7 días)</span>
@@ -57,7 +79,7 @@ export default function GraficosFinancieros({ estadisticas, tendencias, desglose
                 </div>
                 {comparativaSemanal.length === 0 ? (
                     <div className="flex items-center justify-center h-[260px] text-slate-400 text-sm text-center">
-                        Sin movimientos registrados en los últimos 7 días.
+                        {tendencias ? 'Sin movimientos registrados en los últimos 7 días.' : 'Tendencias no disponibles. Actualiza el resumen para reintentar.'}
                     </div>
                 ) : (
                     <div className="w-full h-[260px]">
@@ -77,22 +99,23 @@ export default function GraficosFinancieros({ estadisticas, tendencias, desglose
                         </ResponsiveContainer>
                     </div>
                 )}
+                <DatosGrafico filas={comparativaSemanal} etiqueta="fecha" campos={ [['ingresos', 'Ingresos'], ['egresos', 'Egresos']] } />
             </div>
 
             {/* 2. Flujo de Ventas por Hora (Hoy) */}
             <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm transition-shadow hover:shadow-md flex flex-col justify-between">
-                <div className="flex items-center justify-between mb-3 border-b border-slate-100 pb-2.5">
+                <div className="flex flex-wrap gap-2 items-center justify-between mb-3 border-b border-slate-100 pb-2.5">
                     <h3 className="font-semibold text-sm text-slate-800 flex items-center gap-2">
                         <Clock className="w-4 h-4 text-sky-600" />
                         <span>Ventas por Hora (Hoy)</span>
                     </h3>
                     <span className="text-[11px] font-medium text-slate-400 bg-slate-100 px-2 py-0.5 rounded">
-                        En tiempo real
+                        Hoy
                     </span>
                 </div>
                 {ventasPorHora.length === 0 ? (
                     <div className="flex items-center justify-center h-[260px] text-slate-400 text-sm text-center">
-                        Aún no hay ventas registradas hoy.
+                        {tendencias ? 'Aún no hay ventas registradas hoy.' : 'Ventas por hora no disponibles. Actualiza el resumen para reintentar.'}
                     </div>
                 ) : (
                     <div className="w-full h-[260px]">
@@ -117,11 +140,12 @@ export default function GraficosFinancieros({ estadisticas, tendencias, desglose
                         </ResponsiveContainer>
                     </div>
                 )}
+                <DatosGrafico filas={ventasPorHora} etiqueta="hora" campos={ [['total_vendido', 'Ventas']] } />
             </div>
 
             {/* 3. Top Productos por Rentabilidad (Caja Auditada) */}
             <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm transition-shadow hover:shadow-md flex flex-col justify-between">
-                <div className="flex items-center justify-between mb-3 border-b border-slate-100 pb-2.5">
+                <div className="flex flex-wrap gap-2 items-center justify-between mb-3 border-b border-slate-100 pb-2.5">
                     <h3 className="font-semibold text-sm text-slate-800 flex items-center gap-2">
                         <Award className="w-4 h-4 text-amber-600" />
                         <span>Top Productos (Turno #{cajaId || '—'})</span>
@@ -152,11 +176,12 @@ export default function GraficosFinancieros({ estadisticas, tendencias, desglose
                         </ResponsiveContainer>
                     </div>
                 )}
+                <DatosGrafico filas={topProductos} etiqueta="nombreCompleto" campos={ [['ingresos', 'Ingresos'], ['ganancia', 'Ganancia bruta']] } />
             </div>
 
             {/* 4. Distribución por Método de Pago (Caja Auditada) */}
             <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm transition-shadow hover:shadow-md flex flex-col justify-between">
-                <div className="flex items-center justify-between mb-3 border-b border-slate-100 pb-2.5">
+                <div className="flex flex-wrap gap-2 items-center justify-between mb-3 border-b border-slate-100 pb-2.5">
                     <h3 className="font-semibold text-sm text-slate-800 flex items-center gap-2">
                         <CreditCard className="w-4 h-4 text-indigo-600" />
                         <span>Métodos de Pago (Turno #{cajaId || '—'})</span>
@@ -195,6 +220,7 @@ export default function GraficosFinancieros({ estadisticas, tendencias, desglose
                         </ResponsiveContainer>
                     </div>
                 )}
+                <DatosGrafico filas={pagos} etiqueta="etiqueta" campos={ [['value', 'Importe']] } />
             </div>
         </section>
     );

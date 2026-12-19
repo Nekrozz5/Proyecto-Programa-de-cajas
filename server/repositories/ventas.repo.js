@@ -19,6 +19,7 @@ const {
 const { randomUUID, createHash } = require('node:crypto');
 const { normalizarPropina, errorPropina } = require('../domain/propinas');
 const { verificarAnulacionPropina } = require('./propinas.repo');
+const { sincronizarAvisoStock } = require('./avisos.repo');
 const { obtenerUsuarioPorId, esRolAdministrativo } = require('./auth.repo');
 const { emitirDescuento, prepararConsumoDescuento, verificarReintento } = require('./supervisor.repo');
 const {
@@ -415,6 +416,7 @@ async function descontarStockYRegistrarConsumo(movimientoId, operador, consumoAc
                 ]
             );
         }
+        await sincronizarAvisoStock(req.insumoId, 'venta');
     }
     return { stockInsuficiente };
 }
@@ -1107,7 +1109,8 @@ async function anularMovimientoConPermiso(adminId, movimientoId, motivoAnulacion
             `SELECT id, insumo_id, cantidad, costo_unitario,
                     COALESCE(monto_total_compra, ROUND(cantidad::text::numeric * costo_unitario::numeric, 2)) AS valor_consumido
              FROM movimientos_insumos
-             WHERE movimiento_id = $1 AND tipo = 'consumo_venta'`,
+             WHERE movimiento_id = $1 AND tipo = 'consumo_venta'
+             ORDER BY insumo_id, id`,
             [movimientoId]
         );
         const requiereInsumos = detalles.some((det) => det.tipo_inventario === 'receta');
@@ -1158,6 +1161,7 @@ async function anularMovimientoConPermiso(adminId, movimientoId, motivoAnulacion
                     `Anulación Ticket #${movimientoId}: ${motivoLimpio}`
                 ]
             );
+            await sincronizarAvisoStock(cons.insumo_id, 'anulacion');
         }
 
         await runQuery(`SELECT set_config('app.actor_id', $1, true)`, [String(ejecutor.id)]);

@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
@@ -18,6 +18,8 @@ import {
     Bike
 } from 'lucide-react';
 import ModalDetalleMovimiento from './ModalDetalleMovimiento';
+import Auditoria from './Auditoria';
+import { ID_HISTORIAL_ANOMALIAS } from './Anomalias';
 import Propinas from '../../caja/_components/Propinas';
 import { abrirTurnoAction, reabrirTurnoAction } from '../../../server/actions/turnos.actions';
 import {
@@ -66,6 +68,27 @@ export default function TabTurnosArqueos({
 
     // Auditoría de movimientos del turno
     const [movimientoParaDetalle, setMovimientoParaDetalle] = useState(null);
+    const [mostrarHistorial, setMostrarHistorial] = useState(false);
+    const accesoHistorial = useRef(null);
+
+    useEffect(() => {
+        function abrirHistorialEnlazado() {
+            if (window.location.hash !== `#${ID_HISTORIAL_ANOMALIAS}`) return;
+            setMostrarHistorial(true);
+            accesoHistorial.current?.focus();
+        }
+        abrirHistorialEnlazado();
+        window.addEventListener('hashchange', abrirHistorialEnlazado);
+        return () => window.removeEventListener('hashchange', abrirHistorialEnlazado);
+    }, []);
+
+    function alternarHistorial() {
+        if (mostrarHistorial && window.location.hash === `#${ID_HISTORIAL_ANOMALIAS}`) {
+            const { pathname, search } = window.location;
+            window.history.replaceState(null, '', pathname + search);
+        }
+        setMostrarHistorial(!mostrarHistorial);
+    }
 
     const cajaAuditada = datos?.cajaAuditada;
     const turnoPropinas = datos?.historialCajas?.find(c => String(c.id) === String(cajaAuditada?.id))
@@ -299,6 +322,15 @@ export default function TabTurnosArqueos({
                         </form>
                     )}
                 </div>
+            </div>
+
+            <div id={ID_HISTORIAL_ANOMALIAS} className="min-w-0 rounded-lg border border-slate-200 p-3 sm:p-4">
+                <Button ref={accesoHistorial} type="button" variant="outline" aria-expanded={mostrarHistorial}
+                    className="h-auto max-w-full whitespace-normal text-left"
+                    onClick={alternarHistorial}>
+                    {mostrarHistorial ? 'Ocultar historial unificado' : 'Historial unificado de acciones de usuarios'}
+                </Button>
+                {mostrarHistorial && <Auditoria />}
             </div>
 
             {/* BANNER INFORMATIVO Y DE PRUEBA DE CORREO ELECTRÓNICO */}

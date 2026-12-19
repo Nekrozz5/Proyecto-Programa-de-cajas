@@ -5,7 +5,9 @@ import Link from 'next/link';
 import { History, AlertTriangle, ArrowRight, TrendingUp, Bike, Eye } from 'lucide-react';
 import dynamic from 'next/dynamic';
 import ModalDetalleMovimiento from './ModalDetalleMovimiento';
+import Metas from './Metas';
 import { anularVentaAction } from '../../../server/actions/ventas.actions';
+import { useAdminContext } from '../_context/AdminContext';
 
 const GraficosFinancieros = dynamic(() => import('../GraficosFinancieros'), {
     ssr: false,
@@ -30,7 +32,7 @@ function Card({ className = '', children, ...props }) {
 
 function CardHeader({ className = '', children, ...props }) {
     return (
-        <div className={`p-5 pb-2 flex flex-col space-y-1.5 ${className}`} {...props}>
+        <div className={`p-4 sm:p-5 pb-2 flex flex-col space-y-1.5 ${className}`} {...props}>
             {children}
         </div>
     );
@@ -46,7 +48,7 @@ function CardTitle({ className = '', children, ...props }) {
 
 function CardContent({ className = '', children, ...props }) {
     return (
-        <div className={`p-5 pt-0 ${className}`} {...props}>
+        <div className={`p-4 sm:p-5 pt-0 ${className}`} {...props}>
             {children}
         </div>
     );
@@ -63,7 +65,7 @@ function Badge({ className = '', variant = 'default', children, ...props }) {
     };
     return (
         <div
-            className={`inline-flex items-center rounded-md border px-2.5 py-0.5 text-xs font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-slate-950 focus:ring-offset-2 ${variants[variant] || variants.default} ${className}`}
+            className={`inline-flex max-w-full break-words items-center rounded-md border px-2.5 py-0.5 text-xs font-semibold transition-colors focus:outline-none focus:ring-2 focus:ring-slate-950 focus:ring-offset-2 ${variants[variant] || variants.default} ${className}`}
             {...props}
         >
             {children}
@@ -84,6 +86,8 @@ export default function TabResumen({
     const [motivoAnulacion, setMotivoAnulacion] = useState('');
     const [anulando, setAnulando] = useState(false);
     const [movimientoParaDetalle, setMovimientoParaDetalle] = useState(null);
+    const [revisionMetas, setRevisionMetas] = useState(0);
+    const { actualizadoResumen, errorResumen, cargandoMetricas, errorMetricas, cargarMetricasInteligencia } = useAdminContext();
 
     const est = datos?.estadisticas;
     const cajaAuditada = datos?.cajaAuditada;
@@ -91,7 +95,7 @@ export default function TabResumen({
 
     const itemsReposicion = metricasInteligencia?.semaforoReposicion?.items || [];
     const alertasVencimiento = metricasInteligencia?.radarVencimientos?.alertas || [];
-    const hayAlertas = itemsReposicion.length > 0 || alertasVencimiento.length > 0;
+    const hayAlertas = !cargandoMetricas && !errorMetricas && (itemsReposicion.length > 0 || alertasVencimiento.length > 0);
 
     async function confirmarAnularMovimiento(movimientoId) {
         if (!motivoAnulacion || motivoAnulacion.trim().length < 3) {
@@ -114,6 +118,7 @@ export default function TabResumen({
             setMensaje?.(`Movimiento #${movimientoId} anulado y stock reintegrado exitosamente.`);
             setMovimientoAAnularId(null);
             setMotivoAnulacion('');
+            setRevisionMetas(revision => revision + 1);
             await cargarTodo?.();
         } catch (err) {
             setError?.(err.message || 'Error al procesar la anulación.');
@@ -123,7 +128,38 @@ export default function TabResumen({
     }
 
     return (
-        <div className="flex flex-col gap-6">
+        <div className="min-w-0 flex flex-col gap-6 [&_h3]:break-words">
+            <Metas revision={revisionMetas} />
+            {!actualizadoResumen ? (
+            <section className="rounded-xl bg-white border border-slate-200 p-4 space-y-3">
+                <p role={errorResumen ? 'alert' : 'status'}>{errorResumen || 'Actualizando resumen del turno…'}</p>
+                {errorResumen && <button type="button" onClick={() => cargarTodo()} className="min-h-[44px] px-4 rounded-lg bg-slate-900 text-white">Reintentar</button>}
+            </section>
+            ) : <>
+            <section aria-label="Periodo del resumen" className="rounded-xl border border-slate-200 bg-white p-4 space-y-3">
+                <h2 className="font-bold text-lg">Resumen del turno</h2>
+                <p className="text-sm text-slate-700 break-words">
+                    {cajaAuditada ? `Turno #${cajaAuditada.id} · ${cajaAuditada.caja_fisica_nombre || 'Caja'}` : 'Sin turno seleccionado'}
+                    {' · '}{(datos.cajasAbiertas || []).length} turnos abiertos
+                </p>
+                {cajaAuditada?.fecha_apertura && <p className="text-xs text-slate-600">
+                    Apertura: {new Date(cajaAuditada.fecha_apertura).toLocaleString('es-BO', { timeZone: 'America/La_Paz' })}
+                    {cajaAuditada.fecha_cierre ? ` · Cierre: ${new Date(cajaAuditada.fecha_cierre).toLocaleString('es-BO', { timeZone: 'America/La_Paz' })}` : ''}
+                </p>}
+                <p className="text-xs text-slate-600">Actualizado en Bolivia: <time dateTime={actualizadoResumen}>{new Date(actualizadoResumen).toLocaleString('es-BO', { timeZone: 'America/La_Paz' })}</time></p>
+                <div className="flex flex-wrap gap-2 text-sm">
+                    <button type="button" onClick={() => { setRevisionMetas(revision => revision + 1); cargarTodo(); }} className="min-h-[44px] px-3 rounded-lg bg-slate-900 text-white">Actualizar resumen</button>
+                    <Link href="/admin/arqueos" className="min-h-[44px] inline-flex items-center px-3 rounded-lg border border-slate-300">Ver turnos</Link>
+                    <Link href="/admin/inteligencia" className="min-h-[44px] inline-flex items-center px-3 rounded-lg border border-slate-300">Comparar canales y márgenes</Link>
+                </div>
+                {!est && <p role="status">Sin estadísticas de turno disponibles.</p>}
+                {est && Number(est.ventasTotales) === 0 && <p role="status">Sin ventas cobradas en el turno.</p>}
+                {est?.ventasNetas != null && <p className="text-lg font-bold break-all">Ventas netas: Bs {Number(est.ventasNetas).toFixed(2)}</p>}
+                {est && est.ventasNetas == null && <p className="text-sm text-slate-600">Consulta las ventas netas por periodo en Comparación de ventas.</p>}
+                {cargandoMetricas && <p role="status">Actualizando alertas…</p>}
+                {errorMetricas && <div role="alert" className="text-sm text-red-800">{errorMetricas} <button type="button" onClick={() => cargarMetricasInteligencia()} className="min-h-[44px] underline">Reintentar alertas</button></div>}
+                {!cargandoMetricas && !errorMetricas && metricasInteligencia && !hayAlertas && <p className="text-xs text-slate-600">Sin alertas de inventario y reposición.</p>}
+            </section>
             {/* MINI-BANNER DISCRETO DE ALERTAS OPERATIVAS */}
             {hayAlertas && (
                 <div className="rounded-xl border border-amber-200 bg-amber-50/90 p-3 sm:p-4 text-xs sm:text-sm text-amber-900 shadow-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 transition-all">
@@ -138,7 +174,7 @@ export default function TabResumen({
                                     {itemsReposicion.length + alertasVencimiento.length}
                                 </span>
                             </div>
-                            <p className="text-amber-800/90 text-xs mt-0.5 truncate">
+                            <p className="text-amber-800/90 text-xs mt-0.5 break-words">
                                 {[
                                     itemsReposicion.length > 0 ? `${itemsReposicion.length} artículo(s) con stock crítico/agotado` : null,
                                     alertasVencimiento.length > 0 ? `${alertasVencimiento.length} insumo(s) con vencimiento urgente` : null
@@ -148,7 +184,7 @@ export default function TabResumen({
                     </div>
                     <Link
                         href="/admin/inteligencia"
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-medium text-xs transition-colors shrink-0 shadow-xs"
+                        className="inline-flex min-h-[44px] items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-medium text-xs transition-colors shadow-xs"
                     >
                         <TrendingUp className="w-3.5 h-3.5" />
                         <span>Ver Inteligencia y Alertas</span>
@@ -158,7 +194,7 @@ export default function TabResumen({
             )}
 
             {/* KPI CARDS FINANCIEROS (SHADCN CARD + BADGE) */}
-            <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            {est && <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 [&>*]:min-w-0 [&_.text-2xl]:break-all [&_.items-center.justify-between]:flex-wrap [&_.items-center.justify-between]:gap-2">
                 {/* 1. Ventas Totales */}
                 <Card>
                     <CardHeader className="flex flex-row items-center justify-between pb-2">
@@ -244,7 +280,7 @@ export default function TabResumen({
                         </div>
                     </CardContent>
                 </Card>
-            </section>
+            </section>}
 
             {/* GRÁFICOS FINANCIEROS Y TENDENCIAS */}
             <GraficosFinancieros
@@ -275,7 +311,7 @@ export default function TabResumen({
                     {!movimientos.length ? (
                         <p className="text-slate-500 text-sm py-6 text-center">No hay movimientos registrados en esta caja.</p>
                     ) : (
-                        <div className="overflow-x-auto rounded-lg border border-slate-200">
+                        <div tabIndex={0} role="region" aria-label="Movimientos del turno, tabla desplazable" className="max-w-full overflow-x-auto rounded-lg border border-slate-200 focus-visible:outline-2 focus-visible:outline-sky-600 [&_button]:min-h-[44px]">
                             <table className="min-w-full divide-y divide-slate-200 text-xs sm:text-sm">
                                 <thead className="bg-slate-50/75">
                                     <tr>
@@ -416,6 +452,7 @@ export default function TabResumen({
                 isOpen={Boolean(movimientoParaDetalle)}
                 onClose={() => setMovimientoParaDetalle(null)}
             />
+            </>}
         </div>
     );
 }

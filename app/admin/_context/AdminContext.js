@@ -1,6 +1,6 @@
 'use client';
 
-import { createContext, useContext, useState, useEffect } from 'react';
+import { createContext, useContext, useState, useEffect, useRef } from 'react';
 import { obtenerMetricasInteligenciaAction } from '@/server/actions/admin.actions';
 
 const AdminContext = createContext(null);
@@ -31,6 +31,11 @@ export function AdminProvider({ children }) {
     const [turnoAuditadoId, setTurnoAuditadoId] = useState(null);
     const [mensaje, setMensaje] = useState(null);
     const [error, setError] = useState(null);
+    const [actualizadoResumen, setActualizadoResumen] = useState(null);
+    const [errorResumen, setErrorResumen] = useState(null);
+    const [errorMetricas, setErrorMetricas] = useState(null);
+    const solicitudResumen = useRef(0);
+    const solicitudMetricas = useRef(0);
 
     useEffect(() => {
         if (!mensaje) return;
@@ -44,42 +49,56 @@ export function AdminProvider({ children }) {
     }
 
     async function cargarMetricasInteligencia(dias = 30) {
+        const id = ++solicitudMetricas.current;
+        setErrorMetricas(null);
         try {
             setCargandoMetricas(true);
             const res = await obtenerMetricasInteligenciaAction({ dias });
+            if (id !== solicitudMetricas.current) return null;
             if ((res?.ok || res?.success) && res?.data) {
                 setMetricasInteligencia(res.data);
                 return res.data;
-            } else if (res?.error) {
-                console.warn('Aviso al cargar métricas de inteligencia:', res.error);
             }
+            setErrorMetricas(res?.error || 'No se pudieron consultar las alertas.');
         } catch (err) {
-            console.error('Error al cargar métricas de inteligencia:', err);
+            if (id === solicitudMetricas.current) setErrorMetricas('No se pudieron consultar las alertas.');
         } finally {
-            setCargandoMetricas(false);
+            if (id === solicitudMetricas.current) setCargandoMetricas(false);
         }
         return null;
     }
 
     async function cargarTodo(cajaAuditadaOpcional = turnoAuditadoId, { mostrarCarga = true } = {}) {
+        const id = ++solicitudResumen.current;
+        setActualizadoResumen(null);
+        setErrorResumen(null);
+        setTendencias(null);
         try {
             if (mostrarCarga) setCargando(true);
             const urlCaja = cajaAuditadaOpcional ? `/api/caja?cajaAuditadaId=${cajaAuditadaOpcional}` : '/api/caja';
             const resCaja = await fetch(urlCaja);
             const dataCaja = await resCaja.json();
+            if (id !== solicitudResumen.current) return false;
 
-            if (!resCaja.ok) throw new Error(dataCaja.error || 'Error al consultar /api/caja');
+            if (!resCaja.ok) {
+                if (resCaja.status === 401 || resCaja.status === 403) setAdminAutenticado(null);
+                throw new Error(dataCaja.error || 'Error al consultar /api/caja');
+            }
 
             setDatos(dataCaja);
+            setError(null);
 
             const sesionAdminValida = dataCaja.usuarioSesion && ['admin', 'propietario', 'developer'].includes(dataCaja.usuarioSesion.rol);
             if (sesionAdminValida) {
                 setAdminAutenticado(dataCaja.usuarioSesion);
-                const resRep = await fetch('/api/reportes');
-                if (resRep.ok) {
+                const resRep = await fetch('/api/reportes').catch(() => null);
+                if (id !== solicitudResumen.current) return false;
+                if (resRep?.ok) {
                     const dataRep = await resRep.json();
+                    if (id !== solicitudResumen.current) return false;
                     setTendencias(dataRep);
                 }
+                setActualizadoResumen(new Date().toISOString());
                 // Carga asíncrona de métricas de inteligencia bajo demanda / al inicio
                 cargarMetricasInteligencia(30);
             } else {
@@ -87,10 +106,13 @@ export function AdminProvider({ children }) {
             }
             return true;
         } catch (err) {
-            setError(err.message);
+            if (id === solicitudResumen.current) {
+                setError(err.message);
+                setErrorResumen(err.message || 'No se pudo actualizar el resumen.');
+            }
             return false;
         } finally {
-            if (mostrarCarga) setCargando(false);
+            if (id === solicitudResumen.current) setCargando(false);
         }
     }
 
@@ -133,6 +155,8 @@ export function AdminProvider({ children }) {
     }, [adminAutenticado]);
 
     async function handleLogout() {
+        ++solicitudResumen.current;
+        ++solicitudMetricas.current;
         try {
             await fetch('/api/auth', {
                 method: 'POST',
@@ -147,8 +171,9 @@ export function AdminProvider({ children }) {
 
     async function seleccionarTurnoParaAuditar(cajaId) {
         setTurnoAuditadoId(cajaId);
-        await cargarTodo(cajaId);
-        setMensaje(`Auditando Turno #${cajaId}. Los indicadores, movimientos y el botón de descarga PDF ahora apuntan a este turno.`);
+        if (await cargarTodo(cajaId)) {
+            setMensaje(`Auditando Turno #${cajaId}. Los indicadores, movimientos y el botón de descarga PDF ahora apuntan a este turno.`);
+        }
     }
 
     const value = {
@@ -159,6 +184,9 @@ export function AdminProvider({ children }) {
         metricasInteligencia,
         setMetricasInteligencia,
         cargandoMetricas,
+        actualizadoResumen,
+        errorResumen,
+        errorMetricas,
         cargarMetricasInteligencia,
         recargarMetricasInteligencia: cargarMetricasInteligencia,
         cargando,

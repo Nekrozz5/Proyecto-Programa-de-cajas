@@ -131,6 +131,24 @@ function correrPlaywright(env, args) {
     });
 }
 
+async function prepararRutasPos(port) {
+    // Next compila bajo demanda. Evitar que la primera carga del POS agote
+    // los 5 s de /api/health o recargue la página mientras se lee /api/caja.
+    const { request } = require('@playwright/test');
+    const api = await request.newContext({
+        baseURL: `http://127.0.0.1:${port}`,
+        extraHTTPHeaders: { host: `cafeteria.localhost:${port}` },
+    });
+    try {
+        for (const ruta of ['/caja/pos', '/api/caja', '/api/health']) {
+            const respuesta = await api.get(ruta);
+            if (!respuesta.ok()) throw new Error(`Error al preparar ${ruta} para E2E (HTTP ${respuesta.status()}).`);
+        }
+    } finally {
+        await api.dispose();
+    }
+}
+
 async function conServidorE2E(env, ejecutar) {
     const proceso = fork(__filename, ['--servidor-e2e'], {
         env: { ...env, NODE_ENV: 'development', NEXT_TELEMETRY_DISABLED: '1' },
@@ -143,6 +161,7 @@ async function conServidorE2E(env, ejecutar) {
             once(proceso, 'message', { signal: AbortSignal.timeout(120_000) }),
             cerrado.then(() => { throw new Error('El servidor Next de E2E terminó durante el arranque.'); })
         ]);
+        await prepararRutasPos(port);
         return await ejecutar({ ...env, POS_E2E_BOUND_PORT: String(port) });
     } finally {
         if (proceso.connected) proceso.disconnect();

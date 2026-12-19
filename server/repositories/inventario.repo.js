@@ -17,6 +17,7 @@ const {
 } = require('./catalogo.repo');
 const { exigirContextoTenant } = require('../tenancy/tenant-context');
 const { crearInsumoEnTransaccion } = require('./crear-insumo');
+const { sincronizarAvisoStock } = require('./avisos.repo');
 const { validarFormatoFechaYYYYMMDD } = require('../domain/fechas');
 const { bolivianosACentavos, centavosABolivianos } = require('../../lib/dinero');
 const {
@@ -219,6 +220,7 @@ async function registrarCompraInsumo(insumoId, cantidadComprada, costoTotalCompr
         );
 
         await recalcularCostosPorInsumo(insumoId);
+        await sincronizarAvisoStock(insumoId, 'reposicion');
 
         return {
             compraId: compra.lastID,
@@ -314,6 +316,7 @@ async function corregirCompraInsumo({ insumoId, compraId, cantidadNueva, costoNu
         await runQuery('UPDATE insumos SET stock_actual = $1, costo_por_unidad = $2 WHERE id = $3', [stockFinal, cppFinal, id]);
 
         await recalcularCostosPorInsumo(id);
+        await sincronizarAvisoStock(id, 'correccion');
         return { insumoId: id, compraOriginalId: compra, compraReemplazoId: reemplazo.id, stockFinal, cppFinal };
     });
 }
@@ -363,6 +366,7 @@ async function registrarMermaInsumo(insumoId, cantidadPerdida, motivo, usuarioId
             ]
         );
 
+        await sincronizarAvisoStock(insumoId, 'merma');
         return {
             insumoId: Number(insumoId),
             stockRestante: nuevoStock,
@@ -415,6 +419,7 @@ async function ajustarStockPorConteo(insumoId, { presentacionId = null, envasesC
                 presentacion?.nombre || null, envases, sueltos,
                 presentacion ? factor : null]
         );
+        await sincronizarAvisoStock(insumoId, 'correccion');
         return { insumoId: Number(insumoId), stockAnterior, conteoBase, diferencia: delta, sinCambio: false, ajusteId: String(ajuste.lastID) };
     });
 }
@@ -707,6 +712,11 @@ async function actualizarInsumo(insumoId, datos = {}, usuarioId = null) {
             );
         }
 
+        if (nuevoStock !== insumoActual.stock_actual) {
+            await sincronizarAvisoStock(id, 'correccion');
+        } else if (stockSeguridadFinal !== Number(insumoActual.stock_seguridad ?? 0)) {
+            await sincronizarAvisoStock(id, 'minimo');
+        }
         return await getQuery(`SELECT * FROM insumos WHERE id = $1`, [id]);
     });
 }
@@ -778,6 +788,7 @@ async function eliminarInsumo(insumoId, motivo, adminId) {
             `UPDATE insumos SET activo = 0, stock_actual = 0 WHERE id = $1`,
             [id]
         );
+        await sincronizarAvisoStock(id, 'baja');
 
         return { id, nombre: insumo.nombre, eliminado: true, motivo: motivoLimpio };
     });

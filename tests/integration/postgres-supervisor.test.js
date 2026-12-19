@@ -216,7 +216,13 @@ prueba('AUTH-004 · la vigencia, la rotación, la baja y el cambio de rol o cont
         const titular = await crearUsuario('Titular', password, 'propietario');
         await configurarPinSupervisor(titular, password, pin);
         assert.ok((await solicitar({ nombreUsuario: 'Titular' })).autorizacionId);
-        assert.deepEqual(await estadoComercial(), antes);
+        assert.deepEqual(await estadoComercial(), { ...antes, eventos: 1 });
+        assert.deepEqual(await getQuery(`
+            SELECT entidad, entidad_id, evento, actor_id, antes, despues, motivo FROM eventos_auditoria
+        `), {
+            entidad: 'usuarios', entidad_id: admin, evento: 'cambio_credencial', actor_id: admin,
+            antes: null, despues: null, motivo: null
+        });
     });
 
 prueba('AUTH-004 · cierre, reapertura y revocación de terminal impiden usar una aprobación previa',

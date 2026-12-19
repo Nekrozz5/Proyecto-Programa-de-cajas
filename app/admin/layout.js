@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { AdminProvider, useAdmin } from './_context/AdminContext';
 import { PasswordInput } from '@/components/ui/password-input';
+import Avisos from './_components/Avisos';
 import { 
     Lock, 
     Landmark, 
@@ -45,6 +46,7 @@ function AdminShell({ children }) {
     // Estado del formulario de Login Administrativo
     const [loginAdminPin, setLoginAdminPin] = useState('');
     const [loginAdminNombreManual, setLoginAdminNombreManual] = useState('');
+    const [cerrandoSesion, setCerrandoSesion] = useState(false);
 
     // Control de Barra Lateral Desplegable (Drawer) con Auto-Ocultado por Inactividad
     const [sidebarAbierto, setSidebarAbierto] = useState(false);
@@ -53,6 +55,7 @@ function AdminShell({ children }) {
 
     // Referencias y Estado para el Botón de Menú Secundario Semicircular Flotante
     const botonMenuPrincipalRef = useRef(null);
+    const botonCerrarMenuRef = useRef(null);
     const mainContenedorRef = useRef(null);
     const [mostrarBotonFlotante, setMostrarBotonFlotante] = useState(false);
 
@@ -62,7 +65,7 @@ function AdminShell({ children }) {
         }
         if (sidebarAbierto && !sidebarFijado) {
             timerCierreSidebarRef.current = setTimeout(() => {
-                setSidebarAbierto(false);
+                cerrarSidebar();
             }, 4500);
         }
     };
@@ -76,6 +79,7 @@ function AdminShell({ children }) {
             clearTimeout(timerCierreSidebarRef.current);
         }
         setSidebarAbierto(false);
+        botonMenuPrincipalRef.current?.focus();
     };
 
     useEffect(() => {
@@ -90,6 +94,10 @@ function AdminShell({ children }) {
             }
         };
     }, [sidebarAbierto, sidebarFijado]);
+
+    useEffect(() => {
+        if (sidebarAbierto) botonCerrarMenuRef.current?.focus();
+    }, [sidebarAbierto]);
 
     useEffect(() => {
         const handleKeyDown = (e) => {
@@ -182,9 +190,18 @@ function AdminShell({ children }) {
         }
     }
 
+    async function cerrarSesion() {
+        setCerrandoSesion(true);
+        try {
+            await handleLogout();
+        } finally {
+            setCerrandoSesion(false);
+        }
+    }
+
     if (cargando) {
         return (
-            <div className="flex h-screen items-center justify-center bg-slate-50">
+                <div role="status" className="flex h-screen items-center justify-center bg-slate-50">
                 <div className="flex flex-col items-center gap-3">
                     <div className="h-8 w-8 animate-spin rounded-full border-4 border-slate-300 border-t-slate-800" />
                     <p className="text-sm font-medium text-slate-600">Cargando Panel de Administración...</p>
@@ -310,6 +327,7 @@ function AdminShell({ children }) {
                     sidebarAbierto ? 'translate-x-0' : '-translate-x-full pointer-events-none'
                 }`}
                 aria-label="Menú principal de administración"
+                inert={!sidebarAbierto}
             >
                 <div className="flex flex-col flex-1 min-h-0">
                     {/* Header del Negocio y Botón Cerrar */}
@@ -351,9 +369,10 @@ function AdminShell({ children }) {
                             </div>
                         </div>
                         <button
+                            ref={botonCerrarMenuRef}
                             type="button"
                             onClick={cerrarSidebar}
-                            className="h-8 w-8 inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
+                            className="h-11 w-11 inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
                             title="Cerrar menú (Esc)"
                         >
                             <X className="w-4 h-4" />
@@ -376,7 +395,7 @@ function AdminShell({ children }) {
                                     clearTimeout(timerCierreSidebarRef.current);
                                 }
                             }}
-                            className={`px-2 py-0.5 rounded text-[10px] font-semibold transition-colors cursor-pointer flex items-center gap-1 ${
+                            className={`min-h-[44px] px-2 py-0.5 rounded text-[10px] font-semibold transition-colors cursor-pointer flex items-center gap-1 ${
                                 sidebarFijado
                                     ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
                                     : 'bg-slate-800 text-slate-300 hover:text-white'
@@ -398,15 +417,16 @@ function AdminShell({ children }) {
                             Rango: {adminAutenticado.rol === 'propietario' ? 'Propietario(a)' : adminAutenticado.rol === 'admin' ? 'Administrador' : adminAutenticado.rol === 'developer' ? 'Desarrollador' : 'Cajero'}
                         </div>
                         <button
-                            onClick={handleLogout}
-                            className="mt-2 w-full rounded bg-slate-800 hover:bg-slate-700 py-1 text-[11px] font-medium text-slate-200 transition-colors cursor-pointer"
+                            onClick={cerrarSesion}
+                            disabled={cerrandoSesion}
+                            className="mt-2 min-h-[44px] w-full rounded bg-slate-800 hover:bg-slate-700 py-1 text-[11px] font-medium text-slate-200 transition-colors cursor-pointer"
                         >
                             Cerrar Sesión
                         </button>
                     </div>
 
                     {/* Menú de Módulos (Sidebar Links) */}
-                    <nav className="p-2 space-y-1 overflow-y-auto flex-1" role="tablist" aria-label="Módulos administrativos">
+                    <nav className="p-2 space-y-1 overflow-y-auto flex-1" aria-label="Módulos administrativos">
                         {pestanas.map((p) => {
                             const activa = pathname === p.href || pathname.startsWith(p.href + '/');
                             const IconComponent = p.Icon;
@@ -414,13 +434,14 @@ function AdminShell({ children }) {
                                 <Link
                                     key={p.id}
                                     href={p.href}
+                                    aria-current={activa ? 'page' : undefined}
                                     onClick={() => {
                                         limpiarAlertas();
                                         if (!sidebarFijado) {
                                             cerrarSidebar();
                                         }
                                     }}
-                                    className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-xs font-medium transition-all text-left cursor-pointer ${
+                                    className={`w-full min-h-[44px] flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-xs font-medium transition-all text-left cursor-pointer ${
                                         activa
                                             ? 'bg-sky-600 text-white font-semibold shadow-sm'
                                             : 'text-slate-300 hover:bg-slate-800 hover:text-white'
@@ -468,7 +489,8 @@ function AdminShell({ children }) {
                                 type="button"
                                 onClick={abrirSidebar}
                                 aria-label="Abrir menú de navegación"
-                                className="inline-flex items-center justify-center gap-2 px-3 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 transition-colors border border-slate-300 shadow-xs cursor-pointer group shrink-0"
+                                aria-expanded={sidebarAbierto}
+                                className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-2 px-3 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 transition-colors border border-slate-300 shadow-xs cursor-pointer group shrink-0"
                                 title="Abrir menú lateral (3 líneas)"
                             >
                                 <span className="flex flex-col gap-1 w-4 h-3.5 justify-center items-center">
@@ -501,6 +523,9 @@ function AdminShell({ children }) {
 
                         {/* Accesos e Indicadores Rápidos */}
                         <div className="flex items-center gap-2 shrink-0">
+                            {!cerrandoSesion && (
+                                <Avisos key={`${adminAutenticado.tenantId}:${adminAutenticado.id}:${adminAutenticado.rol}`} />
+                            )}
                             {turnoAuditadoId && (
                                 <div className="inline-flex items-center gap-1.5 rounded-full border border-sky-200 bg-sky-50 px-2.5 py-1 text-xs text-sky-800 font-medium">
                                     <Crosshair className="w-3.5 h-3.5 text-sky-700" />
@@ -521,7 +546,7 @@ function AdminShell({ children }) {
                 </header>
 
                 {/* CONTENIDO DEL MÓDULO */}
-                <div className="p-4 sm:p-6 flex-1">
+                <div className="min-w-0 p-3 sm:p-6 flex-1">
                     {error && (
                         <div className="mb-4 rounded-xl border border-red-200 bg-red-50 p-4 text-xs sm:text-sm text-red-800 flex items-start gap-2 shadow-xs">
                             <AlertCircle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
@@ -548,6 +573,7 @@ function AdminShell({ children }) {
                 onClick={abrirSidebar}
                 aria-label="Abrir menú de navegación de pantallas"
                 title="Abrir menú de pantallas"
+                tabIndex={mostrarBotonFlotante && !sidebarAbierto ? 0 : -1}
                 className={`fixed right-0 top-1/2 -translate-y-1/2 z-40 h-14 w-8 sm:h-16 sm:w-10 rounded-l-full bg-slate-900/90 hover:bg-slate-900 active:scale-95 text-white border-y border-l border-slate-700/80 shadow-2xl backdrop-blur-xs flex items-center justify-center pl-1 cursor-pointer transition-all duration-300 ease-out group ${
                     mostrarBotonFlotante && !sidebarAbierto
                         ? 'translate-x-0 opacity-100 pointer-events-auto'

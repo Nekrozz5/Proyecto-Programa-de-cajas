@@ -46,6 +46,9 @@ import {
     X
 } from 'lucide-react';
 import { obtenerMetricasInteligenciaAction } from '../../../server/actions/admin.actions';
+import Comparacion from './Comparacion';
+import Margenes from './Margenes';
+import { useAdminContext } from '../_context/AdminContext';
 
 // Constantes y configuraciones de color
 const COLORES_CUADRANTES = {
@@ -108,6 +111,7 @@ function formatearNumero(valor, decimales = 2) {
 export default function TabInteligenciaNegocio({
     metricas: metricasProp,
     configuracionNegocio,
+    cajasFisicas,
     setMensaje,
     setError
 }) {
@@ -118,11 +122,14 @@ export default function TabInteligenciaNegocio({
     }, []);
 
     // Estados principales
-    const [subPestana, setSubPestana] = useState('rendimiento'); // 'rendimiento' | 'reposicion' | 'vencimientos'
+    const [subPestana, setSubPestana] = useState('rendimiento');
     const [diasVentana, setDiasVentana] = useState(30);
     const [metricas, setMetricas] = useState(metricasProp || null);
     const [cargando, setCargando] = useState(!metricasProp);
     const [isPending, startTransition] = useTransition();
+    const { cargandoMetricas, errorMetricas } = useAdminContext();
+    const [errorLectura, setErrorLectura] = useState(null);
+    const solicitudMetricas = useRef(0);
 
     // Filtros y búsquedas
     const [filtroCuadrante, setFiltroCuadrante] = useState('todos');
@@ -194,28 +201,34 @@ export default function TabInteligenciaNegocio({
 
     // Carga de datos
     const cargarMetricas = async (dias = diasVentana) => {
+        const id = ++solicitudMetricas.current;
         setCargando(true);
+        setErrorLectura(null);
         try {
             const res = await obtenerMetricasInteligenciaAction({ dias });
+            if (id !== solicitudMetricas.current) return;
             if ((res?.ok || res?.success) && res?.data) {
                 setMetricas(res.data);
-            } else if (res?.error) {
-                if (setError) setError(res.error);
+            } else {
+                setErrorLectura(res?.error || 'No se pudieron consultar los indicadores.');
             }
         } catch (err) {
-            if (setError) setError(err.message || 'Error al cargar métricas de inteligencia');
+            if (id === solicitudMetricas.current) setErrorLectura(err.message || 'Error al cargar métricas de inteligencia');
         } finally {
-            setCargando(false);
+            if (id === solicitudMetricas.current) setCargando(false);
         }
     };
 
     useEffect(() => {
-        if (!metricasProp) {
-            cargarMetricas(diasVentana);
+        if (solicitudMetricas.current > 0) return;
+        if (cargandoMetricas) {
+            setCargando(true);
         } else {
             setMetricas(metricasProp);
+            setErrorLectura(errorMetricas);
+            setCargando(false);
         }
-    }, [metricasProp]);
+    }, [metricasProp, cargandoMetricas, errorMetricas]);
 
     // Manejo de cambio de ventana temporal
     const handleCambiarDias = (nuevosDias) => {
@@ -397,7 +410,7 @@ export default function TabInteligenciaNegocio({
     }, [alertasRadar, filtroUrgencia, busquedaVencimientosDiferida]);
 
     return (
-        <div className="space-y-6">
+        <div className="min-w-0 space-y-6">
             {/* Header del Tab con Controles Globales */}
             <header className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 p-5 rounded-2xl bg-gradient-to-r from-slate-900 via-slate-800 to-slate-900 text-white shadow-md border border-slate-800">
                 <div className="space-y-1">
@@ -410,11 +423,11 @@ export default function TabInteligenciaNegocio({
                         </h2>
                     </div>
                     <p className="text-xs text-slate-300">
-                        Análisis matricial de rentabilidad, reposición preventiva de stock y alertas informativas de vencimiento.
+                        Comparación de ventas, análisis de rentabilidad, reposición preventiva de stock y alertas de vencimiento.
                     </p>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2">
+                {subPestana !== 'comparacion' && subPestana !== 'margenes' && <div className="flex flex-wrap items-center gap-2">
                     {/* Selector de ventana temporal para análisis */}
                     <div className="flex items-center bg-slate-800/80 p-1 rounded-xl border border-slate-700 text-xs">
                         <span className="px-2 text-slate-400 font-medium hidden sm:inline flex items-center gap-1">
@@ -425,7 +438,7 @@ export default function TabInteligenciaNegocio({
                                 key={dias}
                                 onClick={() => handleCambiarDias(dias)}
                                 disabled={cargando || isPending}
-                                className={`px-2.5 py-1 rounded-lg font-semibold transition-all ${
+                                className={`min-h-[44px] px-2.5 py-1 rounded-lg font-semibold transition-all ${
                                     diasVentana === dias
                                         ? 'bg-emerald-500 text-white shadow-sm'
                                         : 'text-slate-300 hover:text-white hover:bg-slate-700/50'
@@ -441,18 +454,20 @@ export default function TabInteligenciaNegocio({
                         onClick={() => cargarMetricas(diasVentana)}
                         disabled={cargando || isPending}
                         title="Actualizar métricas"
-                        className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 hover:text-white transition-all disabled:opacity-50"
+                        aria-label="Actualizar métricas"
+                        className="min-h-[44px] min-w-[44px] p-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 hover:text-white transition-all disabled:opacity-50"
                     >
                         <RefreshCw className={`w-4 h-4 ${cargando || isPending ? 'animate-spin text-emerald-400' : ''}`} />
                     </button>
-                </div>
+                </div>}
             </header>
 
             {/* Barra de Navegación de Sub-Paneles (Tabs Limpias, Sólidas y Centradas) */}
-            <nav className="grid grid-cols-1 sm:grid-cols-3 gap-2 bg-slate-100 p-1.5 rounded-2xl border border-slate-200">
+            <nav className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-2 bg-slate-100 p-1.5 rounded-2xl border border-slate-200" aria-label="Paneles de inteligencia">
                 <button
                     type="button"
                     onClick={() => setSubPestana('rendimiento')}
+                    aria-pressed={subPestana === 'rendimiento'}
                     className={`flex items-center justify-center gap-2.5 px-4 py-3 rounded-xl font-bold text-xs sm:text-sm transition-all text-center min-h-[44px] cursor-pointer ${
                         subPestana === 'rendimiento'
                             ? 'bg-slate-900 text-white shadow-sm'
@@ -473,6 +488,7 @@ export default function TabInteligenciaNegocio({
                 <button
                     type="button"
                     onClick={() => setSubPestana('reposicion')}
+                    aria-pressed={subPestana === 'reposicion'}
                     className={`flex items-center justify-center gap-2.5 px-4 py-3 rounded-xl font-bold text-xs sm:text-sm transition-all text-center min-h-[44px] cursor-pointer ${
                         subPestana === 'reposicion'
                             ? 'bg-slate-900 text-white shadow-sm'
@@ -493,6 +509,7 @@ export default function TabInteligenciaNegocio({
                 <button
                     type="button"
                     onClick={() => setSubPestana('vencimientos')}
+                    aria-pressed={subPestana === 'vencimientos'}
                     className={`flex items-center justify-center gap-2.5 px-4 py-3 rounded-xl font-bold text-xs sm:text-sm transition-all text-center min-h-[44px] cursor-pointer ${
                         subPestana === 'vencimientos'
                             ? 'bg-slate-900 text-white shadow-sm'
@@ -509,11 +526,46 @@ export default function TabInteligenciaNegocio({
                         </span>
                     )}
                 </button>
+                <button
+                    type="button"
+                    onClick={() => setSubPestana('comparacion')}
+                    aria-pressed={subPestana === 'comparacion'}
+                    className={`flex items-center justify-center gap-2.5 px-4 py-3 rounded-xl font-bold text-xs sm:text-sm transition-all text-center min-h-[44px] cursor-pointer ${
+                        subPestana === 'comparacion'
+                            ? 'bg-slate-900 text-white shadow-sm'
+                            : 'text-slate-600 hover:text-slate-900 hover:bg-white/70 font-medium'
+                    }`}
+                >
+                    <BarChart3 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>Comparación de ventas</span>
+                </button>
+                <button
+                    type="button"
+                    onClick={() => setSubPestana('margenes')}
+                    aria-pressed={subPestana === 'margenes'}
+                    className={`flex items-center justify-center gap-2.5 px-4 py-3 rounded-xl font-bold text-xs sm:text-sm transition-all text-center min-h-[44px] cursor-pointer ${
+                        subPestana === 'margenes'
+                            ? 'bg-slate-900 text-white shadow-sm'
+                            : 'text-slate-600 hover:text-slate-900 hover:bg-white/70 font-medium'
+                    }`}
+                >
+                    <Layers className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>Rentabilidad por dimensión</span>
+                </button>
             </nav>
 
+            {subPestana === 'comparacion' && <Comparacion cajasFisicas={cajasFisicas} />}
+            {subPestana === 'margenes' && <Margenes cajasFisicas={cajasFisicas} />}
+            {errorLectura && subPestana !== 'comparacion' && subPestana !== 'margenes' && (
+                <div role="alert" className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800">
+                    {errorLectura}
+                    <button type="button" onClick={() => cargarMetricas(diasVentana)} className="block min-h-[44px] underline font-semibold">Reintentar indicadores</button>
+                </div>
+            )}
+
             {/* Estado de Carga */}
-            {cargando && (
-                <div className="p-8 rounded-2xl bg-white border border-slate-200 text-center flex flex-col items-center justify-center gap-3 shadow-sm">
+            {cargando && subPestana !== 'comparacion' && subPestana !== 'margenes' && (
+                <div role="status" className="p-8 rounded-2xl bg-white border border-slate-200 text-center flex flex-col items-center justify-center gap-3 shadow-sm">
                     <div className="w-8 h-8 border-4 border-emerald-500 border-t-transparent rounded-full animate-spin" />
                     <p className="text-sm font-medium text-slate-600">Calculando indicadores de inteligencia operativa...</p>
                 </div>
@@ -522,8 +574,14 @@ export default function TabInteligenciaNegocio({
             {/* ========================================================================= */}
             {/* PANEL 1: RENDIMIENTO Y RENTABILIDAD (MATRIZ BCG / INGENIERÍA DE PRODUCTOS) */}
             {/* ========================================================================= */}
-            {!cargando && subPestana === 'rendimiento' && (
+            {!cargando && !errorLectura && subPestana === 'rendimiento' && (
                 <div className="space-y-6">
+                    {matriz.sinDesglose?.tickets > 0 && (
+                        <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
+                            La matriz excluye {matriz.sinDesglose.tickets} tickets con detalle inconsistente
+                            ({formatearBs(matriz.sinDesglose.ventasNetas)} de ventas netas y {formatearBs(matriz.sinDesglose.cmv)} de CMV).
+                        </p>
+                    )}
                     {/* 4 Tarjetas Resumen Ejecutivas con Badges Semánticos (Filtros Interactivos Centrados) */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                         {/* 🟢 Líderes de Ganancia */}
@@ -1176,7 +1234,7 @@ export default function TabInteligenciaNegocio({
             {/* ========================================================================= */}
             {/* PANEL 2: SEMÁFORO DE REPOSICIÓN (STOCK CRÍTICO Y COMPRAS PARA WHATSAPP)    */}
             {/* ========================================================================= */}
-            {!cargando && subPestana === 'reposicion' && (
+            {!cargando && !errorLectura && subPestana === 'reposicion' && (
                 <div className="space-y-6">
                     {/* Header Ejecutivo de Reposición (Tarjetas Balanceadas y Centradas) */}
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
@@ -1454,7 +1512,7 @@ export default function TabInteligenciaNegocio({
             {/* ========================================================================= */}
             {/* PANEL 3: RADAR PREVENTIVO DE VENCIMIENTOS INFORMATIVOS          */}
             {/* ========================================================================= */}
-            {!cargando && subPestana === 'vencimientos' && (
+            {!cargando && !errorLectura && subPestana === 'vencimientos' && (
                 <div className="space-y-6">
                     {/* Tarjetas Resumen de Urgencia (Filtros Interactivos 4 Columnas Armónicas) */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">

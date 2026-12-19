@@ -422,7 +422,8 @@ async function actualizarPermisoFiscalUsuario(adminId, usuarioObjetivoId, habili
     if (!Number.isFinite(idNum) || idNum <= 0) {
         throw new Error('ID de usuario inválido.');
     }
-    await actualizarUsuario('puede_registrar_respaldo_fiscal', habilitado ? 1 : 0, idNum);
+    await actualizarUsuario('puede_registrar_respaldo_fiscal', habilitado ? 1 : 0, idNum,
+        ejecutor.id, habilitado ? 'permiso_fiscal_habilitado' : 'permiso_fiscal_deshabilitado');
     return true;
 }
 
@@ -489,7 +490,11 @@ async function crearUsuarioConPermiso(adminId, nuevoNombre, pin, nuevoRol) {
         }
         throw new Error(`Permiso denegado: tu rol (${ejecutor.rol}) solo puede crear usuarios de rango estrictamente inferior.`);
     }
-    return await crearUsuario(nuevoNombre, pin, rolNormalizado);
+    return enTransaccion(async () => {
+        const id = await crearUsuario(nuevoNombre, pin, rolNormalizado);
+        await registrarCambioUsuario(ejecutor.id, id, 'alta_usuario');
+        return id;
+    });
 }
 
 async function borrarUsuarioConPermiso(adminId, usuarioABorrarId) {
@@ -507,16 +512,36 @@ async function borrarUsuarioConPermiso(adminId, usuarioABorrarId) {
     if (NIVEL_ROL[ejecutor.rol] <= NIVEL_ROL[objetivo.rol]) {
         throw new Error(`Jerarquía insuficiente: como ${ejecutor.rol} no puedes borrar a un usuario de tu mismo rango (${objetivo.rol}) o superior.`);
     }
-    const res = await actualizarUsuario('activo', 0, usuarioABorrarId);
-    return res.changes > 0;
+    await actualizarUsuario('activo', 0, objetivo.id, ejecutor.id, 'baja_usuario');
+    return true;
 }
 
-async function actualizarUsuario(campo, valor, id) {
+// Solo se invoca dentro de la transacción que hizo el cambio. No guardar
+// instantáneas de usuarios, ni siquiera al cambiar una credencial.
+async function registrarCambioUsuario(actorId, id, evento) {
+    await runQuery(
+        `INSERT INTO eventos_auditoria (entidad, entidad_id, evento, actor_id)
+         VALUES ('usuarios', $1, $2, $3)`, [id, evento, actorId]
+    );
+}
+
+async function actualizarUsuario(campo, valor, id, actorId, evento, hashAnterior = null) {
     const tenant = obtenerTenantId();
-    return enTransaccion(() => runQuery(
-        `UPDATE usuarios SET ${campo} = $1 WHERE id = $2 AND tenant_id = $3`,
-        [valor, id, tenant]
-    ));
+    return enTransaccion(async () => {
+        const actual = await getQuery(
+            `SELECT ${campo} AS valor FROM usuarios
+             WHERE id = $1 AND tenant_id = $2 AND activo = 1 FOR NO KEY UPDATE`, [id, tenant]
+        );
+        // El permiso fiscal conserva su respuesta neutra para un ID ajeno.
+        if (!actual && campo === 'puede_registrar_respaldo_fiscal') return;
+        if (!actual) throw new Error('El usuario no existe o ya está inactivo.');
+        if (campo === 'pin_o_password' && actual.valor !== hashAnterior) {
+            throw new Error('La credencial cambió durante la operación. Vuelve a intentarlo.');
+        }
+        if (actual.valor === valor) return;
+        await runQuery(`UPDATE usuarios SET ${campo} = $1 WHERE id = $2 AND tenant_id = $3`, [valor, id, tenant]);
+        await registrarCambioUsuario(actorId, id, evento);
+    });
 }
 
 async function cambiarPasswordConPermiso(ejecutorId, usuarioObjetivoId, nuevoPin, pinActual = null) {
@@ -534,16 +559,19 @@ async function cambiarPasswordConPermiso(ejecutorId, usuarioObjetivoId, nuevoPin
         throw new Error('Usuario ejecutor no válido.');
     }
 
-    const objetivo = await obtenerUsuarioPorId(usuarioObjetivoId);
+    const propia = Number(ejecutorId) === Number(usuarioObjetivoId);
+    const objetivo = propia ? ejecutor : await getQuery(
+        `SELECT id, rol, pin_o_password FROM usuarios
+         WHERE id = $1 AND activo = 1 AND tenant_id = $2`, [usuarioObjetivoId, tenant]
+    );
     if (!objetivo) {
         throw new Error('Usuario objetivo no encontrado.');
     }
 
     const nuevoPinValido = validarPoliticaPin(nuevoPin, objetivo.rol);
-    const nuevoHash = await bcrypt.hash(nuevoPinValido, BCRYPT_ROUNDS);
 
     // Caso 1: El usuario cambia su propia contraseña/PIN (pinActual es OBLIGATORIO)
-    if (Number(ejecutorId) === Number(usuarioObjetivoId)) {
+    if (propia) {
         if (pinActual === null || pinActual === undefined || String(pinActual).trim() === '') {
             throw new Error('Debes ingresar tu contraseña / PIN actual para cambiar tu propia clave.');
         }
@@ -551,20 +579,18 @@ async function cambiarPasswordConPermiso(ejecutorId, usuarioObjetivoId, nuevoPin
         if (!coincide) {
             throw new Error('Tu contraseña / PIN actual es incorrecto.');
         }
-        await actualizarUsuario('pin_o_password', nuevoHash, usuarioObjetivoId);
-        return true;
-    }
-
-    // Caso 2: Cambiar la contraseña/PIN a otro usuario (requiere ser superior jerárquico)
-    if (!esRolAdministrativo(ejecutor.rol)) {
+    } else if (!esRolAdministrativo(ejecutor.rol)) {
         throw new Error('Permiso denegado: un cajero no puede cambiar la contraseña de otros usuarios.');
-    }
-
-    if (NIVEL_ROL[ejecutor.rol] <= NIVEL_ROL[objetivo.rol]) {
+    } else if (NIVEL_ROL[ejecutor.rol] <= NIVEL_ROL[objetivo.rol]) {
         throw new Error(`Jerarquía insuficiente: un ${ejecutor.rol} no puede cambiar la contraseña de otro ${objetivo.rol} ni de un superior.`);
     }
 
-    await actualizarUsuario('pin_o_password', nuevoHash, usuarioObjetivoId);
+    // Comparar fuera del bloqueo. Repetir la misma clave no genera otro
+    // hash con sal distinta ni invalida de nuevo el PIN de aprobación.
+    const anterior = objetivo.pin_o_password;
+    const nuevoHash = await compararPassword(nuevoPinValido, anterior)
+        ? anterior : await bcrypt.hash(nuevoPinValido, BCRYPT_ROUNDS);
+    await actualizarUsuario('pin_o_password', nuevoHash, objetivo.id, ejecutor.id, 'cambio_credencial', anterior);
     return true;
 }
 
