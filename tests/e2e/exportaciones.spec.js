@@ -31,6 +31,27 @@ test('I · Excel, CSV y PDF descargan datos representativos del turno cerrado', 
   await iniciarAdmin(paginaAdmin, 'propietario', '/admin/exportacion');
   await expect(paginaAdmin.getByRole('heading', { name: 'Centro de Exportación de Reportes' })).toBeVisible();
 
+  // Un valor con separadores debe viajar como un único filtro en los tres enlaces.
+  const operador = paginaAdmin.getByTitle('Filtrar por operador');
+  const valor = 'A&B + C#1';
+  await operador.evaluate((select, id) => select.add(new Option('Operador de prueba', id)), valor);
+  await operador.selectOption(valor);
+  await paginaAdmin.getByLabel('Margen objetivo (%)').fill('0');
+  for (const [formato, name] of [
+    ['xlsx', 'Descargar Excel Contable (.xlsx)'],
+    ['csv', 'Descargar CSV Contable'],
+    ['csv_meta', 'Descargar metadatos del CSV (.json)'],
+  ]) {
+    const enlace = paginaAdmin.getByRole('link', { name, exact: true });
+    const url = new URL(await enlace.getAttribute('href'), paginaAdmin.url());
+    expect(url.pathname).toBe('/api/reportes');
+    expect(url.hash).toBe('');
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      formato, usuarioId: valor, ...(formato === 'xlsx' ? { margen: '0' } : {}),
+    });
+  }
+  await paginaAdmin.getByRole('button', { name: 'Limpiar Filtros' }).click();
+
   const excel = await descargar(paginaAdmin,
     paginaAdmin.getByRole('link', { name: 'Descargar Excel Contable (.xlsx)', exact: true }),
     'reporte_contable_completo.xlsx');

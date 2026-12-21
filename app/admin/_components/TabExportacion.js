@@ -58,18 +58,25 @@ export default function TabExportacion({
         };
     }, []);
 
+    function urlReporte(formato) {
+        const params = new URLSearchParams();
+        params.set('formato', formato);
+        if (formato === 'xlsx') {
+            if (margen === null) return undefined;
+            params.set('margen', String(margen));
+        }
+        if (filtroExportDesde) params.set('desde', filtroExportDesde);
+        if (filtroExportHasta) params.set('hasta', filtroExportHasta);
+        if (filtroExportUsuarioId) params.set('usuarioId', filtroExportUsuarioId);
+        if (filtroExportCajaFisicaId) params.set('cajaFisicaId', filtroExportCajaFisicaId);
+        return `/api/reportes?${params.toString()}`;
+    }
+
     const handleDescargarRCV = async (formato, extension) => {
         try {
             setCargandoFormato(formato);
             setPendientesRCV([]);
-            const params = new URLSearchParams();
-            params.set('formato', formato);
-            if (filtroExportDesde) params.set('desde', filtroExportDesde);
-            if (filtroExportHasta) params.set('hasta', filtroExportHasta);
-            if (filtroExportUsuarioId) params.set('usuarioId', filtroExportUsuarioId);
-            if (filtroExportCajaFisicaId) params.set('cajaFisicaId', filtroExportCajaFisicaId);
-
-            const res = await fetch(`/api/reportes?${params.toString()}`);
+            const res = await fetch(urlReporte(formato));
             if (!res.ok) {
                 const errData = await res.json().catch(() => ({}));
                 setPendientesRCV(errData.pendientes || []);
@@ -276,7 +283,7 @@ export default function TabExportacion({
                     </div>
                     <a
                         aria-disabled={margen === null}
-                        href={margen === null ? undefined : `/api/reportes?formato=xlsx&margen=${margen}${filtroExportDesde ? `&desde=${filtroExportDesde}` : ''}${filtroExportHasta ? `&hasta=${filtroExportHasta}` : ''}${filtroExportUsuarioId ? `&usuarioId=${filtroExportUsuarioId}` : ''}${filtroExportCajaFisicaId ? `&cajaFisicaId=${filtroExportCajaFisicaId}` : ''}`}
+                        href={urlReporte('xlsx')}
                         className="w-full text-center py-2.5 px-4 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm shadow transition-colors flex items-center justify-center gap-2"
                     >
                         <FileSpreadsheet className="w-4 h-4" />
@@ -372,14 +379,14 @@ export default function TabExportacion({
                         </ul>
                     </div>
                     <a
-                        href={`/api/reportes?formato=csv${filtroExportDesde ? `&desde=${filtroExportDesde}` : ''}${filtroExportHasta ? `&hasta=${filtroExportHasta}` : ''}${filtroExportUsuarioId ? `&usuarioId=${filtroExportUsuarioId}` : ''}${filtroExportCajaFisicaId ? `&cajaFisicaId=${filtroExportCajaFisicaId}` : ''}`}
+                        href={urlReporte('csv')}
                         className="w-full text-center py-2.5 px-4 rounded-md bg-sky-600 hover:bg-sky-700 text-white font-bold text-sm shadow transition-colors flex items-center justify-center gap-2"
                     >
                         <FileDown className="w-4 h-4" />
                         <span>Descargar CSV Contable</span>
                     </a>
                     <a
-                        href={`/api/reportes?formato=csv_meta${filtroExportDesde ? `&desde=${filtroExportDesde}` : ''}${filtroExportHasta ? `&hasta=${filtroExportHasta}` : ''}${filtroExportUsuarioId ? `&usuarioId=${filtroExportUsuarioId}` : ''}${filtroExportCajaFisicaId ? `&cajaFisicaId=${filtroExportCajaFisicaId}` : ''}`}
+                        href={urlReporte('csv_meta')}
                         className="text-center text-sm text-sky-700 underline"
                     >Descargar metadatos del CSV (.json)</a>
                 </section>
