@@ -92,12 +92,17 @@ bash deploy/aws-dev.sh up --version "$(node -p 'require("./package.json").versio
 bash deploy/aws-dev.sh backup --all
 ```
 
-La opción `--all` incluye los tenants activos, suspendidos y aquellos que ya
-tienen una versión del esquema operativo registrada. Un tenant sin base o con
-una conexión incorrecta produce un error identificado por slug. Los demás
-tenants se siguen procesando. El resumen indica cuántos fallaron y ECS devuelve
-un código distinto de cero si hay algún error. Para el caso conocido deben
-aparecer resultados `ok` de `cafeteria` y `verificacion-rds`.
+La opción `--all` incluye los negocios activos, suspendidos y los que tienen
+`schema_version > 0`. Solo se excluye de ese conjunto un negocio archivado
+cuya base ya no figura en `pg_catalog.pg_database` del clúster de control.
+Esta comprobación presupone que las bases operativas comparten ese clúster.
+El registro histórico se conserva. Una base archivada con versión registrada
+que aún existe sigue requiriendo respaldo.
+
+Si falta una base activa o suspendida, o falla la conexión a una base incluida,
+el script registra el error por slug y continúa con las demás. Comprueba que
+cada negocio incluido tenga un resultado `ok`. ECS devuelve un código distinto
+de cero si hay algún fallo o si el inventario está vacío.
 
 Cada ejecución comparte un identificador UTC con UUID. Las claves tienen la
 forma `<slug>/caja-backup-<slug>-<ejecución>.dump`. Se usa `pg_dump` en
@@ -111,14 +116,14 @@ Una subida individual admite dumps de hasta 5 GiB.
 copia y `MAX_BACKUPS_LOCAL` limita la cantidad por tenant en `BACKUP_DIR`.
 El almacenamiento de la tarea ECS es efímero.
 
-Para cotejar los objetos de la ejecución, usa las claves y versiones del log.
+Para cotejar los objetos, repite la consulta por cada slug con resultado
+`ok` y compara las claves y versiones con el log de la ejecución.
 
 ```bash
 bucket=programa-cajas-dev-tenant-backups-195920580707
-for tenant in cafeteria verificacion-rds; do
-  aws s3api list-object-versions --bucket "$bucket" --prefix "$tenant/" \
-    --query 'Versions[].[Key,VersionId,LastModified,Size]' --output table
-done
+read -r -p 'Slug del negocio respaldado: ' tenant
+aws s3api list-object-versions --bucket "$bucket" --prefix "$tenant/" \
+  --query 'Versions[].[Key,VersionId,LastModified,Size]' --output table
 ```
 
 ## Ensayo aislado de restauración

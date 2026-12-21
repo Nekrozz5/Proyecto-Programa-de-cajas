@@ -1,7 +1,7 @@
 const { obtenerPool, cerrarPoolsPostgres, obtenerSslDesdeEntorno } = require('../database/postgres');
 const { ejecutarMigracionesEnPool } = require('../database/migraciones-tenant');
 const { configurarResolverSecretsManagerDesdeEntorno } = require('../server/tenancy/aws-secrets-manager');
-const { obtenerPoolTenant, validarSlug } = require('../server/tenancy/tenant-registry');
+const { listarTenantsParaMantenimiento, obtenerPoolTenant, validarSlug } = require('../server/tenancy/tenant-registry');
 
 function masterUrl(database) {
     const host = process.env.RDS_MASTER_HOST;
@@ -89,13 +89,7 @@ async function main() {
     }
     if (!configurarResolverSecretsManagerDesdeEntorno()) throw new Error('El proveedor de secretos AWS no está activo.');
     const control = obtenerPool(process.env.CONTROL_DATABASE_URL);
-    const { rows: tenants } = await control.query(`
-        SELECT tenant_id, slug, database_name, database_secret_ref, estado, schema_version, ultimo_backup_exitoso
-        FROM control_tenants
-        WHERE (estado IN ('activo', 'suspendido') OR schema_version > 0)
-          AND ($1::text = '--all' OR slug = $1)
-        ORDER BY slug
-    `, [selector === '--all' ? selector : validarSlug(selector)]);
+    const tenants = await listarTenantsParaMantenimiento(selector);
     if (!tenants.length) throw new Error('No se encontraron negocios registrados para migrar.');
     for (const tenant of tenants) {
         const version = await migrarTenant(tenant, respaldoDesde);

@@ -82,8 +82,11 @@ Secrets Manager. La URL debe apuntar a la misma base que el secreto del tenant
 y usar el rol que posee los objetos. El comando `npm run bootstrap:tenant -- <slug>`
 aplica las migraciones con ese rol y valida también la conexión de aplicación.
 
-`migrate --all` primero respalda en S3 todas las bases registradas (incluidas
-las suspendidas o con versión previa). Si falla un respaldo, no migra ninguna.
+`migrate --all` primero respalda en S3 las bases de negocios activos,
+suspendidos o con versión previa. El respaldo y la migración usan el mismo
+[criterio de selección](RESPALDOS_S3.md#ejecutar-y-comprobar-los-respaldos).
+Se omiten los negocios archivados cuya base ya no existe en el clúster.
+Si falla un respaldo o el inventario está vacío, no migra ninguna base.
 Después, una tarea ECS recorre el mismo registro, exige un respaldo confirmado
 en esta ejecución y aplica las migraciones pendientes a cada base. Comprueba
 el historial de esquema y los permisos de la aplicación antes de actualizar

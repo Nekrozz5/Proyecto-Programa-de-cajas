@@ -118,6 +118,24 @@ async function listarTenantsActivos() {
     return rows;
 }
 
+// El aprovisionamiento crea las bases en el mismo clúster que control.
+// Solo el estado archivado permite interpretar una base ausente como retirada.
+async function listarTenantsParaMantenimiento(selector) {
+    const slug = selector === '--all' ? null : validarSlug(selector);
+    const { rows } = await obtenerPoolControl().query(`
+        SELECT t.tenant_id, t.slug, t.database_name, t.database_secret_ref,
+               t.estado, t.schema_version, t.ultimo_backup_exitoso
+        FROM public.control_tenants AS t
+        WHERE (t.estado IN ('activo', 'suspendido') OR t.schema_version > 0)
+          AND ($1::text IS NULL OR t.slug = $1)
+          AND (t.estado <> 'archivado' OR EXISTS (
+              SELECT 1 FROM pg_catalog.pg_database AS d WHERE d.datname = t.database_name
+          ))
+        ORDER BY t.slug
+    `, [slug]);
+    return rows;
+}
+
 async function obtenerPoolTenant(tenant) {
     if (!tenant || !tenant.tenant_id) throw new Error('Contexto de tenant requerido.');
     return obtenerPool(await obtenerTenantDatabaseUrl(tenant));
@@ -131,6 +149,7 @@ module.exports = {
     obtenerTenantPorId,
     obtenerTenantPorSlug,
     listarTenantsActivos,
+    listarTenantsParaMantenimiento,
     obtenerPoolTenant,
     validarSlug
 };
