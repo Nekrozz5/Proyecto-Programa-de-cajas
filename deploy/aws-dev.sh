@@ -510,8 +510,9 @@ down [--yes]              Elimina el stack ECS y detiene RDS.
 status                    Muestra la versión, RDS, ECS y el ALB.
 logs [minutos]            Muestra los logs recientes (15 minutos por defecto).
 bootstrap [slug] [nombre] Crea un tenant mediante una tarea puntual de ECS.
-migrate [slug|--all]       Respalda todas las bases y aplica el esquema común a un negocio o a todos.
+migrate [slug|--all]       Ejecuta backup --all y aplica el esquema a un negocio o a todos.
 backup [slug|--all]       Respalda uno o todos los tenants en S3 mediante ECS.
+                          Con --all se omiten los negocios archivados cuya base ya no existe.
 backup-storage <acción>  Consulta, compara, adopta o despliega el stack S3 (status|diff|adopt|deploy).
 backup-audit <acción>    Sintetiza o revisa el trail de backups sin desplegar (synth|status|diff).
 backup-restore <clave> <VersionId> v9|v10 --apply   Ensaya la restauración aislada mediante ECS.

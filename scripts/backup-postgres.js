@@ -6,7 +6,9 @@ const { basename, resolve, join } = require('node:path');
 const { PutObjectCommand, S3Client } = require('@aws-sdk/client-s3');
 const { Client } = require('pg');
 const { obtenerPool, cerrarPoolsPostgres } = require('../database/postgres');
-const { obtenerPoolTenant, obtenerTenantPorSlug, validarSlug } = require('../server/tenancy/tenant-registry');
+const {
+    listarTenantsParaMantenimiento, obtenerPoolTenant, obtenerTenantPorSlug, validarSlug
+} = require('../server/tenancy/tenant-registry');
 const { configurarResolverSecretsManagerDesdeEntorno } = require('../server/tenancy/aws-secrets-manager');
 
 class ErrorBackup extends Error {}
@@ -233,12 +235,7 @@ async function ejecutarRespaldos(argumento) {
     }
     const ejecucion = nuevaEjecucion();
     const tenants = todos
-        ? (await obtenerPool(process.env.CONTROL_DATABASE_URL).query(`
-            SELECT tenant_id, slug, database_name, database_secret_ref
-            FROM public.control_tenants
-            WHERE estado IN ('activo', 'suspendido') OR schema_version > 0
-            ORDER BY slug
-        `)).rows
+        ? await listarTenantsParaMantenimiento(argumento)
         : [await buscarTenant(validarSlug(argumento))];
     if (!tenants.length) throw new ErrorBackup('El registro no contiene bases operativas para respaldar.');
 
