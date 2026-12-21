@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
-const { conBasesPostgres, contextoOperativo } = require('../postgres-fixture');
+const { conBasesPostgres, simularPeticionAccion, contextoOperativo } = require('../postgres-fixture');
 const { VERSION_VIGENTE, verificarHistorial } = require('../fixtures/migrations');
 const { ejecutarMigracionesEnPool, crearEsquemaDePrueba } = require('../../database/migraciones-tenant');
 const { ejecutarConContextoTenant, getQuery, runQuery } = require('../../server/repositories/db');
@@ -270,18 +270,14 @@ test('conteo móvil por acción valida cookie, rol, autor y revocación antes de
     const { ejecutarMigracionesControl } = require('../../database/migraciones-control');
     const { crearTenant } = require('../../server/tenancy/tenant-registry');
     const { crearTokenSesion, revocarSesionesAdministrativas } = require('../../server/lib/sesion');
-    const headers = require('next/headers');
-    const original = headers.cookies;
     const entorno = ['TENANCY_MODE', 'SESSION_SECRET'].map(k => [k, process.env[k]]);
-    let token;
+    const solicitar = simularPeticionAccion(t, 'tienda');
     t.after(() => {
-        headers.cookies = original;
         for (const [k, v] of entorno) {
             if (v === undefined) delete process.env[k];
             else process.env[k] = v;
         }
     });
-    headers.cookies = async () => ({ get: nombre => nombre === 'pos_session' && token ? { value: token } : undefined });
     await conBasesPostgres(['control', 'tienda'], async ({ tienda }, plan) => {
         Object.assign(process.env, {
             CONTROL_DATABASE_URL: plan.control.url, TENANCY_MODE: 'AWS_MULTI_TENANT',
@@ -301,9 +297,9 @@ test('conteo móvil por acción valida cookie, rol, autor y revocación antes de
         });
         const sesionId = randomUUID();
         assert.equal((await acciones.obtenerConteoAction()).status, 401);
-        token = await crearTokenSesion({ ...caja, nombre: 'Caja', deviceId: 1 });
+        solicitar('tienda', await crearTokenSesion({ ...caja, nombre: 'Caja', deviceId: 1 }));
         assert.equal((await acciones.iniciarConteoAction({ sesionId })).status, 403);
-        token = await crearTokenSesion({ ...admin, nombre: 'Admin' });
+        solicitar('tienda', await crearTokenSesion({ ...admin, nombre: 'Admin' }));
         const inicio = await acciones.iniciarConteoAction({ sesionId });
         assert.equal(inicio.ok, true, inicio.error);
         assert.equal(inicio.data.conteo.iniciadoPor, String(admin.id));

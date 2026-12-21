@@ -1,6 +1,7 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { TIPOS_KARDEX } from '../../../lib/kardex';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
@@ -26,6 +27,7 @@ import {
     comprarInsumoAction,
     mermaInsumoAction,
     ajustarStockPorConteoAction,
+    consultarKardexAction,
     verificarIntegridadKardexAction
 } from '../../../server/actions/inventario.actions';
 import { OPCIONES_UNIDADES_MEDIDA } from './TabCatalogo';
@@ -38,6 +40,45 @@ import Precios from './Precios';
 import Intermedios, { VerElaboracion } from './Intermedios';
 
 const empaqueInicial = { modo: 'base', presentacionId: '', nombre: '', factor: '', envases: '', cantidadBaseReal: '' };
+
+const filtrosIniciales = { tipo: '', insumoId: '', desde: '', hasta: '' };
+
+function useHistorialKardex(inicial, visible) {
+    const [consulta, setConsulta] = useState({ filtros: filtrosIniciales, cursores: [] });
+    const [respuesta, setRespuesta] = useState(null);
+    const { filtros, cursores } = consulta;
+    const primeraSinFiltros = !cursores.length && !Object.values(filtros).some(Boolean);
+    const intervaloInvalido = filtros.desde && filtros.hasta && filtros.desde > filtros.hasta;
+
+    useEffect(() => {
+        if (!visible || primeraSinFiltros || intervaloInvalido) return;
+        let vigente = true;
+        async function buscar() {
+            try {
+                const res = await consultarKardexAction({ ...consulta.filtros, antesDeId: consulta.cursores.at(-1) });
+                if (vigente) setRespuesta({ consulta, inicial, ...res });
+            } catch {
+                if (vigente) setRespuesta({ consulta, inicial, error: 'No se pudo cargar el historial.' });
+            }
+        }
+        buscar();
+        return () => { vigente = false; };
+    }, [visible, primeraSinFiltros, intervaloInvalido, consulta, inicial]);
+
+    // Una recarga de inventario invalida también la página filtrada.
+    const actual = respuesta?.consulta === consulta && respuesta.inicial === inicial ? respuesta : null;
+    const pagina = primeraSinFiltros ? inicial : actual?.data;
+    const filas = pagina?.kardexInsumos ?? [];
+    const error = intervaloInvalido ? 'La fecha inicial debe ser anterior o igual a la final.' : actual?.error;
+    return {
+        filtros, filas, error, cargando: !error && !pagina,
+        numero: cursores.length + 1, hayMas: pagina?.hayMas,
+        filtrar: cambio => setConsulta({ filtros: { ...filtros, ...cambio }, cursores: [] }),
+        anterior: () => setConsulta({ filtros, cursores: cursores.slice(0, -1) }),
+        siguiente: () => setConsulta({ filtros, cursores: [...cursores, filas.at(-1).id] }),
+        reintentar: intervaloInvalido ? null : () => setConsulta({ ...consulta })
+    };
+}
 
 function cantidadBaseVista(base, empaque, presentaciones) {
     if (empaque.modo === 'base') return Number(base);
@@ -227,9 +268,8 @@ export default function TabKardex({
     // Barra colapsable del Kardex (oculto por defecto)
     const [mostrarKardex, setMostrarKardex] = useState(false);
 
-    // Resumen de movimientos de Kardex
-    const totalMovsInsumos = (datos?.kardexDetallado?.kardexInsumos || []).length;
-    const totalMovimientosKardex = totalMovsInsumos;
+    const historial = useHistorialKardex(datos?.kardexDetallado, mostrarKardex);
+    const { filtros, filtrar } = historial;
 
     // Filtro y Paginación de Insumos
     const listaInsumosCompleta = datos?.prediccionInsumos || [];
@@ -981,13 +1021,13 @@ export default function TabKardex({
                                     Historial y Auditoría de Kardex (NIC 2)
                                 </h3>
                                 <Badge variant="outline" className="text-[11px] font-semibold bg-white text-slate-700 border-slate-300">
-                                    {totalMovimientosKardex} movs. registrados
+                                    {historial.filas.length} movs. en esta página
                                 </Badge>
                             </div>
                             <p className="text-xs text-slate-500 m-0 mt-0.5">
                                 {mostrarKardex
                                     ? 'Haz clic para contraer y ocultar las tablas del Kardex y la auditoría'
-                                    : 'Haz clic aquí para desplegar las tablas cronológicas (productos e insumos) y la verificación de integridad'}
+                                    : 'Consulta las compras y otros movimientos por insumo y fecha, o verifica la integridad del inventario.'}
                             </p>
                         </div>
                     </div>
@@ -1067,20 +1107,67 @@ export default function TabKardex({
                         </section>
 
                         {/* TABLA KARDEX CRONOLÓGICO DE INSUMOS */}
-                        <section className="bg-white p-5 rounded-lg border border-slate-200 shadow-sm flex flex-col gap-3">
-                            <h3 className="text-lg font-bold text-slate-900 m-0 flex items-center gap-2">
+                        <section aria-labelledby="titulo-kardex-insumos" className="bg-white p-5 rounded-lg border border-slate-200 shadow-sm flex flex-col gap-3">
+                            <h3 id="titulo-kardex-insumos" className="text-lg font-bold text-slate-900 m-0 flex items-center gap-2">
                                 <Layers className="w-5 h-5 text-slate-700" />
                                 <span>Kardex Cronológico de Materiales e Insumos</span>
                             </h3>
-                            {(datos?.kardexDetallado?.kardexInsumos || []).length === 0 ? (
-                                <p className="text-slate-500 text-xs">No hay movimientos de Kardex de insumos registrados.</p>
+                            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-5 xl:items-end">
+                                <label className="min-w-0 text-sm font-medium">
+                                    Tipo de movimiento
+                                    <select className="mt-1 h-10 w-full rounded-md border border-slate-300 bg-white px-2"
+                                        value={filtros.tipo} onChange={e => filtrar({ tipo: e.target.value })}>
+                                        <option value="">Todos los movimientos</option>
+                                        {Object.entries(TIPOS_KARDEX).map(([tipo, nombre]) => (
+                                            <option key={tipo} value={tipo}>{nombre}</option>
+                                        ))}
+                                    </select>
+                                </label>
+                                <label className="min-w-0 text-sm font-medium">
+                                    Insumo del Kardex
+                                    <select className="mt-1 h-10 w-full rounded-md border border-slate-300 bg-white px-2"
+                                        value={filtros.insumoId} onChange={e => filtrar({ insumoId: e.target.value })}>
+                                        <option value="">Todos los insumos</option>
+                                        {(datos?.insumos || []).map(i => <option key={i.id} value={i.id}>{i.nombre}</option>)}
+                                    </select>
+                                </label>
+                                <label className="min-w-0 text-sm font-medium">
+                                    Registro desde
+                                    <Input type="date" className="mt-1 h-10 min-w-0" value={filtros.desde}
+                                        onChange={e => filtrar({ desde: e.target.value })} />
+                                </label>
+                                <label className="min-w-0 text-sm font-medium">
+                                    Registro hasta
+                                    <Input type="date" className="mt-1 h-10 min-w-0" value={filtros.hasta}
+                                        onChange={e => filtrar({ hasta: e.target.value })} />
+                                </label>
+                                <Button type="button" variant="outline" onClick={() => filtrar(filtrosIniciales)}>
+                                    Limpiar filtros
+                                </Button>
+                            </div>
+                            {filtros.tipo === 'compra' && (
+                                <p className="text-xs text-slate-600">
+                                    Incluye las compras que luego se corrigieron. Consulta sus cambios en Reemplazos de compra.
+                                </p>
+                            )}
+                            {historial.error ? (
+                                <div role="alert" className="text-sm text-red-700">
+                                    {historial.error}
+                                    {historial.reintentar && (
+                                        <Button type="button" variant="outline" size="sm" className="ml-2" onClick={historial.reintentar}>Reintentar</Button>
+                                    )}
+                                </div>
+                            ) : historial.cargando ? (
+                                <p role="status" className="text-sm text-slate-600">Buscando movimientos…</p>
+                            ) : historial.filas.length === 0 ? (
+                                <p role="status" className="text-sm text-slate-600">No hay movimientos para estos filtros.</p>
                             ) : (
                                 <div className="overflow-x-auto max-h-80 border border-slate-200 rounded-lg">
                                     <Table className="text-xs">
                                         <TableHeader className="sticky top-0 bg-slate-50">
                                             <TableRow>
                                                 <TableHead className="font-bold text-slate-900">ID</TableHead>
-                                                <TableHead className="font-bold text-slate-900">Fecha / Hora</TableHead>
+                                                <TableHead className="font-bold text-slate-900">Fecha y hora de registro</TableHead>
                                                 <TableHead className="font-bold text-slate-900">Insumo</TableHead>
                                                 <TableHead className="font-bold text-slate-900">Tipo</TableHead>
                                                 <TableHead className="font-bold text-slate-900 text-right">Cantidad</TableHead>
@@ -1092,10 +1179,13 @@ export default function TabKardex({
                                             </TableRow>
                                         </TableHeader>
                                         <TableBody>
-                                            {(datos?.kardexDetallado?.kardexInsumos || []).map((k) => (
+                                            {historial.filas.map((k) => (
                                                 <TableRow key={k.id}>
                                                     <TableCell>#{k.id}</TableCell>
-                                                    <TableCell>{k.fecha_hora}</TableCell>
+                                                    <TableCell className="whitespace-nowrap">
+                                                        {k.fecha_hora}
+                                                        {k.fecha_factura && <div className="text-slate-600">Factura del {k.fecha_factura}</div>}
+                                                    </TableCell>
                                                     <TableCell className="font-bold">{k.item_nombre}</TableCell>
                                                     <TableCell>
                                                         {k.tipo === 'merma' ? (
@@ -1118,7 +1208,7 @@ export default function TabKardex({
                                                             <Badge variant="outline" className="bg-amber-50 text-amber-900 border-amber-300 font-bold text-[10px]">CIERRE DE CORRECCIÓN</Badge>
                                                         ) : (
                                                             <Badge variant="secondary" className="font-bold text-[10px]">
-                                                                {k.tipo.toUpperCase()}
+                                                                {(TIPOS_KARDEX[k.tipo] || k.tipo).toUpperCase()}
                                                             </Badge>
                                                         )}
                                                     </TableCell>
@@ -1157,6 +1247,15 @@ export default function TabKardex({
                                         </TableBody>
                                     </Table>
                                 </div>
+                            )}
+                            {(historial.numero > 1 || historial.hayMas) && (
+                                <nav aria-label="Páginas del Kardex" className="flex flex-wrap items-center justify-center gap-2">
+                                    <Button type="button" variant="outline" size="sm" disabled={historial.numero === 1}
+                                        onClick={historial.anterior}>Más recientes</Button>
+                                    <span className="text-sm">Página {historial.numero}</span>
+                                    <Button type="button" variant="outline" size="sm" disabled={!historial.hayMas}
+                                        onClick={historial.siguiente}>Más antiguos</Button>
+                                </nav>
                             )}
                         </section>
 

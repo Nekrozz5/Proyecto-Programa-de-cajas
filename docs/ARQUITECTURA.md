@@ -103,7 +103,7 @@ minutos. Consulta los [controles de credenciales SMTP](SEGURIDAD.md#controles-de
 
 - En `GET /api/reportes?formato=xlsx`, `server/repositories/reportes.repo.js`
   prepara datos con la conexión del tenant y `server/reportes/excel-workbook.js`
-  compone las diez hojas del Excel general.
+  compone las diez hojas base del Excel general.
 
   1. Movimientos.
   2. Arqueos de Caja.
@@ -115,6 +115,8 @@ minutos. Consulta los [controles de credenciales SMTP](SEGURIDAD.md#controles-de
   8. Historial Anulaciones.
   9. Resumen Contable.
   10. Pendientes Fiscales, con el origen del documento y sus campos faltantes.
+
+- El Excel general sin turno y el paquete mensual agregan las hojas Servicios y Costos por producto cuando hay servicios activos. El [cálculo de precios](REGLAS_NEGOCIO.md#precio-sugerido-y-punto-de-equilibrio) se comparte con el simulador. Las previsiones permanecen separadas del resultado operativo.
 
 - `rcv_compras_txt` y `rcv_compras_xlsx` exportan 22 campos por documento. Los
   pendientes bloquean esa descarga. El `paquete_mensual` reúne pagos, ventas,

@@ -25,10 +25,32 @@ function registrosExcel(hoja, primeraColumna) {
 }
 
 test('I · Excel, CSV y PDF descargan datos representativos del turno cerrado', async ({ page, paginaAdmin, turno }) => {
+  test.setTimeout(90000);
   const id = await vender(page, productos.efectivo, 'efectivo', { recibido: 50, cambio: 25 });
   await cerrarTurno(page, turno, 125);
   await iniciarAdmin(paginaAdmin, 'propietario', '/admin/exportacion');
   await expect(paginaAdmin.getByRole('heading', { name: 'Centro de Exportación de Reportes' })).toBeVisible();
+
+  // Un valor con separadores debe viajar como un único filtro en los tres enlaces.
+  const operador = paginaAdmin.getByTitle('Filtrar por operador');
+  const valor = 'A&B + C#1';
+  await operador.evaluate((select, id) => select.add(new Option('Operador de prueba', id)), valor);
+  await operador.selectOption(valor);
+  await paginaAdmin.getByLabel('Margen objetivo (%)').fill('0');
+  for (const [formato, name] of [
+    ['xlsx', 'Descargar Excel Contable (.xlsx)'],
+    ['csv', 'Descargar CSV Contable'],
+    ['csv_meta', 'Descargar metadatos del CSV (.json)'],
+  ]) {
+    const enlace = paginaAdmin.getByRole('link', { name, exact: true });
+    const url = new URL(await enlace.getAttribute('href'), paginaAdmin.url());
+    expect(url.pathname).toBe('/api/reportes');
+    expect(url.hash).toBe('');
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      formato, usuarioId: valor, ...(formato === 'xlsx' ? { margen: '0' } : {}),
+    });
+  }
+  await paginaAdmin.getByRole('button', { name: 'Limpiar Filtros' }).click();
 
   const excel = await descargar(paginaAdmin,
     paginaAdmin.getByRole('link', { name: 'Descargar Excel Contable (.xlsx)', exact: true }),
@@ -71,5 +93,28 @@ test('I · Excel, CSV y PDF descargan datos representativos del turno cerrado', 
   expect(documento).toMatch(/%%EOF\s*$/);
   for (const texto of [`Reporte Contable Turno #${turno.id}`, 'Bs 125.00', `(#${id}) Tj`, '(EFECTIVO) Tj', '(Bs 25.00) Tj']) {
     expect(documento).toContain(texto);
+  }
+  await paginaAdmin.goto('/admin/resumen');
+  const panel = paginaAdmin.getByRole('region', { name: 'Costos de servicios' });
+  await panel.getByRole('button', { name: '+ Alquiler' }).click();
+  const mes = await panel.getByLabel('Mes de servicios').inputValue();
+  await panel.getByLabel('Importe mensual (Bs)').fill('2');
+  await panel.getByRole('button', { name: 'Guardar servicio' }).click();
+  await expect(panel.getByRole('button', { name: 'Editar Alquiler' })).toBeVisible();
+  await paginaAdmin.goto('/admin/exportacion');
+  await paginaAdmin.getByLabel('Margen objetivo (%)').fill('25');
+  const general = await descargar(paginaAdmin,
+    paginaAdmin.getByRole('link', { name: 'Descargar Excel Contable (.xlsx)' }), 'reporte_contable_completo.xlsx');
+  await paginaAdmin.getByLabel('Mes', { exact: true }).fill(mes);
+  const mensual = await descargar(paginaAdmin, paginaAdmin.getByRole('button', { name: 'Descargar paquete mensual (.xlsx)' }),
+    `paquete_mensual_${mes}.xlsx`);
+  for (const archivo of [general, mensual]) {
+    const conServicios = new ExcelJS.Workbook();
+    await conServicios.xlsx.load(archivo);
+    expect(conServicios.getWorksheet('Servicios').getCell('D2').value).toBe(2);
+    expect(registrosExcel(conServicios.getWorksheet('Costos por producto'), 'Mes')[0]).toMatchObject({
+      'Servicios por unidad (Bs)': 2, 'Costo total unitario (Bs)': 4.5,
+      'Margen objetivo (%)': 25, 'Precio sugerido (Bs)': 6,
+    });
   }
 });

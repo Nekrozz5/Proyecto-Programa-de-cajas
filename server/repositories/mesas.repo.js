@@ -1,4 +1,5 @@
 const { createHash } = require('node:crypto');
+const { sedeOperacion, exigirTurno } = require('./sucursales.repo');
 const { isDeepStrictEqual } = require('node:util');
 const { exigirContextoTenant } = require('../tenancy/tenant-context');
 const { allQuery, getQuery, enTransaccion } = require('./db');
@@ -13,6 +14,7 @@ function huella(datos) {
 }
 
 async function autorizar(usuarioId, soloAdmin = false) {
+    await sedeOperacion(usuarioId ?? null, soloAdmin);
     const { tenantId } = exigirContextoTenant();
     const actor = await getQuery(
         'SELECT id, rol FROM usuarios WHERE id = $1 AND tenant_id = $2 AND activo = 1 FOR SHARE',
@@ -24,6 +26,7 @@ async function autorizar(usuarioId, soloAdmin = false) {
 }
 
 async function turnoAutorizado(actor, ref, admitirCerrada = false) {
+    await exigirTurno(ref.cajaId, actor.id);
     const caja = await getQuery(
         'SELECT usuario_id, estado, veces_reabierta FROM cajas WHERE id = $1 FOR NO KEY UPDATE', [ref.cajaId]
     );

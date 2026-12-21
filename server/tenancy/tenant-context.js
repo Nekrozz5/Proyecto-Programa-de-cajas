@@ -5,41 +5,20 @@
  * el registro central; nunca usa tenant_id enviado en JSON por el cliente.
  */
 const { obtenerTenantPorSlug } = require('./tenant-registry');
+const { ErrorEntrada, exigirEntradaNegocio, obtenerSlugDesdeHost } = require('./host-plataforma');
 const { AsyncLocalStorage } = require('async_hooks');
 
 const almacenamientoTenant = new AsyncLocalStorage();
 
-function obtenerHost(request) {
-    const host = request && request.headers && typeof request.headers.get === 'function'
-        ? request.headers.get('host')
-        : null;
-    return String(host || '').trim().toLowerCase().split(':')[0];
-}
-
-function obtenerSlugDesdeHost(host) {
-    const sufijo = String(process.env.TENANT_HOST_SUFFIX || '').trim().toLowerCase().replace(/^\.+|\.+$/g, '');
-    if (!sufijo) throw new Error('TENANT_HOST_SUFFIX no está configurado para AWS_MULTI_TENANT.');
-
-    const final = `.${sufijo}`;
-    if (!host.endsWith(final)) {
-        throw new Error('El host no pertenece al dominio multi-negocio configurado.');
-    }
-
-    const subdominio = host.slice(0, -final.length);
-    if (!subdominio || subdominio.includes('.')) {
-        throw new Error('No se pudo resolver un tenant válido desde el host.');
-    }
-    return subdominio;
-}
-
 async function obtenerContextoTenantDesdeRequest(request) {
-    if (String(process.env.TENANCY_MODE || '').trim().toUpperCase() !== 'AWS_MULTI_TENANT') {
-        throw new Error('TENANCY_MODE debe ser AWS_MULTI_TENANT.');
+    const { slug } = exigirEntradaNegocio(request);
+    let tenant;
+    try {
+        tenant = await obtenerTenantPorSlug(slug);
+    } catch {
+        throw new ErrorEntrada(503, 'Servicio no disponible.');
     }
-
-    const slug = obtenerSlugDesdeHost(obtenerHost(request));
-    const tenant = await obtenerTenantPorSlug(slug);
-    if (!tenant) throw new Error('Negocio no encontrado o inactivo.');
+    if (!tenant) throw new ErrorEntrada(404, 'Negocio no encontrado o inactivo.');
     return { tenantId: tenant.tenant_id, tenant };
 }
 

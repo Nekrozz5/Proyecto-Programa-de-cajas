@@ -2,6 +2,7 @@
 
 import { revalidatePath } from 'next/cache';
 import { ejecutarAction } from './_wrapper';
+import planes from '../repositories/planes.repo.js';
 import {
     abrirCaja,
     cerrarCaja,
@@ -17,6 +18,7 @@ const ROLES_ADMIN = ['admin', 'propietario', 'developer'];
  */
 export async function abrirTurnoAction(datos) {
     return ejecutarAction(ROLES_OPERADORES, async (usuario) => {
+        await planes.exigirAperturaLocal();
         const id = await abrirCaja(
             usuario.id,
             datos.montoInicial,

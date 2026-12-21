@@ -49,7 +49,13 @@ async function manejarMutacion(request) {
             );
         }
 
-        const body = await request.json().catch(() => ({}));
+        const body = await request.json().catch(() => null);
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+            return NextResponse.json(
+                { ok: false, error: 'La configuración debe enviarse como un objeto JSON.' },
+                { status: 400, headers: HEADERS_SIN_CACHE }
+            );
+        }
         const datos = body.config && typeof body.config === 'object' ? { ...body, ...body.config } : body;
 
         // Comprobar si la mutación incluye habilita_delivery o habilitaDelivery

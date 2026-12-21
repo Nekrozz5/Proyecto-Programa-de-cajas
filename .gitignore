@@ -34,6 +34,8 @@ data/
 !.env.production.example
 
 # Reportes generados y exportaciones locales
+/facturas fabri/
+/docs/pedidosya-privado/
 *.xlsx
 *.csv
 *.pdf

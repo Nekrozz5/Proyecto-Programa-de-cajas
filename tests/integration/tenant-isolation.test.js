@@ -6,7 +6,10 @@ const { setTimeout: esperar } = require('node:timers/promises');
 const { conBasesPostgres } = require('../postgres-fixture');
 const { ejecutarMigracionesControl } = require('../../database/migraciones-control');
 const { ejecutarMigracionesEnPool } = require('../../database/migraciones-tenant');
-const { crearTenant } = require('../../server/tenancy/tenant-registry');
+const { crearTenant, configurarResolverSecretoTenant } = require('../../server/tenancy/tenant-registry');
+const { exigirContextoTenant } = require('../../server/tenancy/tenant-context');
+const { ejecutarAction } = require('../../server/actions/_wrapper');
+const { obtenerUsuarioSesion, exigirUsuarioSesionAction } = require('../../server/lib/sesion');
 
 const {
     verificarPruebaDispositivo,
@@ -216,4 +219,73 @@ prueba('9. bloquear una cuenta no bloquea el mismo ID de usuario en otro tenant'
     }
     await assert.rejects(verificarUsuarioEnTenant(pool, TENANT_A, 'cajera', PIN_A), /exceso de intentos fallidos/);
     assert.equal((await verificarUsuarioEnTenant(poolB, TENANT_B, 'cajera', PIN_B)).tenantId, TENANT_B);
+});
+
+test('15.01 · comparar Host y sesión antes de resolver un secreto o abrir una base de negocio', async (t) => {
+    const previo = process.env;
+    process.env = {
+        ...previo, NODE_ENV: 'test', TENANCY_MODE: 'AWS_MULTI_TENANT', TENANT_HOST_SUFFIX: 'localhost',
+        PORT: '3000', POS_E2E_BOUND_PORT: '3000', PANEL_HABILITADO: 'true',
+        PANEL_ORIGEN: 'http://panel.localhost:3000', SESSION_SECRET: crypto.randomBytes(32).toString('hex')
+    };
+    t.after(() => {
+        configurarResolverSecretoTenant(null);
+        process.env = previo;
+    });
+    await conBasesPostgres(['control', 'a', 'b'], async (pools, plan) => {
+        process.env.CONTROL_DATABASE_URL = plan.control.url;
+        await ejecutarMigracionesControl();
+        const resoluciones = [];
+        configurarResolverSecretoTenant(async (slug) => {
+            resoluciones.push(slug);
+            return plan[slug].url;
+        });
+        const negocios = {};
+        for (const slug of ['a', 'b']) {
+            const { tenant_id: tenantId } = await crearTenant({
+                slug, nombre: slug, databaseName: plan[slug].base, databaseSecretRef: slug
+            });
+            await ejecutarMigracionesEnPool(pools[slug]);
+            const rol = 'propietario';
+            const id = Number(await crearUsuarioEnTenant(pools[slug], tenantId, 'Titular', 'titular',
+                `A1${crypto.randomBytes(16).toString('hex')}`, rol));
+            const token = await crearTokenSesion({ id, nombre: 'Titular', rol, tenantId });
+            negocios[slug] = { tenantId, id, token };
+        }
+        assert.equal(negocios.a.id, negocios.b.id);
+        assert.notEqual(negocios.a.tenantId, negocios.b.tenantId);
+        let headers;
+        t.mock.method(require('next/headers'), 'headers', async () => headers);
+        const accion = t.mock.fn(() => exigirContextoTenant().tenantId);
+        for (const [propio, hermano] of [['a', 'b'], ['b', 'a']]) {
+            const { tenantId, token } = negocios[propio];
+            for (const [destino, origen, status] of [
+                ['panel', 'panel', 404], [hermano, hermano, 401], [propio, hermano, 403],
+                [propio, 'panel', 403], [propio, null, 403], [propio, propio, 200]
+            ]) {
+                const host = `${destino}.localhost:3000`;
+                headers = new Headers({ host, cookie: `pos_session=${token}` });
+                if (origen) headers.set('origin', `http://${origen}.localhost:3000`);
+                resoluciones.length = 0;
+                const antes = accion.mock.callCount();
+                const resultado = await ejecutarAction(['propietario'], accion);
+                const peticion = { method: 'POST', headers };
+                if (status === 200) {
+                    assert.equal(resultado.data, tenantId);
+                    assert.equal((await obtenerUsuarioSesion(peticion)).tenantId, tenantId);
+                    assert.equal((await exigirUsuarioSesionAction()).tenantId, tenantId);
+                    assert.deepEqual(resoluciones, [propio, propio, propio]);
+                    continue;
+                }
+                assert.equal(resultado.ok, false);
+                assert.equal(resultado.data, null);
+                assert.equal(resultado.status, status);
+                assert.equal(accion.mock.callCount(), antes);
+                await assert.rejects(exigirUsuarioSesionAction(), { status });
+                if (status === 401) assert.equal(await obtenerUsuarioSesion(peticion), null);
+                else await assert.rejects(obtenerUsuarioSesion(peticion), { status });
+                assert.deepEqual(resoluciones, []);
+            }
+        }
+    });
 });

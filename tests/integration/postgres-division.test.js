@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
-const { conBasesPostgres, contextoOperativo } = require('../postgres-fixture');
+const { conBasesPostgres, simularPeticionAccion, contextoOperativo } = require('../postgres-fixture');
 const { prepararVersion, actualizar, verificarHistorial } = require('../fixtures/migrations');
 const { ejecutarMigracionesEnPool } = require('../../database/migraciones-tenant');
 const { ejecutarMigracionesControl } = require('../../database/migraciones-control');
@@ -261,16 +261,12 @@ test('v17 a v18 conserva cuentas existentes y revierte una instalación incomple
         assert.equal(venta.montoTotal, 33.33);
     }));
 
-test('las acciones resuelven usuario y negocio con cookie simulada, sesión y registro PostgreSQL', opciones, () =>
+test('las acciones resuelven usuario y negocio con cookie simulada, sesión y registro PostgreSQL', opciones, t =>
     conBasesPostgres(['control', 'tienda'], async ({ control, tienda }, plan) => {
         const { ref } = await preparar(tienda);
         const tenantId = ref.tenantIdEsperado;
         const { consultarDivisionMesaAction, cobrarParteMesaAction } = await import('../../server/actions/division.actions.js');
-        const cabeceras = require.resolve('next/headers');
-        require(cabeceras);
-        const original = require.cache[cabeceras].exports;
         const entorno = { SESSION_SECRET: process.env.SESSION_SECRET, TENANCY_MODE: process.env.TENANCY_MODE };
-        let token;
         try {
             Object.assign(process.env, {
                 SESSION_SECRET: randomUUID(), TENANCY_MODE: 'AWS_MULTI_TENANT',
@@ -281,12 +277,12 @@ test('las acciones resuelven usuario y negocio con cookie simulada, sesión y re
             await control.query(`
                 INSERT INTO control_tenants (tenant_id, nombre, slug, database_name) VALUES ($1, 'Tienda', 'tienda', $2)
             `, [tenantId, plan.tienda.base]);
-            require.cache[cabeceras].exports = { ...original, cookies: async () => ({ get: () => ({ value: token }) }) };
+            const solicitar = simularPeticionAccion(t, 'tienda');
             const solicitud = { ...ref, plan: iguales, parte: 1, pago: qr(33.33) };
             assert.equal((await cobrarParteMesaAction(solicitud)).status, 401);
-            token = await crearTokenSesion({ id: 5, rol: 'developer', tenantId });
+            solicitar('tienda', await crearTokenSesion({ id: 5, rol: 'developer', tenantId }));
             assert.equal((await cobrarParteMesaAction(solicitud)).status, 403);
-            token = await crearTokenSesion({ id: 3, rol: 'admin', tenantId });
+            solicitar('tienda', await crearTokenSesion({ id: 3, rol: 'admin', tenantId }));
             assert.equal((await consultarDivisionMesaAction({ ...ref, tenantIdEsperado: randomUUID() })).status, 403);
             assert.equal((await cobrarParteMesaAction({ ...solicitud, usuarioId: 1 })).status, 400);
             const vista = await consultarDivisionMesaAction({ ...ref, plan: iguales });
@@ -299,7 +295,6 @@ test('las acciones resuelven usuario y negocio con cookie simulada, sesión y re
             assert.equal((await cobrarParteMesaAction(solicitud)).status, 401);
             assert.equal((await saldo(tienda)).vendido, 3333);
         } finally {
-            require.cache[cabeceras].exports = original;
             for (const [clave, valor] of Object.entries(entorno)) {
                 if (valor === undefined) delete process.env[clave];
                 else process.env[clave] = valor;

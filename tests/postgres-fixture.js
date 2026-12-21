@@ -2,9 +2,10 @@ const { randomBytes, randomInt, randomUUID } = require('node:crypto');
 const { fork, spawn } = require('node:child_process');
 const { once } = require('node:events');
 const { createServer } = require('node:http');
+const { AsyncLocalStorage } = require('node:async_hooks');
 const { Pool } = require('pg');
 const { cerrarPoolsPostgres } = require('../database/postgres');
-const { ejecutarMigracionesControl } = require('../database/migraciones-control');
+const { ejecutarMigracionesControl, ejecutarMigracionesPlataforma } = require('../database/migraciones-control');
 const { ejecutarMigracionesEnPool } = require('../database/migraciones-tenant');
 const { crearTenant } = require('../server/tenancy/tenant-registry');
 const { ejecutarConContextoTenant } = require('../server/repositories/db');
@@ -121,6 +122,29 @@ function contextoOperativo(pool, slug = 'fixture', tenantId = randomUUID()) {
     return { pool, tenantId, tenant: { tenant_id: tenantId, slug } };
 }
 
+// El escenario elige el host de destino independientemente de la cookie firmada.
+function cabecerasNegocio(slug, token) {
+    const host = `${slug}.localhost:${process.env.PORT || 3000}`;
+    const headers = new Headers({ host, origin: `http://${host}` });
+    if (token) headers.set('cookie', `pos_session=${token}`);
+    return headers;
+}
+
+function simularPeticionAccion(t, slugInicial) {
+    const previas = ['TENANCY_MODE', 'TENANT_HOST_SUFFIX'].map(k => [k, process.env[k]]);
+    process.env.TENANCY_MODE = 'AWS_MULTI_TENANT';
+    process.env.TENANT_HOST_SUFFIX = 'localhost';
+    t.after(() => {
+        for (const [nombre, valor] of previas) {
+            if (valor === undefined) delete process.env[nombre];
+            else process.env[nombre] = valor;
+        }
+    });
+    let peticion = cabecerasNegocio(slugInicial);
+    t.mock.method(require('next/headers'), 'headers', async () => peticion);
+    return (slug, token) => { peticion = cabecerasNegocio(slug, token); };
+}
+
 function correrPlaywright(env, args) {
     return new Promise((resolve, reject) => {
         const proceso = spawn(process.execPath, [require.resolve('@playwright/test/cli'), 'test', ...args], {
@@ -131,9 +155,29 @@ function correrPlaywright(env, args) {
     });
 }
 
+async function prepararRutasPos(port) {
+    // Next compila bajo demanda. Evitar que la primera carga del POS agote
+    // los 5 s de /api/health o recargue la página mientras se lee /api/caja.
+    const { request } = require('@playwright/test');
+    const api = await request.newContext({
+        baseURL: `http://127.0.0.1:${port}`,
+        extraHTTPHeaders: { host: `cafeteria.localhost:${port}` },
+    });
+    try {
+        for (const ruta of ['/caja/pos', '/api/caja', '/api/health']) {
+            const respuesta = await api.get(ruta);
+            if (!respuesta.ok()) throw new Error(`Error al preparar ${ruta} para E2E (HTTP ${respuesta.status()}).`);
+        }
+    } finally {
+        await api.dispose();
+    }
+}
+
 async function conServidorE2E(env, ejecutar) {
+    // Las sesiones sintéticas del panel deben usar el mismo entorno que Next.
+    const entorno = { ...env, NODE_ENV: 'development' };
     const proceso = fork(__filename, ['--servidor-e2e'], {
-        env: { ...env, NODE_ENV: 'development', NEXT_TELEMETRY_DISABLED: '1' },
+        env: { ...entorno, NEXT_TELEMETRY_DISABLED: '1' },
         stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
         windowsHide: true,
     });
@@ -143,7 +187,8 @@ async function conServidorE2E(env, ejecutar) {
             once(proceso, 'message', { signal: AbortSignal.timeout(120_000) }),
             cerrado.then(() => { throw new Error('El servidor Next de E2E terminó durante el arranque.'); })
         ]);
-        return await ejecutar({ ...env, POS_E2E_BOUND_PORT: String(port) });
+        await prepararRutasPos(port);
+        return await ejecutar({ ...entorno, POS_E2E_BOUND_PORT: String(port) });
     } finally {
         if (proceso.connected) proceso.disconnect();
         await cerrado;
@@ -157,9 +202,34 @@ async function iniciarServidorE2E() {
     server.listen(portSolicitado, hostname);
     await once(server, 'listening');
     const { port } = server.address();
+    Object.assign(process.env, {
+        PORT: String(port),
+        POS_E2E_BOUND_PORT: String(port),
+        PANEL_HABILITADO: 'true',
+        PANEL_ORIGEN: `http://panel.localhost:${port}`,
+        TRUST_PROXY: 'false',
+        ALLOWED_ORIGINS: `*.localhost:${port}`,
+    });
     const app = require('next')({ dev: true, hostname, port, httpServer: server });
     await app.prepare();
-    server.on('request', app.getRequestHandler());
+    // Observar también adquisiciones de conexiones ya abiertas, sin atribuir a la
+    // petición el trabajo periódico de los procesadores que recorren los negocios.
+    const peticion = new AsyncLocalStorage();
+    const conectar = Pool.prototype.connect;
+    Pool.prototype.connect = function (...args) {
+        const respuesta = peticion.getStore();
+        if (respuesta && !respuesta.headersSent && this.options.connectionString !== process.env.CONTROL_DATABASE_URL) {
+            respuesta.setHeader('x-e2e-operativa', '1');
+        }
+        return conectar.apply(this, args);
+    };
+    const atender = app.getRequestHandler();
+    const origenes = new Set(['cafeteria.localhost', 'segunda-cafeteria.localhost', 'panel.localhost', 'ajeno.test']
+        .map((host) => `http://${host}:${port}`));
+    server.on('request', (req, res) => {
+        if (origenes.has(req.headers.origin)) res.setHeader('x-e2e-origen', req.headers.origin);
+        return peticion.run(res, () => atender(req, res));
+    });
     process.send(port);
 }
 
@@ -174,10 +244,12 @@ const escenariosOffline = {
 };
 
 function prepararPlaywright(args) {
-    const negocios = ['cafeteria', 'otro-negocio', ...Object.values(escenarios), ...Object.values(escenariosOffline)];
+    // El escenario de tickets necesita inicializar otro-negocio desde cero.
+    const negocios = ['cafeteria', 'otro-negocio', 'segunda-cafeteria', ...Object.values(escenarios), ...Object.values(escenariosOffline)];
     return conBasesPostgres(['control', ...negocios], async (pools, plan) => {
         process.env.CONTROL_DATABASE_URL = plan.control.url;
         await ejecutarMigracionesControl();
+        await ejecutarMigracionesPlataforma();
         const env = {
             ...process.env,
             TENANCY_MODE: 'AWS_MULTI_TENANT',
@@ -191,6 +263,8 @@ function prepararPlaywright(args) {
                 negocios.map((slug) => [slug, plan[slug].url])
             )),
             SESSION_SECRET: randomBytes(32).toString('hex'),
+            PANEL_SESSION_KEY: randomBytes(32).toString('hex'),
+            PANEL_TOTP_KEY_V1: randomBytes(32).toString('hex'),
             POS_E2E_CLAVE: `A1${randomBytes(16).toString('hex')}`,
             POS_E2E_PIN: String(randomInt(1000, 10000)),
             SMTP_USER: '',
@@ -199,9 +273,13 @@ function prepararPlaywright(args) {
         for (const slug of negocios) {
             const tenant = await crearTenant({ nombre: slug, slug, databaseName: plan[slug].base });
             await ejecutarMigracionesEnPool(pools[slug]);
-            if (slug === 'cafeteria') {
-                await pools[slug].query("INSERT INTO configuracion_negocio (id, nombre_negocio, configurado) VALUES (1, 'Cafetería de prueba', 1)");
-                env.POS_E2E_TENANT_ID = tenant.tenant_id;
+            if (slug === 'cafeteria' || slug === 'segunda-cafeteria') {
+                const cafeteria = slug === 'cafeteria';
+                await pools[slug].query(
+                    'INSERT INTO configuracion_negocio (id, nombre_negocio, configurado) VALUES (1, $1, 1)',
+                    [cafeteria ? 'Cafetería de prueba' : 'Segundo negocio de prueba']
+                );
+                if (cafeteria) env.POS_E2E_TENANT_ID = tenant.tenant_id;
                 await ejecutarConContextoTenant(contextoOperativo(pools[slug], slug, tenant.tenant_id), async () => {
                     await crearUsuario('Propietario E2E', env.POS_E2E_CLAVE, 'propietario');
                     await crearUsuario('Cajero E2E', env.POS_E2E_PIN, 'user');
@@ -236,4 +314,6 @@ if (require.main === module) {
     }
 }
 
-module.exports = { urlPruebas, conBasesPostgres, contextoOperativo, escenariosOffline };
+module.exports = {
+    urlPruebas, conBasesPostgres, contextoOperativo, escenariosOffline, cabecerasNegocio, simularPeticionAccion
+};

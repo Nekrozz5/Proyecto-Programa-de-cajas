@@ -1,6 +1,4 @@
-const { exigirUsuarioSesionAction } = require('../lib/sesion');
-const { obtenerTenantPorId } = require('../tenancy/tenant-registry');
-const { ejecutarConContextoTenant } = require('../tenancy/tenant-context');
+const { ejecutarConSesionAction } = require('../lib/sesion');
 
 /**
  * Wrapper de ejecución segura para Server Actions.
@@ -13,7 +11,7 @@ const { ejecutarConContextoTenant } = require('../tenancy/tenant-context');
  * @param {Function} [fn] - Función asíncrona de negocio `async (usuario) => resultado`
  * @returns {Promise<{ ok: true, data: any, error: null } | { ok: false, data: null, error: string, status: number }>}
  */
-async function ejecutarAction(rolesPermitidos, fn) {
+async function ejecutarAction(rolesPermitidos, fn, opciones) {
     let actionFn = fn;
     let roles = rolesPermitidos;
 
@@ -24,10 +22,7 @@ async function ejecutarAction(rolesPermitidos, fn) {
     }
 
     try {
-        const usuario = await exigirUsuarioSesionAction(roles);
-        const tenant = await obtenerTenantPorId(usuario.tenantId);
-        if (!tenant) throw new Error('El negocio no existe o está inactivo.');
-        const resultado = await ejecutarConContextoTenant({ tenantId: usuario.tenantId, tenant }, () => actionFn(usuario));
+        const resultado = await ejecutarConSesionAction(roles, actionFn, opciones);
 
         return {
             ok: true,
@@ -36,6 +31,9 @@ async function ejecutarAction(rolesPermitidos, fn) {
             error: null
         };
     } catch (err) {
+        if (opciones?.porSede && ![400, 401, 403, 409].includes(err?.status)) {
+            return { ok: false, success: false, data: null, error: 'Sede no disponible.', status: 503 };
+        }
         console.error('[ServerAction Error]:', err && err.message ? err.message : err);
         return {
             ok: false,

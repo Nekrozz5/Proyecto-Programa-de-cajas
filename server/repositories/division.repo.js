@@ -1,4 +1,5 @@
 const { createHash } = require('node:crypto');
+const { sedeOperacion, exigirTurno, exigirSedeUnica } = require('./sucursales.repo');
 const { isDeepStrictEqual } = require('node:util');
 const { exigirContextoTenant } = require('../tenancy/tenant-context');
 const { allQuery, getQuery, runQuery, enTransaccion } = require('./db');
@@ -9,6 +10,8 @@ const { solicitudDivision, distribuirCuenta, planificarParte, validarConsumosDiv
 const { bolivianosACentavos, sumarCentavos } = require('../../lib/dinero');
 
 async function autorizar(usuarioId, solicitud) {
+    await sedeOperacion(usuarioId ?? null);
+    await exigirTurno(solicitud.cajaId, usuarioId);
     const { tenantId } = exigirContextoTenant();
     if (solicitud.tenantIdEsperado !== tenantId) throw errorMesa(403, 'Negocio no autorizado.');
     const actor = await getQuery(`
@@ -151,6 +154,7 @@ async function consultarDivisionMesa(usuarioId, datos) {
 }
 
 async function cobrarParteMesa(usuarioId, datos) {
+    await exigirSedeUnica();
     const solicitud = solicitudDivision(datos, true);
     return enTransaccion(async () => {
         const actor = await autorizar(usuarioId, solicitud);

@@ -1,4 +1,5 @@
 const { createHash } = require('node:crypto');
+const { sedeOperacion } = require('./sucursales.repo');
 const { isDeepStrictEqual } = require('node:util');
 const { allQuery, getQuery, runQuery, enTransaccion } = require('./db');
 const { planificarVenta, validarDisponibilidadVenta, registrarVentaCompleta } = require('./ventas.repo');
@@ -19,6 +20,7 @@ const resumen = `
 const origen = 'FROM pedidos_retiro p LEFT JOIN movimientos m ON m.id = p.venta_id';
 
 async function autorizar({ id, tenantId }) {
+    await sedeOperacion(id ?? null);
     const actor = await getQuery(`SELECT rol FROM usuarios
         WHERE id = $1 AND tenant_id = $2 AND activo = 1`, [id, tenantId]);
     if (!rolesRetiro.includes(actor?.rol)) throw errorRetiro(403, 'Sin permiso para operar pedidos de retiro.');

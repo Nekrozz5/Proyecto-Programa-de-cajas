@@ -1,4 +1,5 @@
 const { cerrarPoolsPostgres } = require('../database/postgres');
+const { cabecerasNegocio } = require('./postgres-fixture');
 const {
     obtenerContextoTenantDesdeRequest,
     ejecutarConContextoTenant
@@ -12,7 +13,7 @@ process.once('message', async ({ accion, slug, administradorId, datos }) => {
     let respuesta;
     try {
         const contexto = await obtenerContextoTenantDesdeRequest({
-            headers: new Headers({ host: `${slug}.localhost` })
+            method: 'POST', headers: cabecerasNegocio(slug)
         });
         const resultado = await ejecutarConContextoTenant(contexto, () =>
             accion === 'crear'

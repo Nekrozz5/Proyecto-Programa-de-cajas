@@ -1,11 +1,11 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
-const { conBasesPostgres, contextoOperativo } = require('../postgres-fixture');
+const { conBasesPostgres, simularPeticionAccion, contextoOperativo } = require('../postgres-fixture');
 const { ejecutarMigracionesControl } = require('../../database/migraciones-control');
 const { ejecutarMigracionesEnPool } = require('../../database/migraciones-tenant');
 const { crearTenant } = require('../../server/tenancy/tenant-registry');
-const { crearTokenSesion, NOMBRE_COOKIE_SESION } = require('../../server/lib/sesion');
+const { crearTokenSesion } = require('../../server/lib/sesion');
 const { ejecutarConContextoTenant, getQuery, runQuery } = require('../../server/repositories/db');
 const cajas = require('../../server/repositories/cajas.repo');
 const ventas = require('../../server/repositories/ventas.repo');
@@ -91,16 +91,13 @@ async function sinCambios(negocios, consultar) {
 }
 
 test('Tickets internos · lectura autorizada en dos negocios', { timeout: 60_000 }, async t => {
-    let token;
-    t.mock.method(require('next/headers'), 'cookies', async () => ({
-        get: nombre => nombre === NOMBRE_COOKIE_SESION && token ? { value: token } : undefined
-    }));
-    function leer(sesion, id, ejemplar) {
-        token = sesion;
+    const solicitar = simularPeticionAccion(t, 'uno');
+    function leer(sesion, id, ejemplar, slug = 'uno') {
+        solicitar(slug, sesion);
         return obtenerTicketVentaAction(id, ejemplar);
     }
-    async function denegado(sesion, id, status = 404, ejemplar) {
-        assert.deepEqual(await leer(sesion, id, ejemplar), {
+    async function denegado(sesion, id, status = 404, ejemplar, slug = 'uno') {
+        assert.deepEqual(await leer(sesion, id, ejemplar, slug), {
             ok: false, success: false, data: null, error: 'Comprobante no disponible.', status
         });
     }
@@ -140,7 +137,7 @@ test('Tickets internos · lectura autorizada en dos negocios', { timeout: 60_000
             };
             await sinCambios([a, b], async () => {
                 assert.deepEqual((await leer(tokens.user, movimientoId, 'original')).data, esperado);
-                assert.equal((await leer(b.tokens.user, movimientoId)).data.montoTotal, 43.40);
+                assert.equal((await leer(b.tokens.user, movimientoId, undefined, 'dos')).data.montoTotal, 43.40);
             });
             await a.pool.query("UPDATE productos SET nombre = 'Renombrado', precio = 99 WHERE id = $1", [productoId]);
             await a.pool.query("UPDATE modificadores_opciones SET nombre = 'Nueva opción' WHERE id = 1");
@@ -168,7 +165,7 @@ test('Tickets internos · lectura autorizada en dos negocios', { timeout: 60_000
                 await denegado(null, movimientoId, 401);
                 await denegado(tokens.developer, movimientoId, 403);
                 await denegado(tokens.otro, movimientoId);
-                await denegado(b.tokens.admin, ids[0]);
+                await denegado(b.tokens.admin, ids[0], 404, undefined, 'dos');
                 assert.notEqual((await leer(tokens.otro, ids[0])).data.cajaId, cajaId);
                 assert.equal((await leer(tokens.admin, ids[1], 'original')).data.operadorId, usuarios.admin);
                 for (const id of [...ids, null, undefined, false, true, 0, -1, 1.1, 2 ** 53, '1.0', ' 1', '1e0',
@@ -183,7 +180,7 @@ test('Tickets internos · lectura autorizada en dos negocios', { timeout: 60_000
         await t.test('VENTA-001 · efectivo con cambio cero', async () => {
             const efectivo = await b.ejecutar(() => b.cobrar());
             await sinCambios([b], async () => {
-                assert.partialDeepStrictEqual((await leer(b.tokens.user, efectivo.movimientoId)).data, {
+                assert.partialDeepStrictEqual((await leer(b.tokens.user, efectivo.movimientoId, undefined, 'dos')).data, {
                     descuentoTotal: 0, montoEfectivo: 45.87, montoQr: 0, recibido: 45.87, cambio: 0
                 });
             });
@@ -195,8 +192,8 @@ test('Tickets internos · lectura autorizada en dos negocios', { timeout: 60_000
                 metodoPago: 'qr', origen_offline: true, claveVenta: randomUUID(), created_at: fecha
             }));
             await sinCambios([b], async () => {
-                await denegado(b.tokens.user, qr.movimientoId, 404, 'original');
-                const copia = (await leer(b.tokens.user, qr.movimientoId)).data;
+                await denegado(b.tokens.user, qr.movimientoId, 404, 'original', 'dos');
+                const copia = (await leer(b.tokens.user, qr.movimientoId, undefined, 'dos')).data;
                 assert.partialDeepStrictEqual(copia, {
                     fechaHora: fecha, origenOffline: true, montoEfectivo: 0, montoQr: 45.87, recibido: null, cambio: null
                 });
@@ -247,8 +244,8 @@ test('Tickets internos · lectura autorizada en dos negocios', { timeout: 60_000
             });
             await b.ejecutar(() => cajas.cerrarCaja(b.cajaId, 59.27, b.usuarios.user));
             await sinCambios([b], async () => {
-                await denegado(b.tokens.user, b.movimientoId);
-                await denegado(b.tokens.propietario, b.movimientoId);
+                await denegado(b.tokens.user, b.movimientoId, 404, undefined, 'dos');
+                await denegado(b.tokens.propietario, b.movimientoId, 404, undefined, 'dos');
             });
             await a.pool.query("UPDATE dispositivos_pos SET estado = 'revocado', revocado_en = now() WHERE id = $1", [a.deviceId]);
             await denegado(tokens.user, movimientoId, 401);

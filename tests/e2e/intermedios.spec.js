@@ -30,17 +30,39 @@ async function sinDesborde(dialogo) {
     d.getBoundingClientRect().left >= 0 && d.getBoundingClientRect().right <= innerWidth)).toBe(true);
 }
 
+// Las consultas de avisos y métricas comparten la URL de las acciones de producción.
+async function interrumpirUnaAccion(admin, coincide, antesDeAbortar) {
+  const ruta = '**/admin/insumos';
+  let interceptada = false;
+  const manejar = async route => {
+    const peticion = route.request();
+    if (interceptada || peticion.method() !== 'POST' || !peticion.headers()['next-action']
+        || !coincide(peticion.postData() ?? '')) {
+      return route.continue();
+    }
+    interceptada = true;
+    try {
+      await antesDeAbortar(route);
+    } finally {
+      // Retirar el manejador antes de abortar deja pasar la petición pendiente.
+      await route.abort();
+      await admin.unroute(ruta, manejar);
+    }
+  };
+  await admin.route(ruta, manejar);
+}
+
 async function perderRespuesta(admin) {
+  const esConfirmacion = cuerpo => cuerpo.includes('"rendimientoReal":') && cuerpo.includes('"clave":');
   // Enviar la acción al servidor local sin depender del DNS de Node para *.localhost.
-  await admin.route('**/admin/insumos', async route => {
+  await interrumpirUnaAccion(admin, esConfirmacion, async route => {
     const peticion = route.request();
     const url = new URL(peticion.url());
     const host = url.host;
     url.hostname = '127.0.0.1';
     const respuesta = await route.fetch({ url: url.href, headers: { ...await peticion.allHeaders(), host } });
     expect(respuesta.ok()).toBe(true);
-    await route.abort();
-  }, { times: 1 });
+  });
 }
 
 test('AT · fórmula, faltante, lote recuperado, Kardex y bebida con jarabe a 360 px', async ({
@@ -60,14 +82,16 @@ test('AT · fórmula, faltante, lote recuperado, Kardex y bebida con jarabe a 36
   // Bloquear la primera lectura hasta comprobar el estado de carga.
   let liberar;
   const bloqueada = new Promise(resolve => { liberar = resolve; });
-  const ruta = '**/admin/insumos';
-  await admin.route(ruta, async route => {
-    await bloqueada;
-    await route.abort();
-  }, { times: 1 });
-  await elegir('Insumo de salida', 'Jarabe (mililitros)');
-  await expect(d.getByRole('status')).toHaveText('Cargando fórmula…');
-  liberar();
+  const jarabe = 'Jarabe (mililitros)';
+  const idJarabe = await campo('Insumo de salida').getByRole('option', { name: jarabe, exact: true })
+    .evaluate(opcion => opcion.value);
+  await interrumpirUnaAccion(admin, cuerpo => cuerpo === JSON.stringify([idJarabe]), () => bloqueada);
+  try {
+    await elegir('Insumo de salida', jarabe);
+    await expect(d.getByRole('status')).toHaveText('Cargando fórmula…');
+  } finally {
+    liberar();
+  }
   await expect(d.getByRole('alert')).toContainText('No se recibió respuesta');
   await boton('Reintentar consulta').press('Enter');
   await expect(d.getByText(/Sin fórmula guardada/)).toBeVisible();

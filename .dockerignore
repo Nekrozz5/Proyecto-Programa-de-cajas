@@ -7,6 +7,8 @@
 node_modules
 .next
 backups
+facturas fabri/
+docs/pedidosya-privado/
 cdk.out
 test-results
 playwright-report

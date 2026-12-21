@@ -1,12 +1,15 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
+const { execFileSync } = require('node:child_process');
 const { obtenerPool } = require('../../database/postgres');
-const { ejecutarMigracionesEnPool, crearEsquemaDePrueba } = require('../../database/migraciones-tenant');
+const { ejecutarMigracionesControl } = require('../../database/migraciones-control');
+const { instalarSucursalesEnPool } = require('../../database/migraciones-tenant');
+const { ejecutarMigracionesEnPool, crearEsquemaDePrueba, instalarInvitacionesEnPool } = require('../../database/migraciones-tenant');
 const { ejecutarConContextoTenant, getQuery } = require('../../server/repositories/db');
 const { conBasesPostgres, contextoOperativo, urlPruebas } = require('../postgres-fixture');
 const {
-    VERSION_VIGENTE, verificarHistorial, prepararVersion, actualizar, insertarCompra, abrirCaja, insertarSolicitud
+    VERSION_VIGENTE, verificarHistorial, prepararVersion, actualizar, insertarCompra, abrirCaja, insertarSolicitud, negocioDeSedes
 } = require('../fixtures/migrations');
 
 const opciones = { skip: !process.env.POSTGRES_TEST_URL && 'Configura POSTGRES_TEST_URL con permiso CREATEDB' };
@@ -16,6 +19,155 @@ const columnasPresentacion = [
     'cpp_antes', 'conteo_envases_cerrados', 'conteo_sueltos_base', 'conteo_factor_base_snapshot'
 ];
 const columnasStock = ['stock', 'stock_minimo', 'fecha_vencimiento'];
+
+async function corte(pool) {
+    const tablas = ['usuarios', 'dispositivos_pos', 'cajas_fisicas', 'cajas', 'movimientos', 'movimientos_pagos',
+        'detalle_movimientos', 'insumos', 'movimientos_insumos', 'eventos_auditoria', 'productos', 'recetas'];
+    const datos = {};
+    for (const tabla of tablas) datos[tabla] = (await pool.query(`SELECT * FROM ${tabla} ORDER BY id`)).rows;
+    return datos;
+}
+
+test('18.06 · instalación limpia, reversión de la ampliación y actualización concurrente de v1', opciones, () =>
+    conBasesPostgres(['control', 'limpia', 'centro'], async (pools, plan) => {
+        process.env.CONTROL_DATABASE_URL = plan.control.url;
+        await ejecutarMigracionesControl();
+        const { limpia, centro } = pools;
+        const inicial = await negocioDeSedes(pools, plan, 'limpia', { historico: false });
+        const acta = await negocioDeSedes(pools, plan, 'centro');
+        const instalar = () => instalarSucursalesEnPool(centro, acta, { operacion: true });
+        await centro.query("INSERT INTO mesas (zona, numero) VALUES ('Patio', 1)");
+        await centro.query('INSERT INTO conteos (id, tenant_id, iniciado_por) VALUES (gen_random_uuid(),$1,1)', [acta.tenantId]);
+        const mesa = (await centro.query('SELECT * FROM mesas')).rows[0];
+        const conteo = (await centro.query('SELECT * FROM conteos')).rows[0];
+        assert.equal(await instalarSucursalesEnPool(limpia, inicial, { operacion: true }), 2);
+        assert.equal((await limpia.query('SELECT FROM operacion.saldos')).rowCount, 0);
+        assert.equal(await instalarSucursalesEnPool(centro, acta), 1);
+        const antes = await corte(centro);
+        await centro.query('UPDATE insumos SET costo_por_unidad=1.0000001 WHERE id=1');
+        await assert.rejects(instalar(), { code: '23514' });
+        assert.equal((await centro.query("SELECT to_regclass('sucursal_operacion') AS tabla")).rows[0].tabla, null);
+        await centro.query('UPDATE insumos SET costo_por_unidad=2 WHERE id=1');
+        assert.deepEqual(await corte(centro), antes);
+        assert.deepEqual(await Promise.all([instalar(), instalar()]), [2, 2]);
+        assert.equal(await ejecutarMigracionesEnPool(centro), VERSION_VIGENTE);
+        await verificarHistorial(centro);
+        for (const tabla of ['movimientos', 'detalle_movimientos', 'movimientos_pagos', 'movimientos_insumos', 'insumos', 'productos']) {
+            assert.deepEqual((await centro.query(`SELECT * FROM operacion.${tabla} ORDER BY id`)).rows, antes[tabla]);
+            assert.equal((await centro.query(`SELECT FROM ${tabla}`)).rowCount, 0);
+        }
+        assert.deepEqual((await centro.query('SELECT stock_actual, costo_por_unidad FROM operacion.saldos')).rows,
+            [{ stock_actual: '8', costo_por_unidad: '2' }]);
+        assert.equal((await centro.query('SELECT FROM sucursal_operacion')).rowCount, 1);
+        for (const [tabla, original] of [['mesas', mesa], ['conteos', conteo]]) {
+            assert.deepEqual((await centro.query(`SELECT * FROM operacion.${tabla}`)).rows, [{ ...original, sede_id: '1' }]);
+            await assert.rejects(centro.query(`UPDATE operacion.${tabla} SET sede_id=2 WHERE id=$1`, [original.id]),
+                { code: 'P0001' });
+        }
+        const indices = await centro.query(`SELECT indexname FROM pg_indexes WHERE schemaname='operacion'
+            AND indexname IN ('conteos_abierto_por_sede','mesas_numero_por_sede','conteos_abierto_idx','mesas_zona_numero_uq')
+            ORDER BY indexname`);
+        assert.deepEqual(indices.rows.map(i => i.indexname), ['conteos_abierto_por_sede','mesas_numero_por_sede']);
+    }));
+
+test('18.05 · arranque limpio, corte vigente, rollback, reintento concurrente y conciliación', opciones, () =>
+    conBasesPostgres(['control', 'limpia', 'centro'], async (pools, plan) => {
+        process.env.CONTROL_DATABASE_URL = plan.control.url;
+        await ejecutarMigracionesControl();
+        const { limpia, centro } = pools;
+        const inicial = await negocioDeSedes(pools, plan, 'limpia', { historico: false });
+        const acta = await negocioDeSedes(pools, plan, 'centro');
+        await assert.rejects(instalarSucursalesEnPool(limpia, acta), /incompatible/);
+        await instalarSucursalesEnPool(limpia, inicial);
+        const vacia = await corte(limpia);
+        assert.equal(vacia.cajas_fisicas.length, 1);
+        for (const [tabla, filas] of Object.entries(vacia)) if (tabla !== 'cajas_fisicas') assert.deepEqual(filas, []);
+        assert.equal((await limpia.query('SELECT FROM sucursal_origenes')).rowCount, 0);
+        const antes = await corte(centro);
+        const historial = await verificarHistorial(centro);
+        // Una asignación repetida provoca un conflicto después del DDL.
+        await assert.rejects(instalarSucursalesEnPool(centro, { ...acta, usuarios: [1,2,2] }), { code: '23505' });
+        assert.deepEqual(await columnas(centro, 'sucursal_corte'), []);
+        assert.deepEqual(await corte(centro), antes);
+        assert.deepEqual(await verificarHistorial(centro), historial);
+        assert.deepEqual(await Promise.all([1, 2].map(() => instalarSucursalesEnPool(centro, acta))), [1, 1]);
+        await actualizar(centro, historial);
+        await assert.rejects(instalarSucursalesEnPool(centro, { ...acta, evidencia: 'otro corte' }), /diferente/);
+        assert.deepEqual(await corte(centro), antes);
+        assert.deepEqual(await verificarHistorial(centro), historial);
+        const { rows } = await centro.query(`
+            SELECT t.sede_id, c.id, m.clave_venta, m.monto, c.monto_inicial + p.efectivo AS efectivo, p.qr,
+                d.subtotal, d.cmv, i.stock_actual, i.stock_actual * i.costo_por_unidad AS valor,
+                k.saldo, k.compras, k.consumos
+            FROM sucursal_turnos t JOIN cajas c ON c.id = t.turno_id JOIN movimientos m ON m.caja_id = c.id
+            JOIN (SELECT movimiento_id, sum(monto) FILTER (WHERE metodo_pago='efectivo') efectivo,
+                    sum(monto) FILTER (WHERE metodo_pago='qr') qr FROM movimientos_pagos GROUP BY movimiento_id) p
+                ON p.movimiento_id = m.id
+            JOIN (SELECT movimiento_id, sum(subtotal) subtotal, sum(cantidad * costo_unitario) cmv
+                FROM detalle_movimientos GROUP BY movimiento_id) d ON d.movimiento_id = m.id
+            JOIN sucursal_origenes o ON o.sede_id = t.sede_id AND o.entidad = 'insumos'
+            JOIN insumos i ON i.id::text = o.clave
+            JOIN (SELECT x.sede_id, mi.insumo_id, sum(CASE WHEN mi.tipo='compra' THEN cantidad ELSE -cantidad END) saldo,
+                sum(monto_total_compra) compras, sum(cantidad) FILTER (WHERE mi.tipo='consumo_venta') consumos
+                FROM movimientos_insumos mi JOIN sucursal_origenes x ON x.entidad='movimientos_insumos' AND x.clave=mi.id::text
+                GROUP BY x.sede_id, mi.insumo_id) k ON k.insumo_id = i.id AND k.sede_id = o.sede_id
+        `);
+        assert.deepEqual(rows, [{ sede_id: '1', id: '1', clave_venta: antes.movimientos[0].clave_venta,
+            monto: '30', efectivo: '110', qr: '20', subtotal: '30', cmv: 4, stock_actual: 8,
+            valor: 16, saldo: 8, compras: '20', consumos: 2 }]);
+        await assert.rejects(centro.query('UPDATE sucursal_turnos SET sede_id = 2 WHERE turno_id = 1'), /inmutable/);
+        await assert.rejects(centro.query('UPDATE movimientos SET monto = 31 WHERE id = 1'), /anulación auditada/);
+    }));
+
+test('18.05 · recuperar la copia vigente en otra base temporal y repetir el corte', opciones, t => {
+    const url = urlPruebas();
+    const socket = url.searchParams.get('host');
+    if (!socket?.startsWith('/')) return t.skip('La restauración local requiere un socket de pruebas.');
+    const env = { PATH: process.env.PATH, PGHOST: socket, PGPORT: url.searchParams.get('port') || '5432',
+        PGUSER: url.searchParams.get('user') || url.username || process.env.USER };
+    return conBasesPostgres(['control', 'origen', 'recuperada'], async (pools, plan) => {
+        process.env.CONTROL_DATABASE_URL = plan.control.url;
+        await ejecutarMigracionesControl();
+        const acta = await negocioDeSedes(pools, plan, 'origen');
+        const antes = await corte(pools.origen);
+        const historial = await verificarHistorial(pools.origen);
+        // Solo los dos nombres generados por el fixture. La copia nunca se escribe en el repositorio.
+        const copia = execFileSync('pg_dump', ['--no-owner', '--no-privileges', plan.origen.base], { env });
+        await instalarSucursalesEnPool(pools.origen, acta);
+        execFileSync('psql', ['-Xq', '-v', 'ON_ERROR_STOP=1', '-1', plan.recuperada.base], { env, input: copia });
+        assert.deepEqual(await verificarHistorial(pools.recuperada), historial);
+        assert.deepEqual(await corte(pools.recuperada), antes);
+        await pools.control.query('UPDATE control_tenants SET database_name = $2 WHERE tenant_id = $1 AND database_name = $3',
+            [acta.tenantId, plan.recuperada.base, plan.origen.base]);
+        await instalarSucursalesEnPool(pools.recuperada, acta);
+        assert.deepEqual(await corte(pools.recuperada), antes);
+        for (const tabla of ['sucursal_estaciones', 'sucursal_turnos', 'sucursal_terminales', 'sucursal_origenes']) {
+            const sql = `SELECT * FROM ${tabla} t ORDER BY to_jsonb(t)`;
+            assert.deepEqual((await pools.recuperada.query(sql)).rows, (await pools.origen.query(sql)).rows);
+        }
+    });
+});
+
+test('18.05 · mezcla, cola sin revisar, acceso ausente y estación ambigua impiden el corte', opciones, () =>
+    conBasesPostgres(['control', 'mixta'], async (pools, plan) => {
+        process.env.CONTROL_DATABASE_URL = plan.control.url;
+        await ejecutarMigracionesControl();
+        const acta = await negocioDeSedes(pools, plan, 'mixta');
+        const { mixta } = pools;
+        for (const cambio of [{ localUnico: false }, { colasVerificadas: false }, { usuarios: [1] }, { terminales: [] }]) {
+            await assert.rejects(instalarSucursalesEnPool(mixta, { ...acta, ...cambio }), /pendiente/);
+        }
+        await mixta.query('UPDATE insumos SET stock_actual = 99 WHERE id = 1');
+        await assert.rejects(instalarSucursalesEnPool(mixta, acta), error =>
+            error.excepciones.some(e => e.origen === 'saldo' && e.referencia === '1'));
+        await mixta.query('UPDATE insumos SET stock_actual = 8 WHERE id = 1');
+        await mixta.query('INSERT INTO cajas (usuario_id, caja_fisica_id, monto_inicial) VALUES (3,NULL,10)');
+        const antes = await corte(mixta);
+        await assert.rejects(instalarSucursalesEnPool(mixta, acta), error =>
+            error.excepciones.some(e => e.origen === 'turno' && e.referencia === '2'));
+        assert.deepEqual(await corte(mixta), antes);
+        assert.deepEqual(await columnas(mixta, 'sucursales'), []);
+    }));
 
 function prueba(nombre, ejecutar) {
     test(nombre, opciones, () => conBasesPostgres(['operativa'], ({ operativa }) => ejecutar(operativa)));
@@ -110,16 +262,17 @@ prueba(`base vacía a v${VERSION_VIGENTE} concurrente con rollback completo ante
     await verificarHistorial(pool);
     assert.deepEqual((await tablasPublicas()).rows.map(({ tablename }) => tablename), [
         'adjuntos_compra',
-        'ajustes_fiscales', 'autorizaciones_descuento', 'cajas', 'cajas_fisicas', 'categorias', 'cobros_division_mesa', 'combo_componentes', 'configuracion_negocio',
+        'ajustes_fiscales', 'autorizaciones_descuento', 'avisos', 'avisos_lecturas',
+        'cajas', 'cajas_fisicas', 'categorias', 'cobros_division_mesa', 'combo_componentes', 'configuracion_negocio',
         'configuracion_smtp', 'conteos', 'conteos_lineas', 'conteos_operaciones',
-        'correos_cierre', 'cuentas_mesa', 'detalle_movimientos', 'detalle_movimientos_combos',
+        'correos_cierre', 'costos_servicios', 'cuentas_mesa', 'cupos_operaciones', 'detalle_movimientos', 'detalle_movimientos_combos',
         'detalle_movimientos_modificadores', 'devoluciones', 'devoluciones_detalle', 'dispositivo_pruebas_usadas', 'dispositivos_pos',
-        'dispositivos_pos_desafios', 'divisiones_mesa', 'elaboraciones', 'eventos_auditoria', 'formulas_intermedios', 'grupos_modificadores',
-        'insumos', 'intentos_fiscales', 'login_intentos', 'mesas', 'modificadores_opciones', 'movimientos', 'movimientos_insumos',
+        'dispositivos_pos_desafios', 'divisiones_mesa', 'elaboraciones', 'envios_diarios', 'eventos_auditoria', 'formulas_intermedios', 'grupos_modificadores',
+        'insumos', 'intentos_fiscales', 'login_intentos', 'mesas', 'metas_venta', 'modificadores_opciones', 'movimientos', 'movimientos_insumos',
         'movimientos_pagos', 'notificacion_destinatarios', 'operaciones_propina', 'operaciones_retiro',
         'ordenes_compra', 'ordenes_compra_lineas', 'ordenes_compra_recepciones', 'pedidos_retiro',
         'pines_supervisor', 'presentaciones_stock',
-        'producto_grupos_modificadores', 'productos', 'propinas', 'proveedores', 'recetas',
+        'producto_grupos_modificadores', 'productos', 'programacion_diario', 'propinas', 'proveedores', 'recetas', 'reportes_diarios',
         'schema_migrations', 'sesiones_admin', 'solicitudes_fiscales', 'usuarios'
     ]);
     assert.equal((await pool.query('SELECT COUNT(*)::int AS total FROM configuracion_negocio')).rows[0].total, 0);
@@ -142,6 +295,39 @@ prueba(`base vacía a v${VERSION_VIGENTE} concurrente con rollback completo ante
     await assert.rejects(pool.query('DELETE FROM cajas WHERE usuario_id = $1', [usuario.id]), /registros históricos/);
     await assert.rejects(pool.query('UPDATE cajas SET monto_inicial = 10 WHERE usuario_id = $1', [usuario.id]), /datos originales/);
     assert.equal((await pool.query('SELECT creado_por FROM notificacion_destinatarios')).rows[0].creado_por, usuario.id);
+});
+
+prueba('v27 a v28 conserva plazas y desafíos anteriores sin inventar operaciones', async (pool) => {
+    const historial = await prepararVersion(pool, 27);
+    const tenant = randomUUID();
+    const { rows: [admin] } = await pool.query(`
+        INSERT INTO usuarios (tenant_id, nombre, nombre_usuario, pin_o_password, rol)
+        VALUES ($1, 'Local', 'local', '', 'admin') RETURNING id
+    `, [tenant]);
+    await pool.query(`INSERT INTO dispositivos_pos (tenant_id, nombre, clave_publica, creado_por, estado)
+        VALUES ($1, 'Anterior', 'sintética', $2, 'activo')`, [tenant, admin.id]);
+    await pool.query(`INSERT INTO dispositivos_pos_desafios (tenant_id, hash_codigo, administrador_id, expira_en)
+        VALUES ($1, 'sintético', $2, now() + interval '5 minutes')`, [tenant, admin.id]);
+    await assert.rejects(ejecutarMigracionesEnPool(pool, () => { throw new Error('Fallo tras v28'); }), /tras v28/);
+    assert.deepEqual(await verificarHistorial(pool, 27), historial);
+    assert.deepEqual(await columnas(pool, 'cupos_operaciones'), []);
+    await actualizar(pool, historial);
+    assert.deepEqual((await pool.query('SELECT id, activo FROM usuarios')).rows, [{ id: admin.id, activo: 1 }]);
+    assert.deepEqual((await pool.query('SELECT estado FROM dispositivos_pos')).rows, [{ estado: 'activo' }]);
+    assert.deepEqual((await pool.query('SELECT usado_en, operacion_cupo FROM dispositivos_pos_desafios')).rows,
+        [{ usado_en: null, operacion_cupo: null }]);
+    assert.equal((await pool.query('SELECT * FROM cupos_operaciones')).rowCount, 0);
+});
+
+prueba('la extensión de invitaciones exige v28 y conserva el historial al instalar y repetir', async (pool) => {
+    const historial = await prepararVersion(pool, 27);
+    await assert.rejects(instalarInvitacionesEnPool(pool), /historial/);
+    assert.deepEqual(await columnas(pool, 'invitaciones_primer_propietario'), []);
+    await actualizar(pool, historial);
+    const vigente = await verificarHistorial(pool);
+    await Promise.all([instalarInvitacionesEnPool(pool), instalarInvitacionesEnPool(pool)]);
+    assert.equal((await pool.query('SELECT FROM invitaciones_primer_propietario')).rowCount, 0);
+    assert.deepEqual(await verificarHistorial(pool), vigente);
 });
 
 prueba(`v${VERSION_VIGENTE} reaplicada conserva el historial, la precisión y las fechas`, async (pool) => {

@@ -14,6 +14,10 @@ import { Card, CardHeader, CardTitle, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { PasswordInput } from '@/components/ui/password-input';
+import { LogoMarca } from '@/app/admin/_components/Marca';
+import { estiloMarca } from '@/app/admin/_lib/marca';
+import { consultarSedeAction, recuperarPendienteAction } from '@/server/actions/sucursales.actions';
+import { esId, guardarResultado, listarAcreditadas } from './_lib/offline-db';
 import { 
     ShoppingCart, 
     ArrowDownCircle, 
@@ -35,10 +39,72 @@ const ATAJOS_POS = new Map([
     ['Digit3', '[data-pos-abrir-cobro]']
 ]);
 
+// Entrada independiente para una sesión de laboratorio. Las rutas generales
+// del POS siguen cerradas en el paso 2, incluso con una sola sede.
+function ConciliacionSede() {
+    const [consulta, mostrar] = useState(null);
+    const [aviso, avisar] = useState('');
+    const [ocupado, bloquear] = useState(false);
+    const lectura = useRef(0);
+    useEffect(() => {
+        const ocultar = () => { ++lectura.current; mostrar(null); avisar(''); bloquear(false); };
+        window.addEventListener('blur', ocultar);
+        window.addEventListener('storage', ocultar);
+        return () => {
+            ++lectura.current;
+            window.removeEventListener('blur', ocultar);
+            window.removeEventListener('storage', ocultar);
+        };
+    }, []);
+
+    async function consultar(ticket) {
+        const id = ++lectura.current;
+        bloquear(true);
+        mostrar(null);
+        avisar('');
+        try {
+            if (ticket) {
+                const res = await recuperarPendienteAction(ticket);
+                if (!res.ok || res.data?.claveVenta !== ticket.claveVenta || !esId(res.data.movimientoId)) {
+                    throw new Error();
+                }
+                await guardarResultado(ticket, { estado: 'sincronizada', movimientoId: res.data.movimientoId,
+                    errorMensaje: null, tipoError: null, proximoIntento: null });
+                if (id === lectura.current) avisar('Movimiento confirmado. Se conservó la clave original.');
+                return;
+            }
+            const res = await consultarSedeAction();
+            if (!res.ok) throw new Error();
+            const filas = await listarAcreditadas(res.data);
+            if (id === lectura.current) mostrar({ ...res.data, filas });
+        } catch {
+            if (id === lectura.current) avisar('Verifica el acceso y el origen con Administración. Conserva el perfil y evita repetir el cobro.');
+        } finally {
+            if (id === lectura.current) bloquear(false);
+        }
+    }
+
+    return <section className="mx-auto max-w-xl space-y-2 break-words p-3 text-sm text-slate-900">
+        <button type="button" disabled={ocupado} className="min-h-11 font-semibold underline"
+            onClick={() => consultar()}>Consultar pendientes acreditados por sede</button>
+        {aviso && <p role="status">{aviso}</p>}
+        {consulta && <>
+            <h2 className="font-bold">Sede activa · {consulta.nombre} · {consulta.usuario.nombre}</h2>
+            {consulta.estaciones.map(e => <p key={e.id}>{e.nombre} · {e.turno_abierto_id
+                ? `Turno #${e.turno_abierto_id}` : 'Sin turno propio abierto'}</p>)}
+            <p>Solo se muestran tickets del censo de esta terminal. Conserva los demás para conciliación.</p>
+            {consulta.filas.map(v => <button key={v.claveVenta} type="button" disabled={ocupado}
+                className="block min-h-11 rounded-lg bg-slate-900 p-2 text-white"
+                onClick={() => consultar(v)}>Reintentar ticket {v.claveVenta.slice(0, 8)} · Turno #{v.cajaId}</button>)}
+        </>}
+    </section>;
+}
+
 function CajaShell({ children }) {
     const pathname = usePathname();
     const {
         cargando,
+        sincronizacion,
         cajaAbierta,
         cajasFisicas,
         usuarios,
@@ -258,6 +324,8 @@ function CajaShell({ children }) {
     // 1. Pantalla de inicio de sesión si no hay operador autenticado
     if (!usuarioActual) {
         return (
+            <>
+            {process.env.NODE_ENV !== 'production' && <ConciliacionSede />}
             <LoginCaja
                 usuarios={usuarios}
                 onLoginExitoso={async (usr, msg) => {
@@ -268,6 +336,7 @@ function CajaShell({ children }) {
                 onError={setError}
                 onLimpiarAlertas={limpiarAlertas}
             />
+            </>
         );
     }
 
@@ -277,10 +346,7 @@ function CajaShell({ children }) {
     return (
         <div
             className="min-h-screen bg-slate-100 text-slate-900 font-sans relative flex flex-col"
-            style={{
-                '--brand-primary': configuracionNegocio?.color_primario || '#0284C7',
-                '--brand-secondary': configuracionNegocio?.color_secundario || '#0F172A'
-            }}
+            style={estiloMarca(configuracionNegocio)}
         >
             {/* BACKDROP SEMITRANSPARENTE */}
             {sidebarAbierto && (
@@ -308,17 +374,7 @@ function CajaShell({ children }) {
                     <div className="p-4 border-b border-slate-800 flex items-center justify-between gap-2">
                         <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-2">
-                                {configuracionNegocio?.logo_url ? (
-                                    <img
-                                        src={configuracionNegocio.logo_url}
-                                        alt=""
-                                        aria-hidden="true"
-                                        className="h-6 w-6 rounded object-contain bg-white/95 p-0.5 shrink-0"
-                                        onError={(e) => { e.currentTarget.style.display = 'none'; }}
-                                    />
-                                ) : (
-                                    <ShoppingCart className="w-5 h-5 text-sky-400 shrink-0" aria-hidden="true" />
-                                )}
+                                <LogoMarca valor={configuracionNegocio?.logo_url} />
                                 <h2 className="font-bold text-sm tracking-tight text-white truncate">
                                     {configuracionNegocio?.nombre_negocio || 'Módulo de Caja'}
                                 </h2>
@@ -528,7 +584,7 @@ function CajaShell({ children }) {
             {/* ÁREA PRINCIPAL DERECHA */}
             <main ref={mainContenedorRef} className="flex-1 flex flex-col min-w-0 w-full overflow-y-auto">
                 {/* BARRA SUPERIOR LIMPIA CON BOTÓN DE MENÚ (3 LÍNEAS) */}
-                <header className="bg-white border-b border-slate-200 px-4 sm:px-6 py-2.5 sticky top-0 z-30 shadow-xs">
+                <header className="marca-acento bg-white border-b border-slate-200 px-4 sm:px-6 py-2.5 sticky top-0 z-30 shadow-xs">
                     <div className="flex items-center justify-between gap-3">
                         <div className="flex items-center gap-3 min-w-0">
                             <button
@@ -536,15 +592,15 @@ function CajaShell({ children }) {
                                 type="button"
                                 onClick={abrirSidebar}
                                 aria-label="Abrir menú de navegación"
-                                className="inline-flex items-center justify-center gap-2 px-3 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 transition-colors border border-slate-300 shadow-xs cursor-pointer group shrink-0"
+                                className="marca-secundaria marca-enlace inline-flex min-h-11 min-w-11 items-center justify-center gap-2 px-3 py-2 rounded-lg shadow-xs cursor-pointer shrink-0"
                                 title="Abrir menú lateral (3 líneas)"
                             >
                                 <span className="flex flex-col gap-1 w-4 h-3.5 justify-center items-center">
-                                    <span className="w-4 h-0.5 bg-slate-700 rounded-full group-hover:bg-slate-900 transition-colors" />
-                                    <span className="w-4 h-0.5 bg-slate-700 rounded-full group-hover:bg-slate-900 transition-colors" />
-                                    <span className="w-4 h-0.5 bg-slate-700 rounded-full group-hover:bg-slate-900 transition-colors" />
+                                    <span className="w-4 h-0.5 bg-current rounded-full" />
+                                    <span className="w-4 h-0.5 bg-current rounded-full" />
+                                    <span className="w-4 h-0.5 bg-current rounded-full" />
                                 </span>
-                                <span className="text-xs font-semibold text-slate-800 hidden sm:inline">Menú</span>
+                                <span className="text-xs font-semibold hidden sm:inline">Menú</span>
                             </button>
 
                             {/* Título de la sección activa */}
@@ -591,10 +647,17 @@ function CajaShell({ children }) {
                             </Button>
                         </div>
                     </div>
+                    <p className="mt-1 break-words text-xs font-semibold text-slate-700">
+                        {usuarioActual.sedeId ? `Sede #${usuarioActual.sedeId}` : 'Sede única'}
+                        {usuarioActual.deviceId && ` · Terminal #${usuarioActual.deviceId}`}
+                    </p>
                 </header>
 
                 {/* CONTENIDO PRINCIPAL */}
                 <div className="p-4 sm:p-6 flex-1">
+                    {sincronizacion.conciliar && <p role="alert" className="mb-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-950">
+                        Hay tickets sin origen verificado. Conserva los datos del sitio y solicita conciliación. Evita volver a cobrar.
+                    </p>}
                     {pathname === '/caja/pos' && cajaAbierta && (
                         <div className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700">
                             <label className="inline-flex min-h-8 items-center gap-2 font-semibold">
