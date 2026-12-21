@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
-const { conBasesPostgres, contextoOperativo } = require('../postgres-fixture');
+const { conBasesPostgres, simularPeticionAccion, contextoOperativo } = require('../postgres-fixture');
 const { ejecutarMigracionesEnPool } = require('../../database/migraciones-tenant');
 const { ejecutarMigracionesControl } = require('../../database/migraciones-control');
 const { crearTenant } = require('../../server/tenancy/tenant-registry');
@@ -151,10 +151,7 @@ test('la acción exige sesión, rol y vista del negocio aunque los IDs coincidan
     });
     process.env.SESSION_SECRET = randomUUID();
     process.env.TENANCY_MODE = 'AWS_MULTI_TENANT';
-    let token;
-    t.mock.method(require('next/headers'), 'cookies', async () => ({
-        get: nombre => nombre === 'pos_session' && token ? { value: token } : undefined
-    }));
+    const solicitar = simularPeticionAccion(t, 'norte');
 
     await conBasesPostgres(['control', 'norte', 'sur'], async (pools, plan) => {
         process.env.CONTROL_DATABASE_URL = plan.control.url;
@@ -178,16 +175,16 @@ test('la acción exige sesión, rol y vista del negocio aunque los IDs coincidan
         await pools.norte.query(`
             INSERT INTO dispositivos_pos (tenant_id, nombre, clave_publica, estado, creado_por)
             VALUES ($1, 'Caja', 'prueba', 'activo', 1)`, [usuarios.norte.tenantId]);
-        token = await crearTokenSesion({ ...usuarios.norte, id: 2, rol: 'user', deviceId: 1 });
+        solicitar('norte', await crearTokenSesion({ ...usuarios.norte, id: 2, rol: 'user', deviceId: 1 }));
         await rechaza(entradaNorte, 403);
-        token = await crearTokenSesion(usuarios.norte);
+        solicitar('norte', await crearTokenSesion(usuarios.norte));
         await rechaza({ ...entradaNorte, tenantId: usuarios.sur.tenantId }, 400);
         await rechaza({ ...entradaNorte, ventanaDias: 0 }, 400);
         await rechaza(entradaSur, 409);
         assert.equal((await pools.norte.query('SELECT id FROM avisos')).rowCount, 0);
         assert.equal((await pools.sur.query('SELECT id FROM avisos')).rowCount, 0);
         assert.equal((await reconciliar(entradaNorte)).data.abiertos, 1);
-        token = await crearTokenSesion(usuarios.sur);
+        solicitar('sur', await crearTokenSesion(usuarios.sur));
         await rechaza(entradaNorte, 409);
         assert.equal((await pools.sur.query('SELECT id FROM avisos')).rowCount, 0);
         assert.equal((await reconciliar(entradaSur)).data.abiertos, 1);

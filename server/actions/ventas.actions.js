@@ -49,7 +49,7 @@ function opcionesVenta(datos) {
         clienteCorreo: datos.clienteCorreo || null,
         clienteExcepcionIdentificacion: datos.clienteExcepcionIdentificacion || null,
         motivoDescuento: datos.motivoDescuento || null,
-        canalVenta: datos.canalVenta,
+        canalVenta: datos.canalVenta ?? datos.canal_venta,
         datosEntrega: datos.datosEntrega,
         referenciaExterna: datos.referenciaExterna,
         claveVenta: datos.claveVenta || null,

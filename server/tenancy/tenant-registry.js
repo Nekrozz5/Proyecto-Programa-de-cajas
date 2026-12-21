@@ -7,6 +7,7 @@
  */
 const crypto = require('crypto');
 const { obtenerPool } = require('../../database/postgres');
+const { ETIQUETA, SLUG_PANEL } = require('./host-plataforma');
 
 const claveResolverSecretoTenant = Symbol.for('programa-cajas.resolverSecretoTenant');
 
@@ -14,12 +15,31 @@ function obtenerPoolControl() {
     return obtenerPool(process.env.CONTROL_DATABASE_URL, { max: 5 });
 }
 
-function validarSlug(slug) {
+function normalizarSlug(slug) {
     const valor = String(slug || '').trim().toLowerCase();
-    if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(valor)) {
+    if (!ETIQUETA.test(valor)) {
         throw new Error('El slug del negocio no es válido.');
     }
     return valor;
+}
+
+function validarSlug(slug) {
+    const valor = normalizarSlug(slug);
+    if (valor === SLUG_PANEL) throw new Error('El slug panel está reservado.');
+    return valor;
+}
+
+// El conjunto de trim() de JavaScript incluye espacios que PostgreSQL puede
+// tratar como letras según la configuración regional de la base de control.
+const ESPACIOS_SLUG = ' \t\n\r\v\f\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff';
+
+// Incluye todos los estados y variantes anteriores a la reserva. Nunca corrige filas.
+async function hayConflictoPanel() {
+    const { rows } = await obtenerPoolControl().query(
+        'SELECT EXISTS (SELECT 1 FROM control_tenants WHERE lower(btrim(slug, $2)) = $1) AS conflicto',
+        [SLUG_PANEL, ESPACIOS_SLUG]
+    );
+    return rows[0].conflicto;
 }
 
 function configurarResolverSecretoTenant(resolver) {
@@ -63,8 +83,8 @@ async function obtenerTenantDatabaseUrl(tenant) {
 }
 
 async function crearTenant({ nombre, slug, databaseName, databaseSecretRef = null, plan = 'standard' }) {
-    const tenantId = crypto.randomUUID();
     const slugNormalizado = validarSlug(slug);
+    const tenantId = crypto.randomUUID();
     const pool = obtenerPoolControl();
     const { rows } = await pool.query(`
         INSERT INTO control_tenants
@@ -88,7 +108,7 @@ async function obtenerTenantPorSlug(slug) {
     const pool = obtenerPoolControl();
     const { rows } = await pool.query(
         'SELECT * FROM control_tenants WHERE slug = $1 AND estado = $2',
-        [validarSlug(slug), 'activo']
+        [normalizarSlug(slug), 'activo']
     );
     return rows[0] || null;
 }
@@ -104,7 +124,9 @@ async function obtenerPoolTenant(tenant) {
 }
 
 module.exports = {
+    ESPACIOS_SLUG,
     crearTenant,
+    hayConflictoPanel,
     configurarResolverSecretoTenant,
     obtenerTenantPorId,
     obtenerTenantPorSlug,

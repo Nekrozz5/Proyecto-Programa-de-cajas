@@ -4,9 +4,9 @@ const { test: base, expect } = require('@playwright/test');
 function opcionesApi(baseURL) {
   // Node no resuelve subdominios .localhost en todos los sistemas.
   const url = new URL(baseURL);
-  const host = url.host;
+  const { host, origin } = url;
   url.hostname = '127.0.0.1';
-  return { baseURL: url.href, extraHTTPHeaders: { host } };
+  return { baseURL: url.href, extraHTTPHeaders: { host, origin } };
 }
 
 const test = base.extend({

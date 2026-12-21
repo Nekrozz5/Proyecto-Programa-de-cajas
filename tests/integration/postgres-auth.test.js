@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const bcrypt = require('bcryptjs');
 
-const { conBasesPostgres } = require('../postgres-fixture');
+const { conBasesPostgres, cabecerasNegocio } = require('../postgres-fixture');
 const { ejecutarMigracionesControl } = require('../../database/migraciones-control');
 const { ejecutarMigracionesEnPool } = require('../../database/migraciones-tenant');
 const { allQuery, getQuery, runQuery, ejecutarConContextoTenant } = require('../../server/repositories/db');
@@ -20,7 +20,7 @@ const {
 } = require('../../server/repositories/dispositivos.repo');
 const { crearDesafioEmparejamiento, consumirDesafioEmparejamiento } = require('../../server/tenancy/device-auth');
 const { obtenerContextoTenantDesdeRequest } = require('../../server/tenancy/tenant-context');
-const { crearTokenSesion, obtenerUsuarioSesion, NOMBRE_COOKIE_SESION } = require('../../server/lib/sesion');
+const { crearTokenSesion, obtenerUsuarioSesion } = require('../../server/lib/sesion');
 
 const tenantA = { tenant_id: crypto.randomUUID(), slug: 'cafeteria' };
 const tenantB = { tenant_id: crypto.randomUUID(), slug: 'otro-negocio' };
@@ -31,9 +31,7 @@ let poolA;
 let poolB;
 
 function solicitud(tenant, token = null) {
-    const headers = new Headers({ host: `${tenant.slug}.fase2.test` });
-    if (token) headers.set('cookie', `${NOMBRE_COOKIE_SESION}=${token}`);
-    return { headers };
+    return { method: 'GET', headers: cabecerasNegocio(tenant.slug, token) };
 }
 
 async function conTenant(tenant, ejecutar) {
@@ -55,7 +53,7 @@ function configurarPruebas(ejecutar) {
     return conBasesPostgres(['control', 'a', 'b'], async ({ control, a, b }, plan) => {
         process.env.CONTROL_DATABASE_URL = plan.control.url;
         process.env.TENANCY_MODE = 'AWS_MULTI_TENANT';
-        process.env.TENANT_HOST_SUFFIX = 'fase2.test';
+        process.env.TENANT_HOST_SUFFIX = 'localhost';
         process.env.TENANT_DATABASE_URLS_JSON = JSON.stringify({ [tenantA.slug]: plan.a.url, [tenantB.slug]: plan.b.url });
         process.env.SESSION_SECRET = crypto.randomBytes(32).toString('hex');
         poolA = a;

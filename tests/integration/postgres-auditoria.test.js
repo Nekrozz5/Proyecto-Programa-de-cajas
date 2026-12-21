@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
-const { conBasesPostgres, contextoOperativo } = require('../postgres-fixture');
+const { conBasesPostgres, simularPeticionAccion, contextoOperativo } = require('../postgres-fixture');
 const { ejecutarMigracionesControl } = require('../../database/migraciones-control');
 const { ejecutarMigracionesEnPool } = require('../../database/migraciones-tenant');
 const { ejecutarConContextoTenant, enTransaccion, getQuery } = require('../../server/repositories/db');
@@ -31,10 +31,7 @@ async function preparar(pool, slug = 'uno') {
 
 test('sesión, roles y dos negocios con los mismos IDs locales en la acción de historial', opciones, async t => {
     const { consultarHistorialAction } = await import('../../server/actions/auditoria.actions.js');
-    let token;
-    t.mock.method(require('next/headers'), 'cookies', async () => ({
-        get: nombre => nombre === 'pos_session' && token ? { value: token } : undefined
-    }));
+    const solicitar = simularPeticionAccion(t, 'uno');
     const secreto = process.env.SESSION_SECRET;
     process.env.SESSION_SECRET = randomUUID();
     t.after(() => {
@@ -45,8 +42,8 @@ test('sesión, roles y dos negocios con los mismos IDs locales en la acción de 
         process.env.CONTROL_DATABASE_URL = plan.control.url;
         process.env.TENANT_DATABASE_URLS_JSON = JSON.stringify({ uno: plan.uno.url, dos: plan.dos.url });
         await ejecutarMigracionesControl();
-        async function ingresar(tenantId, rol, id) {
-            token = await crearTokenSesion({ tenantId, id, rol, nombre: rol, deviceId: 1 });
+        async function ingresar(slug, tenantId, rol, id) {
+            solicitar(slug, await crearTokenSesion({ tenantId, id, rol, nombre: rol, deviceId: 1 }));
         }
         async function denegado(status, filtros) {
             const respuesta = await consultarHistorialAction(filtros);
@@ -54,12 +51,13 @@ test('sesión, roles y dos negocios con los mismos IDs locales en la acción de 
             assert.equal(respuesta.ok, false);
             assert.equal(respuesta.data, null);
         }
-        await denegado(401);
         for (const slug of ['uno', 'dos']) {
             const contexto = await preparar(pools[slug], slug);
             const { tenantId } = contexto;
             await pools.control.query(`INSERT INTO control_tenants (tenant_id, nombre, slug, database_name)
                 VALUES ($1, $2, $2, $3)`, [tenantId, slug, plan[slug].base]);
+            solicitar(slug, null);
+            await denegado(401);
             await ejecutarConContextoTenant(contexto, async () => {
                 await assert.rejects(reabrirCajaConPermiso(3, 1, 'rechazada'), /Permiso/);
                 const carrera = await Promise.allSettled([
@@ -69,10 +67,10 @@ test('sesión, roles y dos negocios con los mismos IDs locales en la acción de 
                 assert.match(carrera.find(r => r.status === 'rejected').reason.message, /abierto/);
                 await assert.rejects(reabrirCajaConPermiso(2, 1, 'repetida'), /abierto/);
             });
-            await ingresar(tenantId, 'user', 3);
+            await ingresar(slug, tenantId, 'user', 3);
             await denegado(403, { rol: 'admin' });
             for (const [rol, id] of [['propietario', 1], ['admin', 2], ['developer', 4]]) {
-                await ingresar(tenantId, rol, id);
+                await ingresar(slug, tenantId, rol, id);
                 const respuesta = await consultarHistorialAction();
                 assert.equal(respuesta.ok, true, respuesta.error);
                 const { eventos, cobertura } = respuesta.data;

@@ -11,6 +11,7 @@ const {
     redondear2
 } = require('./db');
 const { obtenerMargenesMatriz } = require('./margenes.repo');
+const { exigirSedeUnica, sedeOperacion } = require('./sucursales.repo');
 const { bolivianosACentavos, centavosABolivianos, restarCentavos } = require('../../lib/dinero');
 const {
     diaLocalVencimientos, normalizarFechaVencimiento, calcularDiasHastaVencimiento
@@ -33,6 +34,7 @@ const INSUMO_CON_VENCIMIENTO_SQL = "i.activo = 1 AND i.stock_actual > 0 AND TRIM
  * @param {number} [dias=30] Ventana temporal en días
  */
 async function obtenerMatrizRendimiento(dias = 30) {
+    await exigirSedeUnica();
     const diasValidados = Math.max(1, parseInt(dias, 10) || 30);
     const { filas, totales, sinDesglose } = await obtenerMargenesMatriz(diasValidados);
     const productos = filas.map((r) => {
@@ -120,6 +122,7 @@ async function obtenerMatrizRendimiento(dias = 30) {
  * Con paginación interna devuelve solo los identificadores exactos para reconciliar avisos.
  */
 async function obtenerSemaforoReposicion(pagina = null) {
+    await sedeOperacion(undefined, true);
     const sqlInsumos = `
         SELECT 
             id,
@@ -193,6 +196,7 @@ async function obtenerSemaforoReposicion(pagina = null) {
  * - 'vigente_mas_30d' (> 30 días)
  */
 async function obtenerRadarVencimientos() {
+    await sedeOperacion(undefined, true);
     const hoy = diaLocalVencimientos(new Date());
     const sqlInsumos = `
         SELECT 

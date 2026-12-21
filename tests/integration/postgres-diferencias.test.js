@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { randomBytes } = require('node:crypto');
-const { conBasesPostgres, contextoOperativo } = require('../postgres-fixture');
+const { conBasesPostgres, simularPeticionAccion, contextoOperativo } = require('../postgres-fixture');
 const { ejecutarMigracionesControl } = require('../../database/migraciones-control');
 const { ejecutarMigracionesEnPool, crearEsquemaDePrueba } = require('../../database/migraciones-tenant');
 const { ejecutarConContextoTenant, enTransaccion } = require('../../server/repositories/db');
@@ -189,10 +189,7 @@ test('cierres heredados, fecha boliviana y ausencia de actor histórico', opcion
 
 test('acción administrativa: sesión real, roles, aislamiento y contrato de errores', opciones, async t => {
     const { consultarDiferenciasAction } = await import('../../server/actions/diferencias.actions.js');
-    let token;
-    t.mock.method(require('next/headers'), 'cookies', async () => ({
-        get: nombre => nombre === 'pos_session' && token ? { value: token } : undefined
-    }));
+    const solicitar = simularPeticionAccion(t, 'uno');
     const secreto = process.env.SESSION_SECRET;
     process.env.SESSION_SECRET = randomBytes(32).toString('hex');
     t.after(() => {
@@ -209,7 +206,6 @@ test('acción administrativa: sesión real, roles, aislamiento y contrato de err
             assert.equal(respuesta.status, status);
             assert.equal(respuesta.data, null);
         }
-        await denegado(401);
         const contextos = {};
         for (const [slug, conteo] of [['uno', 97], ['dos', 102]]) {
             const pool = pools[slug];
@@ -229,9 +225,11 @@ test('acción administrativa: sesión real, roles, aislamiento y contrato de err
             });
         }
         for (const [slug, neto] of [['uno', -3], ['dos', 2]]) {
+            solicitar(slug, null);
+            await denegado(401);
             const { tenantId } = contextos[slug];
             const ingresar = async (rol, id) => {
-                token = await crearTokenSesion({ id, rol, nombre: rol, tenantId, deviceId: 1 });
+                solicitar(slug, await crearTokenSesion({ id, rol, nombre: rol, tenantId, deviceId: 1 }));
             };
             await ingresar('user', 3);
             await denegado(403);

@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
-const { conBasesPostgres, contextoOperativo } = require('../postgres-fixture');
+const { conBasesPostgres, simularPeticionAccion, contextoOperativo } = require('../postgres-fixture');
 const { ejecutarMigracionesEnPool } = require('../../database/migraciones-tenant');
 const { ejecutarMigracionesControl } = require('../../database/migraciones-control');
 const { VERSION_VIGENTE, prepararVersion, verificarHistorial, actualizar } = require('../fixtures/migrations');
@@ -168,10 +168,7 @@ test('acciones con sesión vigente, permisos y cambio de negocio con IDs iguales
     });
     process.env.SESSION_SECRET = randomUUID();
     process.env.TENANCY_MODE = 'AWS_MULTI_TENANT';
-    let token;
-    t.mock.method(require('next/headers'), 'cookies', async () => ({
-        get: nombre => nombre === 'pos_session' && token ? { value: token } : undefined
-    }));
+    const solicitar = simularPeticionAccion(t, 'norte');
     const rechazo = async (peticion, status) => {
         const respuesta = await peticion;
         assert.equal(respuesta.status, status);
@@ -199,11 +196,11 @@ test('acciones con sesión vigente, permisos y cambio de negocio con IDs iguales
         await pools.norte.query(`
             INSERT INTO dispositivos_pos (tenant_id, nombre, clave_publica, estado, creado_por)
             VALUES ($1, 'Caja', 'prueba', 'activo', 1)`, [usuarios.norte.tenantId]);
-        token = await sesion(3, 'user');
+        solicitar('norte', await sesion(3, 'user'));
         await rechazo(acciones.contarAvisosAction(), 403);
         await rechazo(acciones.marcarAvisosLeidosAction({ ids: ['1'] }), 403);
         for (const [id, rol] of [[4, 'propietario'], [5, 'developer'], [1, 'admin']]) {
-            token = await sesion(id, rol);
+            solicitar('norte', await sesion(id, rol));
             assert.equal((await acciones.contarAvisosAction()).data.pendientes, 1);
         }
         const { vista } = (await acciones.contarAvisosAction()).data;
@@ -211,10 +208,10 @@ test('acciones con sesión vigente, permisos y cambio de negocio con IDs iguales
         await rechazo(acciones.marcarAvisosLeidosAction({ ...lote, usuarioId: 2 }), 400);
         await rechazo(acciones.listarAvisosAction({ vista, tenantId: usuarios.sur.tenantId }), 400);
         assert.equal((await acciones.marcarAvisosLeidosAction(lote)).data.nuevasLecturas, 1);
-        token = await sesion(2, 'admin');
+        solicitar('norte', await sesion(2, 'admin'));
         await rechazo(acciones.marcarAvisosLeidosAction(lote), 409);
         assert.equal((await acciones.contarAvisosAction()).data.pendientes, 1);
-        token = await sesion(1, 'admin', 'sur');
+        solicitar('sur', await sesion(1, 'admin', 'sur'));
         await rechazo(acciones.listarAvisosAction({ vista }), 409);
         await rechazo(acciones.detalleAvisoAction({ vista, id: '1' }), 409);
         await rechazo(acciones.marcarAvisosLeidosAction(lote), 409);

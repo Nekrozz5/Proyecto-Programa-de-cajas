@@ -20,6 +20,11 @@ test.describe('AV · Simulador de recetas', () => {
   }) => {
     await prepararEnBaseComercial(poolComercial, async cliente => {
       await cliente.query(`
+        INSERT INTO costos_servicios (tenant_id, usuario_id, nombre, mes, tipo, centavos)
+        SELECT tenant_id, id, 'Alquiler', date_trunc('month', now() AT TIME ZONE 'America/La_Paz'), 'fijo', 200000
+        FROM usuarios WHERE rol = 'admin' LIMIT 1
+      `);
+      await cliente.query(`
         UPDATE insumos SET unidad_medida = 'gramos', costo_por_unidad = 0.048000, stock_actual = 1000
         WHERE nombre = 'Insumo Cafe E2E'
       `);
@@ -53,6 +58,18 @@ test.describe('AV · Simulador de recetas', () => {
     const base = simulador.getByRole('region', { name: 'Escenario base' });
     const alternativo = simulador.getByRole('region', { name: 'Escenario alternativo' });
     await expect(base.getByText('Bs 6.0000', { exact: true })).toBeVisible();
+    await simulador.getByLabel('Unidades del negocio').fill('1000');
+    await simulador.getByLabel('Margen objetivo (%)').fill('20');
+    await expect(base).toContainText('Costo total unitarioBs 8.0000');
+    await expect(base).toContainText('Margen con servicios20.00 %');
+    await expect(base).toContainText('Precio sugerido al 20 %Bs 10.00');
+    await expect(base).toContainText('Punto de equilibrio500 unidades');
+    await simulador.getByLabel('Margen objetivo (%)').fill('100');
+    await expect(simulador.getByText(/Usa de 0 a 99/)).toBeVisible();
+    await simulador.getByLabel('Margen objetivo (%)').fill('30');
+    await expect(base).toContainText('Precio sugerido al 30 %Bs 11.43');
+    await simulador.getByRole('button', { name: 'Usar ventas del mes' }).click();
+    await expect(base.getByText('Costo total unitario')).toBeHidden();
     await expect(base.getByText('40.00 %', { exact: true })).toBeVisible();
     const ingrediente = simulador.getByRole('group', { name: 'Ingrediente 1' });
     const costo = ingrediente.getByLabel('Costo por gramos (Bs)');
@@ -126,5 +143,6 @@ test.describe('AW · Catálogo sin recetas', () => {
     await expect(simulador.getByLabel('Producto con receta')).toBeVisible();
     await simulador.getByLabel('Producto con receta').selectOption({ label: 'Cafe E2E' });
     await expect(simulador.getByRole('region', { name: 'Escenario base' })).toContainText('Bs 2.5000');
+    await expect(simulador.getByRole('region', { name: 'Escenario base' })).toContainText('Precio sugerido sin servicios al 30 % · Bs 3.58');
   });
 });

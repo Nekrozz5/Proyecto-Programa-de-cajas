@@ -1,4 +1,5 @@
 const { createHash } = require('node:crypto');
+const { sedeOperacion } = require('./sucursales.repo');
 const { exigirContextoTenant } = require('../tenancy/tenant-context');
 const { allQuery, getQuery, runQuery, enTransaccion } = require('./db');
 const { cmvLineaSql } = require('./reportes.repo');
@@ -8,6 +9,7 @@ const { centavosABolivianos, bolivianosACentavos, sumarCentavos } = require('../
 const huella = valor => createHash('sha256').update(JSON.stringify(valor)).digest('hex');
 
 async function autorizar(usuario) {
+    await sedeOperacion(usuario?.id ?? null, true);
     const { tenantId } = exigirContextoTenant();
     if (usuario?.tenantId !== tenantId) rechazar('Negocio no autorizado.', 403);
     const actor = await getQuery(`

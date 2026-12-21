@@ -65,11 +65,11 @@ async function prepararNegocio(pool, slug, databaseName) {
 function solicitud(negocio, opciones = {}) {
     const { slug, compraId, token } = negocio;
     const { body, tipo = 'image/png', extra = '', sesion = token, cabeceras = {} } = opciones;
-    const host = `${slug}.localhost`;
+    const host = `${slug}.localhost:${process.env.PORT || 3000}`;
     return new Request(`http://${host}/api/adjuntos?compraId=${compraId}${extra}`, {
         method: body === undefined ? 'GET' : 'POST', body, duplex: 'half',
         headers: {
-            host, ...(sesion ? { cookie: 'pos_session=' + sesion } : {}),
+            host, origin: `http://${host}`, ...(sesion ? { cookie: 'pos_session=' + sesion } : {}),
             'content-type': tipo, 'x-adjunto-compra': '1', ...cabeceras
         }
     });

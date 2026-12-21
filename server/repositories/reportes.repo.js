@@ -1,8 +1,8 @@
 /**
  * server/repositories/reportes.repo.js
  * Repositorio para la agregación de estadísticas financieras, análisis de tendencias horarias,
- * desglose de métodos de pago y exportación en CSV sanitizado. El Excel general tiene 10 hojas,
- * incluida Pendientes Fiscales. El RCV Compras y el paquete mensual se exportan por separado.
+ * desglose de métodos de pago y exportación en CSV sanitizado. El Excel general tiene 10 hojas
+ * base y dos de servicios cuando hay costos configurados.
  */
 
 const { generarReporteExcelDesdeDatos, construirRCVComprasExcel, construirPaqueteMensualExcel } = require('../reportes/excel-workbook');
@@ -12,6 +12,10 @@ const {
     redondear2
 } = require('./db');
 const { obtenerConfiguracionNegocio } = require('./configuracion.repo');
+const { proyeccionesMensuales, obtenerProyeccionServicios } = require('./servicios.repo');
+const { mesConsulta } = require('../domain/servicios');
+const { validarMargen } = require('../../lib/rentabilidad-servicios');
+const { exigirTurno, exigirSedeUnica, sedeOperacion, denegar } = require('./sucursales.repo');
 const { calcularCreditoFiscalDocumento } = require('../domain/fiscal');
 const { prorratearDescuentoTicket } = require('../domain/costos');
 const { bolivianosACentavos, centavosABolivianos, sumarCentavos, restarCentavos } = require('../../lib/dinero');
@@ -31,10 +35,11 @@ const redondeoSql = (expresion) => `ROUND((${expresion})::numeric, 2)::double pr
 // antes de multiplicar evita que la cantidad DOUBLE reduzca el producto a float.
 const costoExactoSql = '(d.cantidad::text::numeric * d.costo_unitario::numeric)';
 const cmvTicketSql = `ROUND(SUM(${costoExactoSql}), 2)`;
-const cmvMovimientoSql = `COALESCE(CASE WHEN m.categoria_contable = 'devolucion' THEN
-    (SELECT -SUM(costo) FROM devoluciones_detalle WHERE movimiento_id = m.id AND reponer)
-    ELSE (SELECT ${cmvTicketSql} FROM detalle_movimientos d WHERE d.movimiento_id = m.id)
+const cmvMovimiento = (esquema = '') => `COALESCE(CASE WHEN m.categoria_contable = 'devolucion' THEN
+    (SELECT -SUM(costo) FROM ${esquema}devoluciones_detalle WHERE movimiento_id = m.id AND reponer)
+    ELSE (SELECT ${cmvTicketSql} FROM ${esquema}detalle_movimientos d WHERE d.movimiento_id = m.id)
     END, 0) AS costo_cmv`;
+const cmvMovimientoSql = cmvMovimiento();
 const pisoSql = `FLOOR(${costoExactoSql} * 100)`;
 // Cada línea conserva el piso de su propio costo. El descuento no interviene.
 const cmvLineaSql = `(${pisoSql} + CASE WHEN
@@ -94,7 +99,64 @@ function* prorratearPorMovimiento(lineas, devueltas) {
     if (devueltas.length) yield { grupo: devueltas, reparto: devueltas };
 }
 
+// Única lectura que puede cruzar sedes. La selección se vuelve a autorizar
+// dentro de la transacción del actor y no cambia la vista operativa de escritura.
+async function resumenSedes({ sedes, desde = null, hasta = null } = {}) {
+    const sede = await sedeOperacion(undefined, true);
+    if (!sede?.operativa) throw denegar();
+    const consolidado = sedes !== undefined;
+    if (consolidado && (!sede.consolidar || sede.rol !== 'propietario' || !Array.isArray(sedes) ||
+        !sedes.length || sedes.some(id => !['string','number'].includes(typeof id) ||
+            !/^[1-9]\d*$/.test(String(id)) || !Number.isSafeInteger(Number(id))))) throw denegar();
+    const ids = consolidado ? sedes.map(String) : [sede.id];
+    if (new Set(ids).size !== ids.length || [desde, hasta].some(d => d !== null &&
+        (typeof d !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(d))) || (desde && hasta && desde > hasta)) throw denegar();
+    const alcance = await allQuery(`SELECT s.id, s.codigo FROM sucursal_accesos a JOIN sucursales s
+        ON s.id=a.sede_id AND s.tenant_id=a.tenant_id
+        WHERE a.tenant_id=$1 AND a.usuario_id=$2 AND a.sede_id=ANY($3::bigint[])
+            AND a.activo AND (NOT $4 OR a.consolidar) ORDER BY s.id FOR SHARE OF a, s`,
+    [sede.tenantId, sede.usuarioId, ids, consolidado]);
+    if (alcance.length !== ids.length) throw denegar();
+    const importes = await allQuery(`
+        WITH hechos AS (
+            SELECT t.sede_id, m.estado, m.categoria_contable AS categoria, m.tipo, m.monto, ${cmvMovimiento('operacion.')},
+                pagos.efectivo, pagos.qr
+            FROM sucursal_turnos t JOIN operacion.movimientos m ON m.caja_id=t.turno_id
+            CROSS JOIN LATERAL (
+                SELECT sum(p.monto) FILTER (WHERE metodo_pago='efectivo') AS efectivo,
+                       sum(p.monto) FILTER (WHERE metodo_pago='qr') AS qr
+                FROM operacion.movimientos_pagos p WHERE p.movimiento_id=m.id
+            ) pagos
+            WHERE t.tenant_id=$1 AND t.sede_id=ANY($2::bigint[])
+              AND ($3::date IS NULL OR m.fecha_hora >= ($3::date::timestamp AT TIME ZONE 'America/La_Paz'))
+              AND ($4::date IS NULL OR m.fecha_hora < (($4::date + 1)::timestamp AT TIME ZONE 'America/La_Paz'))
+        )
+        SELECT s.id AS "sedeId",
+            count(*) FILTER (WHERE estado='anulado')::int AS anulados,
+            count(*) FILTER (WHERE estado='completado' AND categoria='venta')::int AS tickets,
+            COALESCE(sum(CASE WHEN categoria='venta' THEN monto WHEN categoria='devolucion' THEN -monto END)
+                FILTER (WHERE estado='completado'),0) AS ventas,
+            COALESCE(sum(costo_cmv) FILTER (WHERE estado='completado' AND categoria IN ('venta','devolucion')),0) AS cmv,
+            COALESCE(sum(CASE WHEN tipo='egreso' THEN -efectivo ELSE efectivo END)
+                FILTER (WHERE estado='completado'),0) AS efectivo,
+            COALESCE(sum(CASE WHEN tipo='egreso' THEN -qr ELSE qr END)
+                FILTER (WHERE estado='completado'),0) AS qr
+        FROM unnest($2::bigint[]) s(id) LEFT JOIN hechos h ON h.sede_id=s.id
+        GROUP BY GROUPING SETS ((s.id), ()) ORDER BY s.id
+    `, [sede.tenantId, ids, desde, hasta]);
+    const existenciasActuales = await allQuery(`
+        SELECT sede_id AS "sedeId", insumo_id AS "insumoId", sum(stock_actual) AS unidades,
+            sum(stock_actual*costo_por_unidad) AS valor
+        FROM operacion.saldos WHERE tenant_id=$1 AND sede_id=ANY($2::bigint[])
+        GROUP BY GROUPING SETS ((sede_id,insumo_id),(insumo_id)) ORDER BY insumo_id, sede_id
+    `, [sede.tenantId, ids]);
+    const { sedeId, ...total } = importes.pop();
+    return { alcance, desde, hasta, porSede: importes, total, existenciasActuales };
+}
+
 async function obtenerEstadisticasCaja(cajaId) {
+    await sedeOperacion(undefined, true);
+    await exigirTurno(cajaId);
     const config = await obtenerConfiguracionNegocio();
     const ivaPorc = Number(config?.iva_porcentaje ?? 13);
     const itPorc = Number(config?.it_porcentaje ?? 3);
@@ -288,6 +350,8 @@ async function obtenerEstadisticasCaja(cajaId) {
 }
 
 async function obtenerDesgloseMetodosPago(cajaId) {
+    await sedeOperacion(undefined, true);
+    await exigirTurno(cajaId);
     // Fuente de verdad del dinero: tabla movimientos_pagos vinculada a ventas comerciales completadas
     const pagosVentas = await allQuery(
         `SELECT mp.metodo_pago,
@@ -321,6 +385,7 @@ async function obtenerDesgloseMetodosPago(cajaId) {
 }
 
 async function obtenerTendenciasVentas() {
+    await sedeOperacion(undefined, true);
     const hora = `TO_CHAR(${horaBoliviaSql('m.fecha_hora')}, 'HH24:00')`;
     const hoy = diaLocal('CURRENT_TIMESTAMP');
     const inicioSemana = `TO_CHAR(${horaBoliviaSql('CURRENT_TIMESTAMP')}::date - 7, 'YYYY-MM-DD')`;
@@ -395,6 +460,7 @@ function construirClausulaFiltroMovimientos(cajaId = null, filtros = {}, aliasMo
 }
 
 async function generarReporteCSV(cajaId = null, filtros = {}) {
+    await exigirSedeUnica();
     const negocio = await obtenerConfiguracionNegocio();
     const ivaPorc = Number(negocio?.iva_porcentaje ?? 13);
     const itPorc = Number(negocio?.it_porcentaje ?? 3);
@@ -516,6 +582,7 @@ async function generarReporteCSV(cajaId = null, filtros = {}) {
 }
 
 async function obtenerMetadatosReporteCSV(cajaId = null, filtros = {}) {
+    await exigirSedeUnica();
     const negocio = await obtenerConfiguracionNegocio();
     return {
         negocio: negocio?.nombre_negocio || 'Mi Negocio',
@@ -529,11 +596,29 @@ async function obtenerMetadatosReporteCSV(cajaId = null, filtros = {}) {
 }
 
 async function generarReporteExcel(cajaId = null, filtros = {}) {
+    await exigirSedeUnica();
+    const margen = validarMargen(filtros.margen);
     const datos = await obtenerDatosReporteExcel(cajaId, filtros);
+    // Los adjuntos y reportes de turno conservan el alcance de caja.
+    if (!cajaId) {
+        const desde = filtros.desde?.slice(0, 7);
+        const hasta = filtros.hasta?.slice(0, 7) || mesConsulta({});
+        const meses = await proyeccionesMensuales(desde, hasta);
+        datos.margen = margen;
+        datos.mesesServicios = meses.map(m => {
+            const [anio, mes] = m.mes.split('-').map(Number);
+            const ultimoDia = new Date(Date.UTC(anio, mes, 0)).getUTCDate();
+            const completo = !filtros.usuarioId && !filtros.cajaFisicaId &&
+                (!filtros.desde || filtros.desde <= m.mes + '-01') &&
+                (!filtros.hasta || filtros.hasta >= m.mes + '-' + ultimoDia);
+            return { ...m, completo };
+        });
+    }
     return generarReporteExcelDesdeDatos(datos);
 }
 
 async function obtenerDatosReporteExcel(cajaId, filtros) {
+    await exigirSedeUnica();
     const datos = await cargarDatosReporteExcel(cajaId, filtros);
     // El libro general convertiría un reparto ausente en importes de cero.
     return { ...datos, detallesVentas: datos.detallesVentas.filter((d) => d.ingreso_neto !== null) };
@@ -854,6 +939,7 @@ async function cargarDatosReporteExcel(cajaId, filtros) {
  * @returns {Promise<Array<Object>>} Registros con las 22 columnas base del SIAT + metadatos
  */
 async function obtenerComprasFacturadasRCV({ desde, hasta, cajaId } = {}) {
+    await exigirSedeUnica();
     const condIns = [
         `mi.tipo = 'compra'`,
         `COALESCE(mi.con_factura, 0) = 1`
@@ -1251,7 +1337,9 @@ function conciliarVentasProveedor(ventas, reporteProveedor) {
     return diferencias;
 }
 
-async function generarPaqueteMensualExcel({ mes, reporteProveedorCsv = '', usuarioGenerador = 'Administrador / Sistema' } = {}) {
+async function generarPaqueteMensualExcel({ mes, reporteProveedorCsv = '', usuarioGenerador = 'Administrador / Sistema', margen } = {}) {
+    await exigirSedeUnica();
+    const objetivo = validarMargen(margen);
     if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(String(mes || ''))) {
         const error = new Error('Seleccione un mes válido con formato AAAA-MM'); error.status = 400; throw error;
     }
@@ -1259,6 +1347,7 @@ async function generarPaqueteMensualExcel({ mes, reporteProveedorCsv = '', usuar
     const desde = `${mes}-01`;
     const hasta = `${mes}-${String(new Date(Date.UTC(anio, numeroMes, 0)).getUTCDate()).padStart(2, '0')}`;
     const datos = await cargarDatosReporteExcel(null, { desde, hasta, usuarioGenerador });
+    const costosServicios = await obtenerProyeccionServicios({ mes });
     const { movimientos, comprasRCV, detallesVentas } = datos;
     const ventas = movimientos.filter((m) => m.tipo === 'ingreso' && m.categoria_contable === 'venta');
     const solicitudesMes = await allQuery(`SELECT sf.movimiento_id, sf.estado, sf.estado_proveedor,
@@ -1319,7 +1408,7 @@ async function generarPaqueteMensualExcel({ mes, reporteProveedorCsv = '', usuar
            AND ${diaLocal('m.fecha_anulacion')} BETWEEN $1 AND $2 ORDER BY m.fecha_anulacion`, [desde, hasta]
     );
     return construirPaqueteMensualExcel({
-        datos, mes, usuarioGenerador, ventas, solicitudesMes, ajustesMes, egresos,
+        datos, mes, usuarioGenerador, ventas, solicitudesMes, ajustesMes, egresos, costosServicios, margen: objetivo,
         pendientes, cantidadComprasPendientes, pendientesIds, reporteProveedor,
         conciliacion, pagos, cajasMes, reaperturasMes, anulacionesMes, comprasRCV,
         detallesVentas
@@ -1327,6 +1416,7 @@ async function generarPaqueteMensualExcel({ mes, reporteProveedorCsv = '', usuar
 }
 
 module.exports = {
+    resumenSedes,
     cmvLineaSql,
     importesProrrateoSql,
     prorratearPorMovimiento,

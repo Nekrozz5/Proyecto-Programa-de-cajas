@@ -10,11 +10,18 @@ import {
     corregirCompraInsumo,
     registrarMermaInsumo,
     ajustarStockPorConteo,
+    obtenerKardexDetallado,
     verificarIntegridadKardexInsumos,
     validarFormatoFechaYYYYMMDD
 } from '../repositories/inventario.repo';
 
 const ROLES_ADMIN = ['admin', 'propietario', 'developer'];
+
+export async function consultarKardexAction({ insumoId, tipo, desde, hasta, antesDeId } = {}) {
+    return ejecutarAction(ROLES_ADMIN, () => obtenerKardexDetallado({
+        insumoId, tipo, desde, hasta, antesDeId, limite: 150
+    }));
+}
 
 /**
  * Registra una compra de insumo / materia prima con Costo Promedio Ponderado y actualización en cascada de recetas.

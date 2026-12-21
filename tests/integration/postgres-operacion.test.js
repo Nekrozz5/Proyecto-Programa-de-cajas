@@ -226,7 +226,7 @@ async function comprobarArqueoCentavos(tenantId) {
     await ventas.registrarIngresoEfectivo(cajaId, '10.00', 'Cambio', operador);
     await ventas.registrarEgreso(cajaId, '3.25', 'Gasto de caja', 'efectivo', operador);
     await ventas.registrarEgreso(cajaId, '0.50', 'Gasto bancario', 'qr', admin);
-    await ventas.registrarVentaCompleta({ ...venta, metodoPago: 'pedidos_ya' });
+    await comprobarPausaPedidosYa(venta);
     const anulada = await ventas.registrarVentaCompleta({ ...venta, metodoPago: 'qr' });
     await ventas.anularMovimientoConPermiso(admin, anulada.movimientoId, 'Devolución antes del cierre');
 
@@ -579,3 +579,33 @@ test('VENTA-004 y VENTA-007 · descuentos por rol y anulaciones denegadas conser
         });
     })
 );
+
+async function comprobarPausaPedidosYa(venta) {
+    const antes = await consultarEstadoComercial(allQuery);
+    for (const datos of [
+        { metodoPago: 'pedidos_ya' },
+        { metodoPago: 'pedidos_ya', canalVenta: 'local' },
+        { metodoPago: 'qr', canalVenta: 'pedidos_ya' },
+        { metodoPago: 'efectivo', canal_venta: 'pedidos_ya', origen_offline: true,
+            claveVenta: randomUUID(), created_at: new Date().toISOString() }
+    ]) {
+        await assert.rejects(ventas.registrarVentaCompleta({ ...venta, ...datos }),
+            { status: 422, message: /PedidosYa.*desactivadas/ });
+    }
+    assert.deepEqual(await consultarEstadoComercial(allQuery), antes);
+
+    // Simular un ticket previo a la pausa sin modificar movimientos ya confirmados.
+    const claveVenta = randomUUID();
+    const { lastID } = await runQuery(`
+        INSERT INTO movimientos (caja_id, usuario_id, tipo, subtotal_bruto, monto, metodo_pago, canal_venta, clave_venta)
+        VALUES ($1, $2, 'ingreso', 35.90, 35.90, 'qr', 'pedidos_ya', $3) RETURNING id
+    `, [venta.cajaId, venta.usuarioId, claveVenta]);
+    await runQuery("INSERT INTO movimientos_pagos (movimiento_id, metodo_pago, monto) VALUES ($1, 'pedidos_ya', 35.90)", [lastID]);
+    await runQuery(`INSERT INTO detalle_movimientos (movimiento_id, producto_id, cantidad, precio_unitario, costo_unitario, subtotal)
+        VALUES ($1, $2, 1, 35.90, 1, 35.90)`, [lastID, venta.items[0].productoId]);
+    const conHistorica = await consultarEstadoComercial(allQuery);
+    const repetida = await ventas.registrarVentaCompleta({ ...venta, metodoPago: 'pedidos_ya', claveVenta });
+    assert.equal(repetida.repetida, true);
+    assert.equal(repetida.movimientoId, lastID);
+    assert.deepEqual(await consultarEstadoComercial(allQuery), conHistorica);
+}

@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const ExcelJS = require('exceljs');
-const { conBasesPostgres, contextoOperativo } = require('../postgres-fixture');
+const { conBasesPostgres, simularPeticionAccion, contextoOperativo } = require('../postgres-fixture');
 const { ejecutarMigracionesEnPool } = require('../../database/migraciones-tenant');
 const { ejecutarMigracionesControl } = require('../../database/migraciones-control');
 const { crearTokenSesion } = require('../../server/lib/sesion');
@@ -12,6 +12,7 @@ const { previsualizarDevolucion: ver, registrarDevolucion: registrar } = require
 const { registrarVentaCompleta, anularMovimientoConPermiso } = require('../../server/repositories/ventas.repo');
 const { obtenerResumenCaja, cerrarCaja } = require('../../server/repositories/cajas.repo');
 const reportes = require('../../server/repositories/reportes.repo');
+const { guardarServicio, obtenerProyeccionServicios } = require('../../server/repositories/servicios.repo');
 const { verificarIntegridadKardexInsumos } = require('../../server/repositories/inventario.repo');
 
 const opciones = { skip: !process.env.POSTGRES_TEST_URL && 'Se requiere PostgreSQL temporal' };
@@ -63,6 +64,26 @@ async function estado(pool) {
                (SELECT stock_actual FROM insumos WHERE id = 1) AS stock
     `);
 }
+
+test('el prorrateo de servicios usa las unidades que quedan después de devolver', opciones, () =>
+    conBasesPostgres(['negocio'], async ({ negocio: pool }) => {
+        const { admin, ejecutar } = await preparar(pool, 'negocio');
+        await ejecutar(async () => {
+            await vender();
+            const { mes } = await fila(pool, "SELECT to_char(fecha_hora AT TIME ZONE 'America/La_Paz', 'YYYY-MM') AS mes FROM movimientos WHERE id = 1");
+            await guardarServicio({ mes, nombre: 'Luz', tipo: 'variable', importe: 12, version: 0 }, admin);
+            assert.equal((await obtenerProyeccionServicios({ mes })).unidades, 3);
+            await registrar(admin, await solicitud(admin));
+            assert.equal((await obtenerProyeccionServicios({ mes })).unidades, 2);
+            const libro = new ExcelJS.Workbook();
+            await libro.xlsx.load(await reportes.generarPaqueteMensualExcel({ mes }));
+            const costos = libro.getWorksheet('Costos por producto');
+            assert.equal(costos.getCell('C2').value, 2);
+            assert.equal(costos.getCell('G2').value, 6);
+            await registrar(admin, await solicitud(admin, [linea(2, false)]));
+            assert.equal((await obtenerProyeccionServicios({ mes })).unidades, 0);
+        });
+    }));
 
 test('mixto de Bs 10, reintentos, última unidad concurrente, arqueo y costo sin reposición', opciones, () =>
     conBasesPostgres(['negocio'], async ({ negocio: pool }) => {
@@ -231,16 +252,12 @@ test('el propietario devuelve por detalle un insumo compartido y solo repone el 
         });
     }));
 
-test('acciones con cookie simulada y sesión de base real, rol restringido y revocación', opciones, () =>
+test('acciones con cookie simulada y sesión de base real, rol restringido y revocación', opciones, t =>
     conBasesPostgres(['control', 'tienda'], async ({ control, tienda }, plan) => {
         const { admin, ejecutar } = await preparar(tienda, 'tienda');
         const { previsualizarDevolucionAction, registrarDevolucionAction } =
             await import('../../server/actions/devoluciones.actions.js');
-        const cabeceras = require.resolve('next/headers');
-        require(cabeceras);
-        const original = require.cache[cabeceras].exports;
         const entorno = { ...process.env };
-        let token;
         try {
             Object.assign(process.env, {
                 SESSION_SECRET: randomUUID(), TENANCY_MODE: 'AWS_MULTI_TENANT',
@@ -250,13 +267,13 @@ test('acciones con cookie simulada y sesión de base real, rol restringido y rev
             await ejecutarMigracionesControl();
             await control.query(`INSERT INTO control_tenants (tenant_id, nombre, slug, database_name)
                 VALUES ($1, 'Tienda', 'tienda', $2)`, [admin.tenantId, plan.tienda.base]);
-            require.cache[cabeceras].exports = { ...original, cookies: async () => ({ get: () => ({ value: token }) }) };
+            const solicitar = simularPeticionAccion(t, 'tienda');
             await ejecutar(vender);
             const datos = { ventaId: 1, lineas: [linea()], usuarioId: 2, rol: 'propietario', monto: 99 };
             assert.equal((await previsualizarDevolucionAction(datos)).status, 401);
-            token = await crearTokenSesion({ ...admin, id: 4, rol: 'developer' });
+            solicitar('tienda', await crearTokenSesion({ ...admin, id: 4, rol: 'developer' }));
             assert.equal((await registrarDevolucionAction(datos)).status, 403);
-            token = await crearTokenSesion(admin);
+            solicitar('tienda', await crearTokenSesion(admin));
             const vista = await previsualizarDevolucionAction(datos);
             assert.equal(vista.ok, true, vista.error);
             assert.equal(vista.data.monto, 3.33);
@@ -268,7 +285,6 @@ test('acciones con cookie simulada y sesión de base real, rol restringido y rev
             await tienda.query('UPDATE sesiones_admin SET revocada_en = now() WHERE usuario_id = 1');
             assert.equal((await registrarDevolucionAction(pedido)).status, 401);
         } finally {
-            require.cache[cabeceras].exports = original;
             for (const clave of ['SESSION_SECRET', 'TENANCY_MODE']) {
                 if (entorno[clave] === undefined) delete process.env[clave];
                 else process.env[clave] = entorno[clave];

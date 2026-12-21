@@ -6,7 +6,9 @@
 
 const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
-const { runQuery, getQuery, allQuery, enTransaccion } = require('./db');
+const { runQuery, getQuery, allQuery, enTransaccion, obtenerPoolOperativo } = require('./db');
+const { instalada, sedeActual, denegar } = require('./sucursales.repo');
+const { identificarOperacion, conBloqueoCupos, operacionPrevia, concederPlaza, conflicto } = require('./cupos.repo');
 const { obtenerContextoTenantActual, exigirContextoTenant, ejecutarConContextoTenant } = require('../tenancy/tenant-context');
 
 const UUID_TENANT = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -222,31 +224,58 @@ async function verificarUsuarioPostgres(consultar, tenant, nombreUsuario, pin, i
     };
 }
 
-async function crearUsuarioEnTenant(pool, tenantId, nombreVisible, nombreUsuario, pin, rol) {
-    return insertarUsuarioPostgres(
-        async (sql, params) => (await consultarConPoolTenant(pool, tenantId, sql, params)).rows[0],
-        exigirTenantId(tenantId), nombreVisible, nombreUsuario, pin, rol
-    );
+async function crearUsuarioEnTenant(pool, tenantId, nombreVisible, nombreUsuario, pin, rol, operacionId) {
+    const tenant = exigirTenantId(tenantId);
+    const crear = () => insertarUsuarioPostgres(nombreVisible, nombreUsuario, pin, rol, operacionId);
+    // Mantener el cliente transaccional de la sesión, incluso si llega otro pool.
+    if (obtenerContextoTenantActual()) return crear();
+    return ejecutarConContextoTenant({ tenantId: tenant, tenant: { tenant_id: tenant }, pool: exigirPoolTenant(pool) }, crear);
 }
 
-async function insertarUsuarioPostgres(consultar, tenant, nombreVisible, nombreUsuario, pin, rol) {
+async function insertarUsuarioPostgres(nombreVisible, nombreUsuario, pin, rol, operacionId, adminId = null) {
+    const tenant = obtenerTenantId();
     const visible = String(nombreVisible || '').trim();
     const usuario = String(nombreUsuario || '').trim();
     if (!visible || !usuario) throw new Error('El nombre visible y el usuario son obligatorios.');
     const pinValido = validarPoliticaPin(pin, rol);
+    const operacion = identificarOperacion(operacionId);
     const hashPin = await bcrypt.hash(pinValido, BCRYPT_ROUNDS);
 
-    const creado = await consultar(`
-        INSERT INTO usuarios (tenant_id, nombre, nombre_usuario, pin_o_password, rol)
-        SELECT $1, $2, LOWER($3), $4, $5
-        WHERE NOT EXISTS (
-            SELECT 1 FROM usuarios WHERE tenant_id = $1 AND LOWER(nombre_usuario) = LOWER($3)
-        )
-        ON CONFLICT DO NOTHING
-        RETURNING id
-    `, [tenant, visible, usuario, hashPin, rol]);
-    if (!creado) throw new Error(`Ya existe el usuario "${usuario}" en este negocio.`);
-    return creado.id;
+    async function insertar() {
+        const creado = await getQuery(`
+            INSERT INTO usuarios (tenant_id, nombre, nombre_usuario, pin_o_password, rol)
+            SELECT $1, $2, LOWER($3), $4, $5
+            WHERE NOT EXISTS (
+                SELECT 1 FROM usuarios WHERE tenant_id = $1 AND LOWER(nombre_usuario) = LOWER($3)
+            )
+            ON CONFLICT DO NOTHING
+            RETURNING id
+        `, [tenant, visible, usuario, hashPin, rol]);
+        if (!creado) throw Object.assign(new Error(`Ya existe el usuario "${usuario}" en este negocio.`), { status: 409 });
+        // Arranque vacío del ensayo. El primer titular inaugura la sede principal.
+        if (rol === 'propietario' && await instalada(exigirContextoTenant().client)) {
+            await runQuery(`INSERT INTO sucursal_accesos (tenant_id, sede_id, usuario_id)
+                SELECT tenant_id, id, $2 FROM sucursales WHERE tenant_id = $1 AND principal
+                    AND NOT EXISTS (SELECT FROM sucursal_accesos)`, [tenant, creado.id]);
+        }
+        if (adminId !== null) await registrarCambioUsuario(adminId, creado.id, 'alta_usuario');
+        return creado.id;
+    }
+
+    return conBloqueoCupos(async () => {
+        if (adminId !== null) await exigirPermisoAlta(adminId, rol);
+        if (rol === 'developer') return insertar();
+        const anterior = await operacionPrevia(operacion, 'alta', adminId);
+        if (anterior) {
+            const mismo = await getQuery(`
+                SELECT id, pin_o_password FROM usuarios
+                WHERE tenant_id = $1 AND id = $2 AND nombre = $3 AND nombre_usuario = LOWER($4) AND rol = $5
+            `, [tenant, anterior.usuario_id, visible, usuario, rol]);
+            if (!mismo || !await compararPassword(pinValido, mismo.pin_o_password)) throw conflicto();
+            return mismo.id;
+        }
+        return concederPlaza({ operacionId: operacion, tipo: 'alta', actorId: adminId }, insertar);
+    });
 }
 
 async function obtenerUsuarioPorIdEnTenant(pool, tenantId, usuarioId) {
@@ -395,6 +424,8 @@ async function autenticarUsuarioPorId(usuarioId, pin, nombreUsuario = null, ip =
 
 async function obtenerUsuarioPorId(id) {
     const tenant = obtenerTenantId();
+    const sede = await sedeActual();
+    if (sede?.multisede && sede.usuarioId !== Number(id)) throw denegar();
     return await getQuery(
         `SELECT id, nombre, rol, COALESCE(puede_registrar_respaldo_fiscal, 1) as puede_registrar_respaldo_fiscal
          FROM usuarios WHERE id = $1 AND activo = 1 AND tenant_id = $2`,
@@ -404,6 +435,8 @@ async function obtenerUsuarioPorId(id) {
 
 async function obtenerUsuarios() {
     const tenant = obtenerTenantId();
+    const sede = await sedeActual();
+    if (sede?.multisede) throw denegar();
     // El rol 'developer' es estrictamente invisible para todos los roles en listados y selectores
     return await allQuery(
         `SELECT id, nombre, rol, COALESCE(puede_registrar_respaldo_fiscal, 1) as puede_registrar_respaldo_fiscal
@@ -414,6 +447,7 @@ async function obtenerUsuarios() {
 }
 
 async function actualizarPermisoFiscalUsuario(adminId, usuarioObjetivoId, habilitado) {
+    if ((await sedeActual(adminId))?.multisede) throw denegar();
     const ejecutor = await obtenerUsuarioPorId(adminId);
     if (!ejecutor || !esRolAdministrativo(ejecutor.rol)) {
         throw new Error('Permiso denegado: solo un Administrador puede modificar permisos de registro fiscal.');
@@ -429,6 +463,17 @@ async function actualizarPermisoFiscalUsuario(adminId, usuarioObjetivoId, habili
 
 // Lista pública mínima para el selector de login de /caja: solo cajeros activos, sin rol.
 async function obtenerCajerosParaLogin() {
+    if (await instalada(exigirContextoTenant().client || await obtenerPoolOperativo())) {
+        // El selector público carece de una terminal verificada. En multisede
+        // no debe enumerar usuarios ni siquiera si se envía una sede.
+        return allQuery(`SELECT u.id, u.nombre, u.nombre_usuario AS "nombreUsuario"
+            FROM usuarios u JOIN sucursal_accesos a ON a.tenant_id = u.tenant_id AND a.usuario_id = u.id
+            JOIN sucursales s ON s.tenant_id = a.tenant_id AND s.id = a.sede_id
+            WHERE u.tenant_id = $1 AND u.activo = 1 AND u.rol = 'user' AND a.activo AND s.activa
+              AND NOT EXISTS (SELECT FROM sucursales otra WHERE otra.id <> s.id)
+              AND to_regclass('sucursal_operacion') IS NULL
+            ORDER BY lower(u.nombre), u.id`, [obtenerTenantId()]);
+    }
     return allQuery(
         `SELECT id, nombre, nombre_usuario AS "nombreUsuario"
          FROM usuarios WHERE activo = 1 AND rol = 'user' AND tenant_id = $1
@@ -467,37 +512,77 @@ function validarPoliticaPin(pin, rol) {
     return pinStr;
 }
 
-async function crearUsuario(nombre, pin, rol) {
-    const tenant = obtenerTenantId();
-    return enTransaccion(() => insertarUsuarioPostgres(getQuery, tenant, nombre, nombre, pin, rol));
+async function crearUsuario(nombre, pin, rol, operacionId) {
+    return insertarUsuarioPostgres(nombre, nombre, pin, rol, operacionId);
 }
 
-async function crearUsuarioConPermiso(adminId, nuevoNombre, pin, nuevoRol) {
+async function exigirPermisoAlta(adminId, rolNormalizado) {
     const ejecutor = await obtenerUsuarioPorId(adminId);
+    const denegado = mensaje => Object.assign(new Error(mensaje), { status: 403 });
     if (!ejecutor || !esRolAdministrativo(ejecutor.rol)) {
-        throw new Error('Permiso denegado: solo un Administrador, Propietario(a) o Developer puede registrar usuarios.');
+        throw denegado('Permiso denegado: solo un Administrador, Propietario(a) o Developer puede registrar usuarios.');
     }
-    const rolNormalizado = nuevoRol === 'superadmin' ? 'propietario' : nuevoRol;
     if (!['propietario', 'admin', 'user'].includes(rolNormalizado)) {
-        throw new Error("Rol inválido. Debe ser 'user', 'admin' o 'propietario'.");
+        throw Object.assign(new Error("Rol inválido. Debe ser 'user', 'admin' o 'propietario'."), { status: 400 });
     }
     if (NIVEL_ROL[ejecutor.rol] <= NIVEL_ROL[rolNormalizado]) {
         if (rolNormalizado === 'propietario') {
-            throw new Error('Permiso denegado: solo el rol Developer puede crear cuentas de Propietario(a).');
+            throw denegado('Permiso denegado: solo el rol Developer puede crear cuentas de Propietario(a).');
         }
         if (ejecutor.rol === 'admin') {
-            throw new Error("Permiso denegado: un Administrador solo puede crear usuarios de rango inferior (Cajeros). Solo el o la Propietario(a) o Developer puede crear otros Administradores.");
+            throw denegado("Permiso denegado: un Administrador solo puede crear usuarios de rango inferior (Cajeros). Solo el o la Propietario(a) o Developer puede crear otros Administradores.");
         }
-        throw new Error(`Permiso denegado: tu rol (${ejecutor.rol}) solo puede crear usuarios de rango estrictamente inferior.`);
+        throw denegado(`Permiso denegado: tu rol (${ejecutor.rol}) solo puede crear usuarios de rango estrictamente inferior.`);
     }
-    return enTransaccion(async () => {
-        const id = await crearUsuario(nuevoNombre, pin, rolNormalizado);
-        await registrarCambioUsuario(ejecutor.id, id, 'alta_usuario');
-        return id;
+}
+
+async function crearUsuarioConPermiso(adminId, nuevoNombre, pin, nuevoRol, operacionId) {
+    const rol = nuevoRol === 'superadmin' ? 'propietario' : nuevoRol;
+    await exigirPermisoAlta(adminId, rol);
+    return insertarUsuarioPostgres(nuevoNombre, nuevoNombre, pin, rol, operacionId, adminId);
+}
+
+async function reactivarUsuarioConPermiso(adminId, usuarioId, operacionId) {
+    const tenant = obtenerTenantId();
+    const id = Number(usuarioId);
+    if (!Number.isSafeInteger(id) || id <= 0) throw Object.assign(new Error('Usuario inválido.'), { status: 400 });
+    const operacion = identificarOperacion(operacionId);
+    return conBloqueoCupos(async () => {
+        const objetivo = await getQuery(`
+            SELECT id, activo, rol FROM usuarios
+            WHERE tenant_id = $1 AND id = $2 AND rol <> 'developer' FOR NO KEY UPDATE
+        `, [tenant, id]);
+        if (!objetivo) throw Object.assign(new Error('Usuario no encontrado.'), { status: 404 });
+        await exigirPermisoAlta(adminId, objetivo.rol);
+        const anterior = await operacionPrevia(operacion, 'reactivacion', adminId);
+        if (anterior) {
+            if (anterior.usuario_id !== objetivo.id) throw conflicto();
+            return objetivo.id;
+        }
+        if (objetivo.activo === 1) {
+            if (operacion) throw Object.assign(new Error('El usuario ya está activo.'), { status: 409 });
+            return objetivo.id;
+        }
+        return concederPlaza({ operacionId: operacion, tipo: 'reactivacion', actorId: adminId }, async () => {
+            const cambio = await runQuery('UPDATE usuarios SET activo = 1 WHERE tenant_id = $1 AND id = $2 AND activo = 0',
+                [tenant, id]);
+            if (cambio.changes !== 1) throw conflicto();
+            // Invalida también sesiones anteriores a la migración.
+            await runQuery(`
+                UPDATE sesiones_admin SET revocada_en = clock_timestamp()
+                WHERE tenant_id = $1 AND usuario_id = $2 AND revocada_en IS NULL
+            `, [tenant, id]);
+            await registrarCambioUsuario(adminId, id, 'reactivacion_usuario');
+            return objetivo.id;
+        });
     });
 }
 
 async function borrarUsuarioConPermiso(adminId, usuarioABorrarId) {
+    return conBloqueoCupos(() => darDeBaja(adminId, usuarioABorrarId));
+}
+
+async function darDeBaja(adminId, usuarioABorrarId) {
     const ejecutor = await obtenerUsuarioPorId(adminId);
     if (!ejecutor || !esRolAdministrativo(ejecutor.rol)) {
         throw new Error('Permiso denegado: solo un Administrador o Propietario(a) puede eliminar usuarios.');
@@ -608,6 +693,7 @@ module.exports = {
     obtenerCajerosParaLogin,
     crearUsuario,
     crearUsuarioConPermiso,
+    reactivarUsuarioConPermiso,
     borrarUsuarioConPermiso,
     cambiarPasswordConPermiso,
     verificarPruebaDispositivo,

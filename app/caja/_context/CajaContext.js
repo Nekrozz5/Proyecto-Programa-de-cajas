@@ -6,7 +6,7 @@ import { identidadEspera, useVentasEnEspera } from '../_hooks/useVentasEnEspera'
 import { useInactividad } from '../_hooks/useInactividad';
 import { useConectividad } from '../_hooks/useConectividad';
 import { useOfflineSync } from '../_hooks/useOfflineSync';
-import { guardarCatalogoCache, obtenerCatalogoCache } from '../_lib/offline-db';
+import { guardarCatalogoCache, obtenerCatalogoCache, sedeLocal, vincularCaja } from '../_lib/offline-db';
 import { claveFavoritosPos } from '../_lib/favoritos';
 import { cambiarPasswordAction } from '@/server/actions/admin.actions';
 
@@ -124,16 +124,31 @@ export function CajaProvider({ children }) {
     const cajaId = cajaAbierta?.id;
     const rol = usuarioActual?.rol;
     const conectado = Boolean(ultimaVerificacion) && !estaOffline;
-    const sincronizacion = useOfflineSync(tenantId, operadorId, conectado);
+    const sedeId = sedeLocal(usuarioActual);
+    const deviceId = usuarioActual?.deviceId ?? null;
+    const cajaFisicaId = cajaAbierta?.caja_fisica_id;
+    const apertura = cajaAbierta?.veces_reabierta;
+    const verificado = !cerrandoSesion && usuarioActual && usuarioActual === catalogoServidor?.sesion;
+    const origenLocal = useMemo(() => verificado ? {
+        tenantId, sedeId, deviceId, rol, usuarioId: operadorId, cajaId, cajaFisicaId, apertura
+    } : null, [verificado, tenantId, sedeId, deviceId, rol, operadorId, cajaId, cajaFisicaId, apertura]);
+    useLayoutEffect(() => vincularCaja(origenLocal), [origenLocal]);
+    const sincronizacion = useOfflineSync(origenLocal, conectado);
     const sinConfirmar = useRef(new Set());
     const secuenciaTicket = useRef(0);
-    const ambitoPedido = JSON.stringify([tenantId, operadorId, cajaId, cajaAbierta?.caja_fisica_id,
+    const ambitoPedido = JSON.stringify([tenantId, sedeId, operadorId, cajaId, cajaAbierta?.caja_fisica_id,
         cajaAbierta?.veces_reabierta, usuarioActual?.deviceId, rol]);
     const ambitoTicket = useMemo(() => {
         if (cerrandoSesion || !tenantId || !operadorId || !cajaId) return null;
         return { clave: ambitoPedido };
     }, [cerrandoSesion, tenantId, operadorId, cajaId, ambitoPedido]);
     const ambitoVigente = useRef(null);
+    const sesionLocal = JSON.stringify([tenantId, sedeId, deviceId, operadorId, rol]);
+    useLayoutEffect(() => {
+        setConfirmacionCierreCiego(null);
+        setRegistroTicket(null);
+        sinConfirmar.current.clear();
+    }, [sesionLocal]);
     const ambitoPedidoPrevio = useRef(ambitoPedido);
     const { vaciarCarrito } = carritoHook;
 
@@ -141,6 +156,10 @@ export function CajaProvider({ children }) {
         if (ambitoPedidoPrevio.current === ambitoPedido) return;
         ambitoPedidoPrevio.current = ambitoPedido;
         reiniciarModalesPedido();
+        setModalMovimientosConfig({ isOpen: false, tipo: 'ingreso' });
+        setMostrarFormPin(false);
+        setPinActualCajero('');
+        setNuevoPinCajero('');
         vaciarCarrito();
     }, [ambitoPedido, reiniciarModalesPedido, vaciarCarrito]);
 
@@ -236,6 +255,7 @@ export function CajaProvider({ children }) {
             const respuesta = await fetch('/api/caja', { cache: 'no-store' });
             const datos = await respuesta.json();
             if (!respuesta.ok || datos.usuarioSesion?.tenantId !== tenantId ||
+                sedeLocal(datos.usuarioSesion) !== sedeId || (datos.usuarioSesion.deviceId ?? null) !== deviceId ||
                 String(datos.usuarioSesion.id) !== String(operadorId) || datos.usuarioSesion.rol !== rol ||
                 String(datos.cajaAbierta?.id) !== String(cajaId) || datos.cajaAbierta.estado !== 'abierta' ||
                 datos.cajaAbierta.veces_reabierta !== cajaAbierta.veces_reabierta) {
@@ -289,7 +309,7 @@ export function CajaProvider({ children }) {
             if (estaOffline) {
                 const tid = usuarioActual?.tenantId;
                 if (tid) {
-                    const cache = await obtenerCatalogoCache(tid).catch(() => null);
+                    const cache = await obtenerCatalogoCache(tid, sedeId).catch(() => null);
                     if (carga !== cargaActual.current) return;
                     if (cache) {
                         setConfiguracionNegocio(cache.configuracionNegocio);
@@ -321,7 +341,7 @@ export function CajaProvider({ children }) {
                     configuracionNegocio: data.configuracionNegocio,
                     productos: data.productos || [],
                     categorias: data.categorias || []
-                }).catch(() => {
+                }, sedeLocal(data.usuarioSesion)).catch(() => {
                     // Fallo silencioso — el cache es un complemento, no bloquea
                 });
             }
@@ -330,7 +350,7 @@ export function CajaProvider({ children }) {
         } finally {
             if (carga === cargaActual.current) setCargando(false);
         }
-    }, [aplicarDatosCaja, estaOffline, usuarioActual?.tenantId, invalidarSesion]);
+    }, [aplicarDatosCaja, estaOffline, usuarioActual?.tenantId, sedeId, invalidarSesion]);
 
     useEffect(() => {
         cargarDatos();

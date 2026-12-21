@@ -22,4 +22,11 @@ function validarFormatoFechaYYYYMMDD(fechaStr) {
     return limpia;
 }
 
-module.exports = { validarFormatoFechaYYYYMMDD };
+// Opera sobre componentes civiles YYYY-MM-DD ya validados.
+function sumarDias(fecha, dias) {
+    const valor = new Date(fecha + 'T00:00:00Z');
+    valor.setUTCDate(valor.getUTCDate() + dias);
+    return valor.toISOString().slice(0, 10);
+}
+
+module.exports = { validarFormatoFechaYYYYMMDD, sumarDias };

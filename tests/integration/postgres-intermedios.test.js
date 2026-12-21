@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
-const { conBasesPostgres, contextoOperativo } = require('../postgres-fixture');
+const { conBasesPostgres, simularPeticionAccion, contextoOperativo } = require('../postgres-fixture');
 const { crearEsquemaDePrueba, ejecutarMigracionesEnPool } = require('../../database/migraciones-tenant');
 const { VERSION_VIGENTE, verificarHistorial } = require('../fixtures/migrations');
 const { ejecutarMigracionesControl } = require('../../database/migraciones-control');
@@ -252,8 +252,7 @@ test('acciones con sesión, rol vigente y dos negocios con los mismos IDs y UUID
         process.env.CONTROL_DATABASE_URL = plan.control.url;
         process.env.TENANT_DATABASE_URLS_JSON = JSON.stringify({ uno: plan.uno.url, dos: plan.dos.url });
         await ejecutarMigracionesControl();
-        let token;
-        t.mock.method(require('next/headers'), 'cookies', async () => ({ get: () => token && { value: token } }));
+        const solicitar = simularPeticionAccion(t, 'uno');
         t.mock.method(require('next/cache'), 'revalidatePath', () => {});
         const acciones = await import('../../server/actions/intermedios.actions.js');
         const formula = {
@@ -263,12 +262,13 @@ test('acciones con sesión, rol vigente y dos negocios con los mismos IDs y UUID
         const datos = { salidaId: 2, version: 1, rendimientoReal: 8, clave: randomUUID() };
         const confirmar = () => acciones.confirmarElaboracionAction(datos);
         const consultar = () => acciones.obtenerElaboracionAction(datos.clave);
-        assert.equal((await confirmar()).status, 401);
         for (const [slug, costo] of [['uno', 1], ['dos', 2]]) {
             const contexto = contextoOperativo(pools[slug], slug);
             const { tenantId } = contexto;
             await pools.control.query(`INSERT INTO control_tenants (tenant_id, nombre, slug, database_name)
                 VALUES ($1,$2,$2,$3)`, [tenantId, slug, plan[slug].base]);
+            solicitar(slug, null);
+            assert.equal((await confirmar()).status, 401);
             await ejecutarMigracionesEnPool(pools[slug]);
             await ejecutarConContextoTenant(contexto, async () => {
                 const admin = await responsable(tenantId);
@@ -281,13 +281,13 @@ test('acciones con sesión, rol vigente y dos negocios con los mismos IDs y UUID
                 assert.equal(Number(await inventario.crearInsumo('Base', 'gramos', 20, costo)), 1);
                 assert.equal(Number(await inventario.crearInsumo('Masa', 'gramos')), 2);
                 const inicial = await estado();
-                token = await crearTokenSesion({ ...cajero, rol: 'user', deviceId: dispositivo.lastID });
+                solicitar(slug, await crearTokenSesion({ ...cajero, rol: 'user', deviceId: dispositivo.lastID }));
                 assert.equal((await acciones.guardarFormulaAction(formula)).status, 403);
                 assert.equal((await confirmar()).status, 403);
                 assert.equal((await consultar()).status, 403);
                 await assert.rejects(guardarFormula({ ...admin, tenantId: randomUUID() }, formula), { status: 403 });
                 await assert.rejects(confirmarElaboracion(cajero, datos), { status: 403 });
-                token = await crearTokenSesion({ ...admin, rol: 'admin' });
+                solicitar(slug, await crearTokenSesion({ ...admin, rol: 'admin' }));
                 assert.equal((await consultar()).data.elaboracion, null);
                 assert.equal((await acciones.obtenerFormulaAction(2)).data.formula, null);
                 assert.equal((await acciones.guardarFormulaAction({ ...formula, tenantId: randomUUID() })).status, 400);
@@ -299,10 +299,10 @@ test('acciones con sesión, rol vigente y dos negocios con los mismos IDs y UUID
                 assert.equal(lote.ok, true, lote.error);
                 assert.equal(lote.data.elaboracion.costoTotal, 10 * costo);
                 assert.deepEqual(await confirmar(), lote);
-                token = await crearTokenSesion({ ...propietario, rol: 'propietario' });
+                solicitar(slug, await crearTokenSesion({ ...propietario, rol: 'propietario' }));
                 assert.equal((await confirmar()).status, 409);
                 assert.deepEqual(await consultar(), lote);
-                token = await crearTokenSesion({ ...tecnico, rol: 'developer' });
+                solicitar(slug, await crearTokenSesion({ ...tecnico, rol: 'developer' }));
                 assert.deepEqual(await consultar(), lote);
                 await revocarSesionesAdministrativas(tenantId, tecnico.id);
                 assert.equal((await consultar()).status, 401);

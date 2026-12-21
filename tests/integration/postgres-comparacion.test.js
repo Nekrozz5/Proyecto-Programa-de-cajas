@@ -1,11 +1,11 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { randomBytes, randomUUID } = require('node:crypto');
-const { conBasesPostgres } = require('../postgres-fixture');
+const { conBasesPostgres, simularPeticionAccion } = require('../postgres-fixture');
 const { ejecutarMigracionesControl } = require('../../database/migraciones-control');
 const { ejecutarMigracionesEnPool } = require('../../database/migraciones-tenant');
 const { crearTenant } = require('../../server/tenancy/tenant-registry');
-const { crearTokenSesion, revocarSesionesAdministrativas, NOMBRE_COOKIE_SESION } = require('../../server/lib/sesion');
+const { crearTokenSesion, revocarSesionesAdministrativas } = require('../../server/lib/sesion');
 
 const actual = { desde: '2025-01-01', hastaExclusivo: '2025-01-02' };
 
@@ -103,11 +103,8 @@ test('la acción compara ventas conciliadas, filtra ambos periodos y aísla sesi
         }
         const { primero, segundo } = negocios;
         assert.equal(primero.estacion, segundo.estacion);
-        let token = primero.tokens.admin;
-        // Solo se sustituye la lectura de cookies de Next. Firma, sesión, rol, registro y consultas son reales.
-        t.mock.method(require('next/headers'), 'cookies', async () => ({
-            get: nombre => nombre === NOMBRE_COOKIE_SESION && token ? { value: token } : undefined
-        }));
+        const solicitar = simularPeticionAccion(t, 'primero');
+        solicitar('primero', primero.tokens.admin);
         const { obtenerComparacionVentasAction } = await import('../../server/actions/comparacion.actions.js');
         const filtros = { actual, cajaFisicaId: primero.estacion, canal: 'local', tenantId: segundo.tenantId };
         const inicial = await registros(pools.primero);
@@ -159,22 +156,22 @@ test('la acción compara ventas conciliadas, filtra ambos periodos y aísla sesi
         }
 
         for (const rol of ['propietario', 'developer']) {
-            token = primero.tokens[rol];
+            solicitar('primero', primero.tokens[rol]);
             const otraLectura = await obtenerComparacionVentasAction(filtros);
             assert.equal(otraLectura.ok, true, otraLectura.error);
             assert.deepEqual(otraLectura.data.actual, data.actual);
         }
-        token = segundo.tokens.admin;
+        solicitar('segundo', segundo.tokens.admin);
         const otroNegocio = await obtenerComparacionVentasAction({ ...filtros, tenantId: primero.tenantId });
         assert.equal(otroNegocio.ok, true, otroNegocio.error);
         assert.equal(otroNegocio.data.base.ventasNetas, 200);
         assert.equal(otroNegocio.data.actual.ventasNetas, 250);
 
-        token = primero.tokens.user;
+        solicitar('primero', primero.tokens.user);
         assert.equal((await obtenerComparacionVentasAction(filtros)).status, 403);
-        token = null;
+        solicitar('primero', null);
         assert.equal((await obtenerComparacionVentasAction(filtros)).status, 401);
-        token = primero.tokens.admin;
+        solicitar('primero', primero.tokens.admin);
         assert.equal((await obtenerComparacionVentasAction({ ...filtros, cajaFisicaId: 99999 })).status, 400);
         assert.equal((await obtenerComparacionVentasAction({ ...filtros, canal: 'invalido' })).status, 400);
         assert.equal((await obtenerComparacionVentasAction({ ...filtros, actual: { desde: '2025-01-02', hastaExclusivo: '2025-01-01' } })).status, 400);

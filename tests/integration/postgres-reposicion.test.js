@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
-const { conBasesPostgres, contextoOperativo } = require('../postgres-fixture');
+const { conBasesPostgres, simularPeticionAccion, contextoOperativo } = require('../postgres-fixture');
 const { ejecutarMigracionesEnPool } = require('../../database/migraciones-tenant');
 const { ejecutarMigracionesControl } = require('../../database/migraciones-control');
 const { crearTenant } = require('../../server/tenancy/tenant-registry');
@@ -226,10 +226,7 @@ test('la acción de reposición verifica la sesión, el rol y la vista del negoc
     });
     process.env.SESSION_SECRET = randomUUID();
     process.env.TENANCY_MODE = 'AWS_MULTI_TENANT';
-    let token;
-    t.mock.method(require('next/headers'), 'cookies', async () => ({
-        get: nombre => nombre === 'pos_session' && token ? { value: token } : undefined
-    }));
+    const solicitar = simularPeticionAccion(t, 'norte');
     await conBasesPostgres(['control', 'norte', 'sur'], async (pools, plan) => {
         process.env.CONTROL_DATABASE_URL = plan.control.url;
         process.env.TENANT_DATABASE_URLS_JSON = JSON.stringify({ norte: plan.norte.url, sur: plan.sur.url });
@@ -251,17 +248,17 @@ test('la acción de reposición verifica la sesión, el rol y la vista del negoc
         await pools.norte.query(`
             INSERT INTO dispositivos_pos (tenant_id, nombre, clave_publica, estado, creado_por)
             VALUES ($1, 'Caja', 'prueba', 'activo', $2)`, [admins.norte.tenantId, admins.norte.id]);
-        token = await crearTokenSesion({ ...cajero, nombre: 'Caja', deviceId: 1 });
+        solicitar('norte', await crearTokenSesion({ ...cajero, nombre: 'Caja', deviceId: 1 }));
         assert.equal((await reconciliarAlertasStockAction({})).status, 403);
 
-        token = await crearTokenSesion({ ...admins.norte, nombre: 'Administración' });
+        solicitar('norte', await crearTokenSesion({ ...admins.norte, nombre: 'Administración' }));
         const { vista: norte } = (await contarAvisosAction()).data;
         assert.equal((await reconciliarAlertasStockAction({ vista: norte, despuesDe: '-1' })).status, 400);
         assert.equal((await reconciliarAlertasStockAction({ vista: norte, tenantId: admins.sur.tenantId })).status, 400);
         assert.equal((await contarAvisosAction()).data.activos, 0);
         assert.equal((await reconciliarAlertasStockAction({ vista: norte })).data.abiertos, 1);
 
-        token = await crearTokenSesion({ ...admins.sur, nombre: 'Administración' });
+        solicitar('sur', await crearTokenSesion({ ...admins.sur, nombre: 'Administración' }));
         const { vista: sur } = (await contarAvisosAction()).data;
         assert.equal((await reconciliarAlertasStockAction({ vista: norte })).status, 409);
         assert.equal((await contarAvisosAction()).data.activos, 0);

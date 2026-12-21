@@ -1,10 +1,12 @@
 const { enTransaccion, allQuery, getQuery, runQuery } = require('./db');
 const { exigirContextoTenant } = require('../tenancy/tenant-context');
+const { sedeOperacion } = require('./sucursales.repo');
 const { validarCantidadBase } = require('../domain/costos');
 const { rolesConteo, rechazar, solicitudConteo, calcularLinea } = require('../domain/conteo');
 const { ajustarStockPorConteo } = require('./inventario.repo');
 
 async function autorizado(tipo, datos, usuario, ejecutar) {
+    const sede = await sedeOperacion(usuario?.id ?? null, true);
     const { tenantId } = exigirContextoTenant();
     if (!usuario || usuario.tenantId !== tenantId || !rolesConteo.includes(usuario.rol)) {
         rechazar('Sin permiso para gestionar el conteo.', 403);
@@ -17,7 +19,7 @@ async function autorizado(tipo, datos, usuario, ejecutar) {
                 [tenantId, usuario.id, usuario.rol]
             );
             if (!actor) rechazar('El responsable no está habilitado.', 403);
-            return ejecutar({ ...solicitud, tenantId, actor: String(actor.id) });
+            return ejecutar({ ...solicitud, tenantId, actor: String(actor.id), operativa: sede?.operativa });
         });
     } catch (error) {
         if (error.constraint === 'conteos_lineas_saldo_corte_check') {
@@ -80,18 +82,21 @@ async function obtenerConteo(datos, usuario) {
 async function iniciarConteo(datos, usuario) {
     return autorizado('iniciar', datos, usuario, async contexto => {
         const { sesionId, tenantId, actor } = contexto;
-        const { creada, lineas } = await getQuery(`
-            WITH nueva AS (
-                INSERT INTO conteos (id, tenant_id, iniciado_por) VALUES ($1, $2, $3)
-                ON CONFLICT DO NOTHING RETURNING id, corte
-            ), fotos AS (
+        const alta = `INSERT INTO conteos (id, tenant_id, iniciado_por) VALUES ($1, $2, $3)
+            ON CONFLICT DO NOTHING RETURNING id, corte`;
+        const params = [sesionId, tenantId, actor];
+        // Solo v2 necesita que AFTER INSERT fije el origen antes de evaluar
+        // la vista de líneas. El bloqueo del negocio cubre ambas sentencias.
+        const nueva = contexto.operativa && await getQuery(alta, params);
+        const { creada, lineas } = contexto.operativa && !nueva ? { creada: false } : await getQuery(`
+            WITH nueva AS (${contexto.operativa ? 'SELECT id, corte FROM conteos WHERE id=$1' : alta}), fotos AS (
                 INSERT INTO conteos_lineas (sesion, insumo_id, corte, nombre, unidad, saldo_corte, movimientos_corte, presentaciones)
                 SELECT n.id, i.id, n.corte, i.nombre, i.unidad_medida, i.stock_actual::text::numeric,
                        ${movimientos}, ${empaques}
                 FROM nueva n CROSS JOIN insumos i WHERE i.activo = 1 RETURNING 1
             )
             SELECT EXISTS (SELECT FROM nueva) AS creada, EXISTS (SELECT FROM fotos) AS lineas`,
-        [sesionId, tenantId, actor]);
+        contexto.operativa ? [sesionId] : params);
         if (creada && !lineas) rechazar('No hay insumos activos para contar.', 409);
         if (!creada && !await getQuery(
             'SELECT id FROM conteos WHERE id = $1 AND tenant_id = $2 AND iniciado_por = $3',

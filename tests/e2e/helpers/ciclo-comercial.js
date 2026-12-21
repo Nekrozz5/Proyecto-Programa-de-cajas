@@ -91,9 +91,9 @@ async function iniciarCajero(page, playwright, baseURL, {
   expect(datos.usuarios).toContainEqual(expect.objectContaining({ nombre: operador }));
   await expect(page.getByText('Iniciar Sesión en Caja', { exact: true })).toBeVisible({ timeout: 20_000 });
   const url = new URL(baseURL);
-  const host = url.host;
+  const { host, origin } = url;
   url.hostname = '127.0.0.1';
-  const configurador = await playwright.request.newContext({ baseURL: url.href, extraHTTPHeaders: { host } });
+  const configurador = await playwright.request.newContext({ baseURL: url.href, extraHTTPHeaders: { host, origin } });
   let codigo;
   try {
     const login = await configurador.post('/api/auth', {

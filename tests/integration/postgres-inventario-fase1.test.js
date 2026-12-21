@@ -428,6 +428,42 @@ test('Inventario: saldo único, reventa y vencimiento', { timeout: 60_000 }, (t)
                 assert.equal((await inventario.verificarIntegridadKardexInsumos()).integridadOk, true);
             });
 
+            await t.test('Kardex filtra compras antes de paginar, distingue correcciones y respeta el día boliviano', async () => {
+                const insumoId = await inventario.crearInsumo('Pulpa congelada', 'gramos');
+                const { compraId } = await inventario.registrarCompraInsumo(insumoId, 200, 20, 'Pulpa', null,
+                    { conFactura: true, fechaFactura: '2026-01-29', usuarioId: admin });
+                await runQuery("UPDATE movimientos_insumos SET fecha_hora = '2026-02-01 03:59:59+00' WHERE id = $1", [compraId]);
+                const { compraReemplazoId } = await inventario.corregirCompraInsumo({
+                    insumoId, compraId, cantidadNueva: 200, costoNuevo: 22, motivo: 'Precio corregido', usuarioId: admin
+                });
+                await runQuery(`INSERT INTO movimientos_insumos
+                    (insumo_id, tipo, cantidad, stock_resultante, costo_unitario, costo_promedio_resultante, fecha_hora)
+                    SELECT $1, 'merma', 1, 200 - n, 0.11, 0.11, '2026-02-01 04:00:00+00'
+                    FROM generate_series(1, 150) AS n ORDER BY n`, [insumoId]);
+                await runQuery('UPDATE insumos SET stock_actual = 50 WHERE id = $1', [insumoId]);
+
+                const consultar = filtros => inventario.obtenerKardexDetallado({ insumoId, limite: 150, ...filtros });
+                const primera = await consultar({});
+                assert.equal(primera.hayMas, true);
+                assert.equal(primera.kardexInsumos.length, 150);
+                assert.ok(primera.kardexInsumos.every(m => m.tipo === 'merma'));
+                const segunda = await consultar({ antesDeId: primera.kardexInsumos.at(-1).id });
+                assert.equal(segunda.hayMas, false);
+                assert.ok(segunda.kardexInsumos.every(m => m.tipo !== 'merma'));
+                assert.ok(segunda.kardexInsumos.some(m => m.id === compraId));
+
+                const originales = await consultar({ tipo: 'compra' });
+                assert.deepEqual(originales.kardexInsumos.map(m => m.id), [compraId]);
+                assert.equal(originales.kardexInsumos[0].fecha_factura, '2026-01-29');
+                assert.equal(originales.kardexInsumos[0].fecha_hora, '2026-01-31 23:59:59');
+                assert.deepEqual(await consultar({ tipo: 'compra', desde: '2026-01-31', hasta: '2026-01-31' }), originales);
+                assert.equal((await consultar({ tipo: 'compra', desde: '2026-02-01' })).kardexInsumos.length, 0);
+                assert.equal((await consultar({ tipo: 'merma', hasta: '2026-01-31' })).kardexInsumos.length, 0);
+                assert.deepEqual((await consultar({ tipo: 'reemplazo_compra' })).kardexInsumos.map(m => m.id), [compraReemplazoId]);
+                await assert.rejects(consultar({ tipo: 'otro' }), /Tipo de movimiento inválido/);
+                await assert.rejects(consultar({ desde: '2026-02-01', hasta: '2026-01-31' }), /intervalo de fechas/);
+            });
+
             await t.test('ticket libre se anula; receta sin consumo se rechaza; directo no es un tipo válido', async () => {
                 const estacion = await cajas.crearCajaFisica('Caja controles', admin);
                 const caja = await cajas.abrirCaja(admin, 0, estacion);

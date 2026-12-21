@@ -1,4 +1,5 @@
 const { test, expect } = require('@playwright/test');
+const { test: comercial, iniciarAdmin, prepararEnBaseComercial } = require('./helpers/ciclo-comercial');
 
 test('compra, merma y conteo de botes de café conservan el stock en gramos', async ({ page }) => {
   await page.goto('/admin/insumos');
@@ -84,4 +85,63 @@ test('compra, merma y conteo de botes de café conservan el stock en gramos', as
       stock_resultante: 375,
     }),
   ]));
+
+  await page.getByRole('button', { name: /Desplegar Kardex/ }).click();
+  const kardex = page.locator('section').filter({ has: page.getByRole('heading', { name: /Kardex Cronológico/ }) });
+  const filas = kardex.locator('tbody tr');
+  await kardex.getByLabel('Insumo del Kardex').selectOption(String(insumo.id));
+  await kardex.getByLabel('Tipo de movimiento').selectOption('compra');
+  await expect(filas).toHaveCount(1);
+  await expect(filas).toContainText('COMPRA');
+  await expect(filas).toContainText('Café soluble E2E');
+  await kardex.getByLabel('Registro hasta').fill('2001-01-01');
+  await expect(kardex.getByText('No hay movimientos para estos filtros.')).toBeVisible();
+  await kardex.getByLabel('Registro desde').fill('2001-01-02');
+  await expect(kardex.getByRole('alert')).toContainText('La fecha inicial');
+  await kardex.getByRole('button', { name: 'Limpiar filtros' }).click();
+  await expect(filas.filter({ hasText: 'Bote derramado' })).toHaveCount(1);
+  await expect(filas.filter({ hasText: 'Conteo físico de cierre' })).toHaveCount(1);
+});
+
+comercial.describe('Kardex histórico', () => {
+  comercial.use({ escenario: 'CH' });
+
+  comercial('CH · localizar una compra de hace meses tras 151 mermas a 390 px', async ({ page, poolComercial }) => {
+    const insumo = 'Pulpa congelada E2E';
+    await prepararEnBaseComercial(poolComercial, async cliente => {
+      const { rows: [{ id }] } = await cliente.query(
+        "INSERT INTO insumos (nombre, unidad_medida, stock_actual, costo_por_unidad) VALUES ($1, 'gramos', 49, 1) RETURNING id",
+        [insumo]
+      );
+      await cliente.query(`INSERT INTO movimientos_insumos
+        (insumo_id, tipo, cantidad, stock_resultante, costo_unitario, costo_promedio_resultante,
+         fecha_hora, con_factura, fecha_factura, motivo)
+        VALUES ($1, 'compra', 200, 200, 1, 1, '2026-01-05 03:30:00+00', 1, '2026-01-02', 'Compra de verano')`, [id]);
+      await cliente.query(`INSERT INTO movimientos_insumos
+        (insumo_id, tipo, cantidad, stock_resultante, costo_unitario, costo_promedio_resultante, fecha_hora, motivo)
+        SELECT $1, 'merma', 1, 200 - n, 1, 1, TIMESTAMPTZ '2026-01-05 12:00:00+00' + n * INTERVAL '1 day', 'Merma ' || n
+        FROM generate_series(1, 151) AS n ORDER BY n`, [id]);
+    });
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await iniciarAdmin(page, 'admin', '/admin/insumos');
+    await page.getByRole('button', { name: /Desplegar Kardex/ }).click();
+    const historial = page.getByRole('region', { name: 'Kardex Cronológico de Materiales e Insumos' });
+    const filas = historial.locator('tbody tr');
+    await historial.getByLabel('Insumo del Kardex').selectOption({ label: insumo });
+    await expect(filas).toHaveCount(150);
+    await expect(filas.last()).toContainText('Merma 2');
+    await historial.getByRole('button', { name: 'Más antiguos' }).click();
+    await expect(filas).toHaveCount(2);
+    await expect(filas.first()).toContainText('Merma 1');
+    await expect(filas.last()).toContainText('Compra de verano');
+    await historial.getByRole('button', { name: 'Más recientes' }).click();
+    await expect(filas).toHaveCount(150);
+    await historial.getByLabel('Tipo de movimiento').selectOption('compra');
+    await expect(filas).toHaveCount(1);
+    await expect(filas).toContainText('2026-01-04 23:30:00');
+    await expect(filas).toContainText('Factura del 2026-01-02');
+    await expect(historial.getByRole('navigation')).toHaveCount(0);
+    expect(await historial.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  });
 });

@@ -62,6 +62,23 @@ const escenarios = {
   BP: 'e2e-anomalias-otro',
   BQ: 'e2e-anomalias-revision',
   BR: 'e2e-reporte-diario',
+  BS: 'e2e-planes',
+  BT: 'e2e-planes-otro',
+  BU: 'e2e-suscripcion',
+  BV: 'e2e-suscripcion-otro',
+  BW: 'e2e-prueba',
+  // Mantener el slug distinto de BW y de las etiquetas de estado comercial.
+  BX: 'e2e-periodo-expirado',
+  BY: 'e2e-cupos',
+  BZ: 'e2e-cupos-otro',
+  CA: 'e2e-asistente',
+  CB: 'e2e-marca-a',
+  CC: 'e2e-marca-b',
+  CD: 'e2e-soporte-a',
+  CE: 'e2e-soporte-b',
+  CF: 'e2e-sedes-a',
+  CG: 'e2e-sedes-b',
+  CH: 'e2e-kardex-historial',
 };
 
 const negocio = 'Negocio Comercial E2E';

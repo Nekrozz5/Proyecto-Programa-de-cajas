@@ -39,6 +39,7 @@ export async function GET(request) {
         const usuarioId = searchParams.get('usuarioId');
         const cajaFisicaId = searchParams.get('cajaFisicaId');
         const filtros = {
+            margen: searchParams.get('margen') ?? undefined,
             desde: desde || null,
             hasta: hasta || null,
             usuarioId: usuarioId ? Number(usuarioId) : null,
@@ -118,7 +119,7 @@ export async function GET(request) {
 
         if (formato === 'paquete_mensual') {
             const mes = searchParams.get('mes');
-            const buffer = await generarPaqueteMensualExcel({ mes, usuarioGenerador: filtros.usuarioGenerador });
+            const buffer = await generarPaqueteMensualExcel({ mes, usuarioGenerador: filtros.usuarioGenerador, margen: filtros.margen });
             return new NextResponse(buffer, { status: 200, headers: {
                 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
                 'Content-Disposition': `attachment; filename="paquete_mensual_${mes}.xlsx"`
@@ -137,7 +138,8 @@ export async function POST(request) {
     return ejecutarRequestEnTenant(request, async () => {
         try {
             const usuarioSesion = await exigirUsuarioSesion(request, ROLES_ADMIN);
-            const mes = new URL(request.url).searchParams.get('mes');
+            const { searchParams } = new URL(request.url);
+            const mes = searchParams.get('mes');
             if (Number(request.headers.get('content-length') || 0) > 2_000_000) {
                 return NextResponse.json({ error: 'El reporte del proveedor supera 2 MB' }, { status: 413 });
             }
@@ -145,7 +147,7 @@ export async function POST(request) {
             if (reporteProveedorCsv.length > 2_000_000) {
                 return NextResponse.json({ error: 'El reporte del proveedor supera 2 MB' }, { status: 413 });
             }
-            const buffer = await generarPaqueteMensualExcel({ mes, reporteProveedorCsv,
+            const buffer = await generarPaqueteMensualExcel({ mes, reporteProveedorCsv, margen: searchParams.get('margen') ?? undefined,
                 usuarioGenerador: `${usuarioSesion.nombre} (${usuarioSesion.rol})` });
             return new NextResponse(buffer, { status: 200, headers: {
                 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',

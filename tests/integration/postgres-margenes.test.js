@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { randomUUID, randomBytes } = require('node:crypto');
-const { conBasesPostgres, contextoOperativo } = require('../postgres-fixture');
+const { conBasesPostgres, simularPeticionAccion, contextoOperativo } = require('../postgres-fixture');
 const { ejecutarMigracionesControl } = require('../../database/migraciones-control');
 const { ejecutarMigracionesEnPool } = require('../../database/migraciones-tenant');
 const { crearTenant } = require('../../server/tenancy/tenant-registry');
@@ -91,11 +91,10 @@ test('rentabilidad concilia turno, dimensiones y comparación, con sesión y dos
         const [a, b] = negocios;
         assert.equal(a.datos.a, b.datos.a);
         assert.equal(a.datos.estacion, b.datos.estacion);
-        let token;
-        t.mock.method(require('next/headers'), 'cookies', async () => ({ get: () => token ? { value: token } : undefined }));
+        const solicitar = simularPeticionAccion(t, 'margen-a');
         const entrar = async (negocio, rol) => {
-            token = await crearTokenSesion({ id: Number(negocio.datos.usuarios[rol]), nombre: rol, rol,
-                tenantId: negocio.tenant.tenant_id, deviceId: Number(negocio.datos.dispositivo) });
+            solicitar(negocio.tenant.slug, await crearTokenSesion({ id: Number(negocio.datos.usuarios[rol]), nombre: rol, rol,
+                tenantId: negocio.tenant.tenant_id, deviceId: Number(negocio.datos.dispositivo) }));
         };
         const solicitud = { periodo, orden, cajaFisicaId: Number(a.datos.estacion), canal: 'local' };
         assert.equal((await obtenerRentabilidadAction(solicitud)).status, 401);

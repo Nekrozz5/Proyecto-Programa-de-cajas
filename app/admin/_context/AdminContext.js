@@ -2,10 +2,12 @@
 
 import { createContext, useContext, useState, useEffect, useRef } from 'react';
 import { obtenerMetricasInteligenciaAction } from '@/server/actions/admin.actions';
+import { panelSedesAction } from '@/server/actions/sucursales.actions';
+import { MARGEN_INICIAL } from '@/lib/rentabilidad-servicios';
 
 const AdminContext = createContext(null);
 
-export function AdminProvider({ children }) {
+export function AdminProvider({ children, soloSedes = false }) {
     const [cargando, setCargando] = useState(true);
     const [datos, setDatos] = useState({
         configuracionNegocio: null,
@@ -29,6 +31,7 @@ export function AdminProvider({ children }) {
     const [cargandoMetricas, setCargandoMetricas] = useState(false);
     const [adminAutenticado, setAdminAutenticado] = useState(null);
     const [turnoAuditadoId, setTurnoAuditadoId] = useState(null);
+    const [margenObjetivo, setMargenObjetivo] = useState(MARGEN_INICIAL);
     const [mensaje, setMensaje] = useState(null);
     const [error, setError] = useState(null);
     const [actualizadoResumen, setActualizadoResumen] = useState(null);
@@ -75,6 +78,17 @@ export function AdminProvider({ children }) {
         setTendencias(null);
         try {
             if (mostrarCarga) setCargando(true);
+            if (soloSedes) {
+                // El paso 2 cierra las consultas generales, incluso con una sede.
+                setAdminAutenticado(null);
+                const panel = await panelSedesAction();
+                if (id !== solicitudResumen.current) return false;
+                if (!panel.ok) throw new Error('Se requiere una sesión administrativa con acceso a la sede del ensayo.');
+                setDatos(panel.data);
+                setAdminAutenticado(panel.data.usuario);
+                setError(null);
+                return true;
+            }
             const urlCaja = cajaAuditadaOpcional ? `/api/caja?cajaAuditadaId=${cajaAuditadaOpcional}` : '/api/caja';
             const resCaja = await fetch(urlCaja);
             const dataCaja = await resCaja.json();
@@ -118,6 +132,13 @@ export function AdminProvider({ children }) {
 
     useEffect(() => {
         cargarTodo();
+        if (!soloSedes) return;
+        const revisar = () => void cargarTodo();
+        window.addEventListener('focus', revisar);
+        return () => {
+            ++solicitudResumen.current;
+            window.removeEventListener('focus', revisar);
+        };
     }, []);
 
     // Cierre automático de sesión por inactividad para developer y administradores
@@ -195,6 +216,8 @@ export function AdminProvider({ children }) {
         setAdminAutenticado,
         turnoAuditadoId,
         setTurnoAuditadoId,
+        margenObjetivo,
+        setMargenObjetivo,
         cargarTodo,
         mensaje,
         setMensaje,

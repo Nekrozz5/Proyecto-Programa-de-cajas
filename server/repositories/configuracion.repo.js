@@ -27,42 +27,51 @@ function sistemaEstaInstalado(configuracion) {
 
 const CONSULTA_CONFIGURACION = 'SELECT * FROM configuracion_negocio WHERE id = 1';
 
+function errorMarca(mensaje) {
+    return Object.assign(new Error(mensaje), { status: 400 });
+}
+
 function normalizarColor(valor, predeterminado, campo) {
-    const color = valor === undefined || valor === null || String(valor).trim() === ''
-        ? predeterminado
-        : String(valor).trim().toUpperCase();
+    if (valor === undefined) return null;
+    if (valor === null || (typeof valor === 'string' && !valor.trim())) return predeterminado;
+    const color = typeof valor === 'string' ? valor.trim().toUpperCase() : '';
     if (!/^#[0-9A-F]{6}$/.test(color)) {
-        throw new Error(`${campo} debe ser un color hexadecimal de 6 dígitos.`);
+        throw errorMarca(`${campo} debe ser un color hexadecimal de 6 dígitos.`);
     }
     return color;
 }
 
 function normalizarLogoUrl(valor) {
-    const logo = valor === undefined || valor === null ? '' : String(valor).trim();
-    if (!logo) return '';
+    if (valor === undefined) return null;
+    if (valor === null || (typeof valor === 'string' && !valor.trim())) return '';
+    // La vista previa y los encabezados aplican la misma política en app/admin/_lib/marca.js.
+    const logo = typeof valor === 'string' ? valor.trim() : '';
     let url;
     try {
         url = new URL(logo);
     } catch {
-        throw new Error('La URL del logo no es válida.');
+        throw errorMarca('La URL del logo no es válida.');
     }
-    if (!['http:', 'https:'].includes(url.protocol)) {
-        throw new Error('La URL del logo debe usar http o https.');
+    const dominio = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]*$/;
+    if (!/^https:\/\/[^/?#:@]+(?:[/?#]|$)/i.test(logo) || /[\s\x00-\x1f\x7f\\<>"']/.test(logo)
+        || !dominio.test(url.hostname) || /\.(?:localhost|local|internal|lan|home|arpa)$/.test(url.hostname)
+        || url.href.length > 500) {
+        throw errorMarca('La URL del logo debe usar HTTPS con un dominio público, sin credenciales ni puerto y con un máximo de 500 caracteres.');
     }
-    return url.toString().slice(0, 500);
+    return url.href;
 }
 
 function obtenerBranding(config) {
+    const campo = (camel, snake) => config[camel] === undefined ? config[snake] : config[camel];
+    const tema = campo('temaVisual', 'tema_visual');
     return {
         nombreCorto: config.nombreCorto !== undefined
             ? String(config.nombreCorto).trim().slice(0, 80)
             : (config.nombre_corto !== undefined ? String(config.nombre_corto).trim().slice(0, 80) : null),
-        logoUrl: normalizarLogoUrl(config.logoUrl ?? config.logo_url),
-        colorPrimario: normalizarColor(config.colorPrimario ?? config.color_primario, '#0284C7', 'El color primario'),
-        colorSecundario: normalizarColor(config.colorSecundario ?? config.color_secundario, '#0F172A', 'El color secundario'),
-        temaVisual: ['claro', 'oscuro', 'sistema'].includes(config.temaVisual ?? config.tema_visual)
-            ? (config.temaVisual ?? config.tema_visual)
-            : 'claro'
+        logoUrl: normalizarLogoUrl(campo('logoUrl', 'logo_url')),
+        colorPrimario: normalizarColor(campo('colorPrimario', 'color_primario'), '#0284C7', 'El color primario'),
+        colorSecundario: normalizarColor(campo('colorSecundario', 'color_secundario'), '#0F172A', 'El color secundario'),
+        temaVisual: tema === undefined ? null : (['claro', 'oscuro', 'sistema'].includes(tema) ? tema : 'claro')
     };
 }
 
@@ -122,9 +131,9 @@ async function guardarConfiguracionNegocio(adminId, config) {
              habilita_delivery = COALESCE($6, habilita_delivery, 0),
              nombre_corto = COALESCE($7, nombre_corto, ''),
              logo_url = COALESCE($8, logo_url, ''),
-             color_primario = $9,
-             color_secundario = $10,
-             tema_visual = $11,
+             color_primario = COALESCE($9, color_primario),
+             color_secundario = COALESCE($10, color_secundario),
+             tema_visual = COALESCE($11, tema_visual),
              nit_negocio = COALESCE($12, nit_negocio, ''),
              regimen_tributario = COALESCE($13, regimen_tributario, 'simplificado_control_interno'),
              emite_factura = COALESCE($14, emite_factura, 0),

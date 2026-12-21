@@ -1,4 +1,5 @@
 const { randomUUID } = require('node:crypto');
+const { exigirSedeUnica } = require('./sucursales.repo');
 const { isDeepStrictEqual } = require('node:util');
 const { getQuery, allQuery, runQuery, enTransaccion } = require('./db');
 const { exigirContextoTenant } = require('../tenancy/tenant-context');
@@ -8,6 +9,7 @@ const {
 } = require('../domain/diario');
 
 async function autorizar(usuario, escritura = false) {
+    await exigirSedeUnica();
     const { tenantId } = exigirContextoTenant();
     if (usuario?.tenantId !== tenantId || !await getQuery(`
         SELECT 1 FROM usuarios WHERE tenant_id = $1 AND id = $2
@@ -94,6 +96,7 @@ function ultimaVersion(fecha) {
 }
 
 async function vistaPrevia(fecha, ahora) {
+    await exigirSedeUnica();
     // Estado y versión deben venir de la misma instantánea incluso durante una corrección.
     if (exigirContextoTenant().client) return leerVista(fecha, ahora);
     return enTransaccion(async () => {
@@ -134,6 +137,7 @@ async function consultarDiario(usuario, fecha, ahora = new Date()) {
 // Solo el trabajo interno genera versiones. Una fecha explícita permite recuperar
 // un día omitido o corregir un resumen que cambió después del primer corte.
 async function prepararDiario(ahora, fecha) {
+    await exigirSedeUnica();
     const { tenantId } = exigirContextoTenant();
     const calendario = calendarioDiario(ahora);
     const dia = fechaCerrada(fecha === undefined ? calendario.ayer : fecha, calendario);
@@ -173,6 +177,7 @@ async function prepararDiario(ahora, fecha) {
 }
 
 async function recuperarEnvios(ahora, fecha) {
+    await exigirSedeUnica();
     const { tenantId } = exigirContextoTenant();
     // Si SMTP pudo recibir el mensaje, un crash nunca habilita otro intento automático.
     return runQuery(`
@@ -183,6 +188,7 @@ async function recuperarEnvios(ahora, fecha) {
 }
 
 async function reservarEnvio(ahora, fecha) {
+    await exigirSedeUnica();
     const { tenantId } = exigirContextoTenant();
     const trabajo = await getQuery(`
         WITH siguiente AS (
@@ -210,6 +216,7 @@ function claveEnvio(trabajo) {
 }
 
 async function iniciarEnvio(trabajo, ahora) {
+    await exigirSedeUnica();
     return enTransaccion(async () => {
         const clave = claveEnvio(trabajo);
         const activa = await getQuery('SELECT 1 FROM programacion_diario WHERE tenant_id = $1 AND activo FOR SHARE', [clave[0]]);
@@ -233,6 +240,7 @@ async function iniciarEnvio(trabajo, ahora) {
 }
 
 async function finalizarEnvio(trabajo, estado, ahora) {
+    await exigirSedeUnica();
     if (!['enviado', 'incierto', 'fallido', 'cancelado'].includes(estado)) throw errorDiario('Resultado inválido.');
     const resultado = await runQuery(`
         UPDATE envios_diarios

@@ -1,5 +1,6 @@
 /** Construcción de los libros Excel a partir de datos preparados por reportes.repo. */
 const ExcelJS = require('exceljs');
+const { agregarHojasServicios } = require('./servicios');
 const { redondear2 } = require('../repositories/db');
 const { bolivianosACentavos, centavosABolivianos, sumarCentavos, restarCentavos, proporcionRedondeadaCentavos } = require('../../lib/dinero');
 
@@ -12,6 +13,7 @@ const margenPorcentaje = (ganancia, ingreso) => ingreso > 0
 const ZONA_REPORTES = 'America/La_Paz';
 
 async function generarReporteExcelDesdeDatos({
+    mesesServicios = [], margen,
     negocio, usuarioGenerador, periodoTexto, movimientos, cajas, detallesVentas,
     rentabilidadPorProducto, comprasYMermasInsumos, kardexCronologicoInsumos, insumosKardex, comprasRCV = [], pendientesRCV = []
 }) {
@@ -648,6 +650,15 @@ async function generarReporteExcelDesdeDatos({
     hojaRes.addRow({ concepto: '--- RESULTADO OPERATIVO ESTIMADO ---', valor: '' });
     hojaRes.addRow({ concepto: '(-) Costo de Mercadería Vendida (CMV - NIC 2 CPP)', valor: sumCostoVentas });
     hojaRes.addRow({ concepto: '(=) UTILIDAD / GANANCIA BRUTA EN VENTAS', valor: sumUtilidadVentas });
+    if (mesesServicios.length) {
+        const adicionales = mesesServicios.filter(m => m.completo).reduce((s, m) => sumarImportes(s, m.adicionales), 0);
+        hojaRes.addRow({ concepto: 'Gastos operativos de caja', valor: sumGastosOperativos });
+        hojaRes.addRow({ concepto: 'Servicios adicionales de meses completos', valor: adicionales });
+        if (mesesServicios.some(m => !m.completo)) {
+            hojaRes.addRow({ concepto: 'Servicios de periodos parciales o filtrados', valor: 'Solo referencia' });
+        }
+        sumGastosOperativos = sumarImportes(sumGastosOperativos, adicionales);
+    }
     hojaRes.addRow({ concepto: '(-) Gastos Operativos', valor: sumGastosOperativos });
     hojaRes.addRow({ concepto: '(=) RESULTADO OPERATIVO ESTIMADO', valor: restarImportes(sumUtilidadVentas, sumGastosOperativos) });
     hojaRes.addRow({ concepto: sumDevoluciones ? 'Flujo neto (ganancia bruta - otros egresos)' : 'Flujo neto (ganancia bruta - egresos)',
@@ -672,6 +683,7 @@ async function generarReporteExcelDesdeDatos({
     estiloCabecera(hojaPend.getRow(1));
     hojaPend.columns = [{ width: 28 }, { width: 70 }];
     for (const pendiente of pendientesRCV) hojaPend.addRow([pendiente.id, pendiente.campos.join(', ')]);
+    agregarHojasServicios(workbook, mesesServicios, detallesVentas, margen);
 
     return await workbook.xlsx.writeBuffer();
 }
@@ -765,7 +777,7 @@ async function construirRCVComprasExcel({ negocio, usuarioGenerador, compras }) 
 }
 
 async function construirPaqueteMensualExcel({
-    datos, mes, usuarioGenerador, ventas, solicitudesMes, ajustesMes, egresos,
+    datos, mes, usuarioGenerador, ventas, solicitudesMes, ajustesMes, egresos, costosServicios, margen,
     pendientes, cantidadComprasPendientes, pendientesIds, reporteProveedor,
     conciliacion, pagos, cajasMes, reaperturasMes, anulacionesMes, comprasRCV,
     detallesVentas
@@ -790,17 +802,31 @@ async function construirPaqueteMensualExcel({
     const devoluciones = egresos.filter(e => e.estado === 'completado' && e.categoria_contable === 'devolucion')
         .reduce((s, e) => sumarImportes(s, e.monto), 0);
     const neto = restarImportes(totalVentas, devoluciones);
+    const activos = costosServicios.servicios;
+    const gastosTotales = sumarImportes(gastos, costosServicios.adicionales);
     const totalPagos = redondear2(pagos.reduce((s, p) => s + Number(p.monto), 0));
     hoja('Resumen Mensual', ['Concepto', 'Valor'], [
         ['Negocio', datos.negocio?.nombre_negocio || ''], ['Mes', mes], ['Ventas completadas', totalVentas],
         ['Pagos registrados', totalPagos], ['Diferencia ventas - pagos', redondear2(totalVentas - totalPagos)],
         ...(devoluciones ? [['Devoluciones', devoluciones], ['Ventas netas', neto]] : []),
-        ['CMV', cmv], ['Gastos operativos', gastos], ['Resultado operativo estimado', restarImportes(restarImportes(neto, cmv), gastos)],
+        ['CMV', cmv],
+        ...(activos.length ? [
+            ['Gastos operativos de caja', gastos],
+            ['Servicios fijos', costosServicios.fijos], ['Servicios variables registrados', costosServicios.variables],
+            ['Servicios ya incluidos en caja', costosServicios.enCaja],
+            ['Servicios adicionales', costosServicios.adicionales], ['Servicios pendientes de importe', costosServicios.pendientes],
+            ['Servicios previstos para simular precios (Bs)', costosServicios.previsto],
+            ['Sin historial para estimar', costosServicios.sinHistorial]
+        ] : []),
+        ['Gastos operativos', gastosTotales], ['Resultado operativo estimado', restarImportes(restarImportes(neto, cmv), gastosTotales)],
         ['Egresos de caja totales', egresosCaja], ['Facturas de compra pendientes', cantidadComprasPendientes],
         ['Ventas fiscales pendientes', pendientes.length - cantidadComprasPendientes],
         ['Diferencias con proveedor', conciliacion.filter((c) => !['Coincide', 'Cotejo pendiente'].includes(c.diferencias)).length],
         ['Cotejo proveedor', reporteProveedor.length ? 'Archivo incorporado' : 'Pendiente de cargar']
     ]);
+    if (activos.length) {
+        agregarHojasServicios(workbook, [{ ...costosServicios, completo: true }], detallesVentas, margen);
+    }
     hoja('Ventas', ['ID', 'Fecha', 'Estado', 'Importe', 'CUF', 'Número', 'Ámbito', 'Tipo ID', 'Comprador', 'Excepción'],
         ventas.map((v) => [Number(v.id), v.fecha_hora, v.estado, Number(v.monto), v.cuf_autorizacion || '', v.nro_factura || '', v.fiscal_ambito || '', v.cliente_tipo_documento || '', v.cliente_nit_ci || '', v.cliente_excepcion_identificacion || '']));
     hoja('Emisión Fiscal', ['Venta ID', 'Estado', 'Estado proveedor', 'CUF', 'Número', 'Ámbito', 'Fecha emisión', 'Comprobante', 'Monto proveedor', 'IVA local', 'IVA proveedor', 'Diferencia IVA', 'Modo IVA', 'Observación'],

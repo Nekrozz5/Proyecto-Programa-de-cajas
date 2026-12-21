@@ -1,9 +1,12 @@
 const { exigirContextoTenant } = require('../tenancy/tenant-context');
+const { sedeOperacion, exigirTurno } = require('./sucursales.repo');
 const { errorMesa } = require('../domain/mesas');
 const { solicitudTraslado } = require('../domain/traslados');
 const { allQuery, getQuery, enTransaccion } = require('./db');
 
 async function bloquearTurno(usuarioId, tenantId, cajaId) {
+    await sedeOperacion(usuarioId ?? null);
+    await exigirTurno(cajaId, usuarioId);
     const actor = await getQuery(`
         SELECT id, rol FROM usuarios WHERE tenant_id = $1 AND id = $2 AND activo = 1 FOR SHARE
     `, [tenantId, usuarioId]);

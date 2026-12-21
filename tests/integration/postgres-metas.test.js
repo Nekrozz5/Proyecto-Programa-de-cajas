@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { randomUUID, randomBytes } = require('node:crypto');
-const { conBasesPostgres, contextoOperativo } = require('../postgres-fixture');
+const { conBasesPostgres, simularPeticionAccion, contextoOperativo } = require('../postgres-fixture');
 const { ejecutarMigracionesControl } = require('../../database/migraciones-control');
 const { ejecutarMigracionesEnPool } = require('../../database/migraciones-tenant');
 const { VERSION_VIGENTE, prepararVersion, actualizar, verificarHistorial } = require('../fixtures/migrations');
@@ -157,13 +157,9 @@ test('acciones con sesión vigente, dos negocios, concurrencia, reintentos y anu
             await verificarHistorial(pools[slug]);
             await prepararNegocio(pools[slug], tenantId);
         }
-        // Solo se sustituye el transporte de la cookie de Next.
-        let token;
-        t.mock.method(require('next/headers'), 'cookies', async () => ({
-            get: nombre => nombre === 'pos_session' && token ? { value: token } : undefined
-        }));
+        const solicitar = simularPeticionAccion(t, 'uno');
         async function entrar(slug, id, rol) {
-            token = await crearTokenSesion({ tenantId: tenants[slug], id, nombre: rol, rol, deviceId: 1 });
+            solicitar(slug, await crearTokenSesion({ tenantId: tenants[slug], id, nombre: rol, rol, deviceId: 1 }));
         }
         function rechazo(respuesta, status) {
             assert.equal(respuesta.ok, false);
