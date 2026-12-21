@@ -3,8 +3,12 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { obtenerUsuarioPorIdEnTenant, obtenerEstadoDispositivoParaSesion } = require('../repositories/auth.repo');
+const { resolverAcceso, denegar } = require('../repositories/sucursales.repo');
+const { conBloqueoCupos } = require('../repositories/cupos.repo');
 const { obtenerPoolTenant, obtenerTenantPorId } = require('../tenancy/tenant-registry');
+const { ErrorEntrada, exigirEntradaNegocio } = require('../tenancy/host-plataforma');
 const {
+    ejecutarConContextoTenant,
     obtenerContextoTenantDesdeRequest,
     obtenerContextoTenantActual,
     tenantDelPayload
@@ -12,6 +16,8 @@ const {
 const { esProduccion, exigirSecretoSesionProduccion } = require('./secretos');
 
 const NOMBRE_COOKIE_SESION = 'pos_session';
+const COOKIE_INCORPORACION = 'admicash_incorporacion';
+const ALCANCE_INCORPORACION = 'incorporacion';
 const UUID_TENANT = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 const ROLES_ADMINISTRATIVOS_O_TECNICOS = ['developer', 'propietario', 'admin'];
@@ -75,7 +81,7 @@ function obtenerSecretoSesion() {
     }
 }
 
-async function crearTokenSesion(usuario) {
+async function crearTokenSesion(usuario, incorporacion = null) {
     const secreto = obtenerSecretoSesion();
     const rol = String(usuario.rol || 'user');
     const esAdminODev = ROLES_ADMINISTRATIVOS_O_TECNICOS.includes(rol);
@@ -92,6 +98,12 @@ async function crearTokenSesion(usuario) {
         rol,
         tenantId
     };
+    if (incorporacion) {
+        if (rol !== 'propietario' || incorporacion.tenantId !== tenantId || !incorporacion.pool) {
+            throw new Error('Contexto de incorporación no válido.');
+        }
+        payload.alcance = ALCANCE_INCORPORACION;
+    }
 
     if (rol === 'user') {
         const deviceId = Number(usuario.deviceId ?? usuario.device_id);
@@ -101,14 +113,28 @@ async function crearTokenSesion(usuario) {
         payload.deviceId = deviceId;
     }
 
+    let pool;
+    if (esAdminODev || usuario.sedeId != null || process.env.NODE_ENV === 'test') {
+        const contextoActual = obtenerContextoTenantActual();
+        if (contextoActual && contextoActual.tenantId !== tenantId) throw denegar();
+        pool = incorporacion?.pool ?? contextoActual?.client ?? contextoActual?.pool;
+        if (!pool && (esAdminODev || (process.env.CONTROL_DATABASE_URL && process.env.TENANT_DATABASE_URLS_JSON))) {
+            const tenant = await obtenerTenantPorId(tenantId);
+            if (tenant) pool = await obtenerPoolTenant(tenant);
+        }
+        if (pool && !incorporacion) {
+            const sede = await resolverAcceso(pool, { ...payload, sedeId: usuario.sedeId }, { emision: true });
+            if (sede) {
+                payload.sedeId = sede.id;
+                payload.vigenciaSede = sede.vigencia;
+            }
+        }
+        if (usuario.sedeId != null && !payload.sedeId) throw denegar();
+    }
+
     // Las sesiones administrativas se registran en PostgreSQL para ser válidas detrás del balanceador.
     if (esAdminODev) {
         payload.sid = crypto.randomUUID();
-        const contextoActual = obtenerContextoTenantActual();
-        const tenant = await obtenerTenantPorId(tenantId);
-        const pool = contextoActual?.tenantId === tenantId && contextoActual.pool
-            ? contextoActual.pool
-            : (tenant ? await obtenerPoolTenant(tenant) : null);
         if (!pool) {
             throw new Error('No se puede crear una sesión administrativa sin acceso al tenant.');
         }
@@ -127,7 +153,7 @@ async function crearTokenSesion(usuario) {
         .sign(secreto);
 }
 
-async function verificarTokenSesion(token) {
+async function verificarFirmaSesion(token) {
     if (!token || typeof token !== 'string') return null;
     // Fuera del try: un error de configuración del secreto debe propagarse, no confundirse con un token inválido
     const secreto = obtenerSecretoSesion();
@@ -137,34 +163,68 @@ async function verificarTokenSesion(token) {
         });
         if (!payload || !payload.id || !payload.tenantId || !UUID_TENANT.test(String(payload.tenantId))) return null;
 
-        // Las sesiones administrativas se validan contra el registro compartido del tenant.
-        if (ROLES_ADMINISTRATIVOS_O_TECNICOS.includes(payload.rol)) {
-            if (!payload.sid) return null;
-            const tenant = await obtenerTenantPorId(String(payload.tenantId));
-            const pool = tenant ? await obtenerPoolTenant(tenant) : null;
-            if (!tenant || !pool) return null;
-            if (!await exigirSesionAdministrativaEnPool(payload, pool)) return null;
-        }
+        if (ROLES_ADMINISTRATIVOS_O_TECNICOS.includes(payload.rol) && !payload.sid) return null;
 
         if (payload.rol === 'user' && (!Number.isSafeInteger(Number(payload.deviceId)) || Number(payload.deviceId) <= 0)) {
             return null;
         }
 
         return payload;
-    } catch (err) {
-        console.warn('[Sesión] Token inválido o expirado:', err && err.message ? err.message : err);
+    } catch {
         return null;
     }
 }
 
-async function exigirSesionAdministrativaEnPool(payload, pool) {
+// Verificación autónoma para procesos internos. Las entradas HTTP contrastan
+// primero la firma con el tenant resuelto desde Host en usuarioEnContexto.
+async function verificarTokenSesion(token) {
+    const payload = await verificarFirmaSesion(token);
+    if (!payload || payload.alcance) return null;
+    const contexto = obtenerContextoTenantActual();
+    if (contexto && contexto.tenantId !== payload.tenantId) return null;
+    const administrativa = ROLES_ADMINISTRATIVOS_O_TECNICOS.includes(payload.rol);
+    if (!administrativa && !payload.sedeId && !contexto?.pool &&
+        !(process.env.NODE_ENV === 'test' && process.env.CONTROL_DATABASE_URL && process.env.TENANT_DATABASE_URLS_JSON)) return payload;
+    try {
+        let pool = contexto?.client || contexto?.pool;
+        if (!pool) {
+            const tenant = contexto?.tenant || await obtenerTenantPorId(payload.tenantId);
+            if (!tenant) return null;
+            pool = await obtenerPoolTenant(tenant);
+            if (!pool) return null;
+        }
+        if (administrativa && !await exigirSesionAdministrativaEnPool(payload, pool)) return null;
+        const sede = await resolverAcceso(pool, payload);
+        return sede?.multisede ? null : payload;
+    } catch {
+        return null;
+    }
+}
+
+async function exigirSesionAdministrativaEnPool(payload, pool, bloquear = false) {
     const { rows } = await pool.query(`
         SELECT 1 FROM sesiones_admin
         WHERE tenant_id = $1 AND sesion_id = $2 AND usuario_id = $3
-          AND revocada_en IS NULL AND expira_en > CURRENT_TIMESTAMP
+          AND revocada_en IS NULL AND expira_en > clock_timestamp()
+        ${bloquear ? 'FOR SHARE' : ''}
     `, [payload.tenantId, payload.sid, payload.id]);
     if (!rows.length) return false;
     return true;
+}
+
+async function guardarSesionIncorporacion(cookies, usuario, contexto, request) {
+    const opciones = obtenerOpcionesCookieSesion('propietario', null, request);
+    cookies.set(COOKIE_INCORPORACION, await crearTokenSesion(usuario, contexto), {
+        ...opciones, name: COOKIE_INCORPORACION, path: '/activar', sameSite: 'strict'
+    });
+}
+
+async function verificarSesionIncorporacion(cookies, { tenantId, pool }, usuarioId) {
+    const token = cookies.get(COOKIE_INCORPORACION)?.value;
+    const payload = await verificarFirmaSesion(token);
+    return Boolean(payload?.alcance === ALCANCE_INCORPORACION && payload.rol === 'propietario'
+        && payload.tenantId === tenantId && String(payload.id) === String(usuarioId)
+        && await exigirSesionAdministrativaEnPool(payload, pool));
 }
 
 async function revocarSesionesAdministrativas(tenantId, usuarioId = null) {
@@ -207,38 +267,25 @@ function extraerTokenDeRequest(request) {
     for (const parte of partes) {
         const [nombre, ...resto] = parte.trim().split('=');
         if (nombre === NOMBRE_COOKIE_SESION) {
-            return decodeURIComponent(resto.join('='));
+            try {
+                return decodeURIComponent(resto.join('='));
+            } catch {
+                return null;
+            }
         }
     }
     return null;
 }
 
-function esConexionSegura(request = null) {
-    if (process.env.NODE_ENV !== 'production') return false;
-    if (!request) return true;
-
-    const protoHeader = request.headers && typeof request.headers.get === 'function'
-        ? String(request.headers.get('x-forwarded-proto') || '').trim().toLowerCase()
-        : '';
-    if (protoHeader) {
-        return protoHeader.split(',')[0].trim() === 'https';
-    }
-
-    if (typeof request.url === 'string') {
-        return request.url.startsWith('https://');
-    }
-
-    return true;
-}
-
 function obtenerOpcionesCookieSesion(rol = null, maxAge = null, request = null) {
     const esAdminODev = rol && ROLES_ADMINISTRATIVOS_O_TECNICOS.includes(rol);
+    const entrada = request && exigirEntradaNegocio(request);
 
     const opciones = {
         name: NOMBRE_COOKIE_SESION,
         httpOnly: true,
         sameSite: 'lax',
-        secure: esConexionSegura(request),
+        secure: entrada ? entrada.perfilHost.protocolo === 'https' : process.env.NODE_ENV === 'production',
         path: '/'
     };
 
@@ -261,32 +308,59 @@ function adjuntarCookieSesion(response, token, rol = null, request = null) {
     return response;
 }
 
-function limpiarCookieSesion(response, request = null) {
+function limpiarCookieSesion(response, request) {
+    if (request?.method !== 'POST') throw new ErrorEntrada(403);
     const opciones = obtenerOpcionesCookieSesion(null, 0, request);
     response.cookies.set(opciones.name, '', opciones);
     return response;
 }
 
 async function obtenerUsuarioSesion(request) {
+    const contexto = await obtenerContextoTenantDesdeRequest(request);
+    return usuarioEnContexto(request, contexto);
+}
+
+async function usuarioEnContexto(request, contexto, { accion = false, porSede = false } = {}) {
+    // GET de sesión devuelve null. Las acciones conservan los motivos del POS
+    // para que una caja abierta pueda distinguir una baja de una revocación.
+    function rechazar(mensaje) {
+        if (accion) throw new ErrorEntrada(401, mensaje);
+        return null;
+    }
     const token = extraerTokenDeRequest(request);
     if (!token) return null;
-
-    const payload = await verificarTokenSesion(token);
-    if (!payload || !payload.id || !tenantDelPayload(payload)) return null;
-
-    const contexto = await obtenerContextoTenantDesdeRequest(request);
-    if (contexto.tenantId !== tenantDelPayload(payload)) return null;
+    const payload = await verificarFirmaSesion(token);
+    if (!payload || payload.alcance || contexto.tenantId !== payload.tenantId) {
+        return rechazar('Sesión inválida o expirada. Por favor, inicia sesión nuevamente.');
+    }
 
     // Verificar en tiempo real que el usuario exista y siga activo en la base de datos
     const pool = await obtenerPoolTenant(contexto.tenant);
     const usuarioActivo = await obtenerUsuarioPorIdEnTenant(pool, contexto.tenantId, Number(payload.id));
-    if (!usuarioActivo) return null;
-    if (ROLES_ADMINISTRATIVOS_O_TECNICOS.includes(usuarioActivo.rol) && !(await exigirSesionAdministrativaEnPool(payload, pool))) return null;
+    if (!usuarioActivo) return rechazar('Usuario no encontrado o inactivo.');
+    if (ROLES_ADMINISTRATIVOS_O_TECNICOS.includes(usuarioActivo.rol)
+        && (!payload.sid || !await exigirSesionAdministrativaEnPool(payload, pool))) {
+        return rechazar('La sesión administrativa fue revocada o expiró.');
+    }
     if (usuarioActivo.rol === 'user' && !await obtenerEstadoDispositivoParaSesion(
         contexto.tenantId,
         payload.deviceId,
         pool
-    )) return null;
+    )) return rechazar('La sesión del cajero fue invalidada porque su dispositivo ya no está activo.');
+
+    const sede = await resolverAcceso(pool, payload).catch(error => {
+        if (error.status === 403) return false;
+        throw error;
+    });
+    if (sede === false || (sede && usuarioActivo.rol !== payload.rol)) return rechazar('Acceso a la sede revocado.');
+    if ((sede?.multisede && !porSede) || (porSede && !sede)) {
+        if (accion) throw denegar();
+        return null;
+    }
+    if (sede && accion) {
+        contexto.pool = pool;
+        contexto.sesionSede = payload;
+    }
 
     return {
         id: usuarioActivo.id,
@@ -294,12 +368,17 @@ async function obtenerUsuarioSesion(request) {
         rol: usuarioActivo.rol,
         tenantId: contexto.tenantId,
         nombreUsuario: usuarioActivo.nombreUsuario,
+        ...(sede ? { sedeId: sede.id } : {}),
         ...(usuarioActivo.rol === 'user' ? { deviceId: Number(payload.deviceId) } : {})
     };
 }
 
 async function exigirUsuarioSesion(request, rolesPermitidos = null) {
     const usuario = await obtenerUsuarioSesion(request);
+    return exigirRol(usuario, rolesPermitidos);
+}
+
+function exigirRol(usuario, rolesPermitidos) {
     if (!usuario) {
         const err = new Error('No autenticado. Debes iniciar sesión para realizar esta operación.');
         err.status = 401;
@@ -317,75 +396,29 @@ async function exigirUsuarioSesion(request, rolesPermitidos = null) {
     return usuario;
 }
 
-/**
- * Valida la sesión del usuario en Server Actions usando cookies() de next/headers.
- * Revalida el usuario y el dispositivo en PostgreSQL.
- * 
- * @param {Array<string>|null} rolesPermitidos - Opcional. Lista de roles permitidos ('admin', 'user', etc.)
- * @returns {Promise<{ id: number, nombre: string, rol: string }>}
- */
+// La acción toma Host, Origin y la cookie de la misma petición de Next.
+async function ejecutarConSesionAction(rolesPermitidos, fn, { porSede = false } = {}) {
+    const { headers } = require('next/headers');
+    const request = { method: 'POST', headers: await headers() };
+    const contexto = await obtenerContextoTenantDesdeRequest(request);
+    const usuario = exigirRol(await usuarioEnContexto(request, contexto, { accion: true, porSede }), rolesPermitidos);
+    const payload = contexto.sesionSede;
+    if (!payload) return ejecutarConContextoTenant(contexto, () => fn(usuario));
+    delete contexto.sesionSede;
+    // La revocación, la concesión de plazas y la operación comparten el bloqueo
+    // por negocio. Tras la espera se comprueban de nuevo identidad y alcance.
+    return ejecutarConContextoTenant(contexto, () => conBloqueoCupos(async () => {
+        const tx = obtenerContextoTenantActual();
+        const sede = await resolverAcceso(tx.client, payload, { bloquear: true });
+        if (!sede || (sede.multisede && !porSede)) throw denegar();
+        if (payload.exp <= Date.now() / 1000 ||
+            (payload.sid && !await exigirSesionAdministrativaEnPool(payload, tx.client, true))) throw denegar();
+        return ejecutarConContextoTenant({ ...tx, sede }, () => fn(usuario));
+    }));
+}
+
 async function exigirUsuarioSesionAction(rolesPermitidos = null) {
-    const { cookies } = require('next/headers');
-    const cookieStore = await cookies();
-    const cookie = cookieStore.get(NOMBRE_COOKIE_SESION);
-    const token = cookie ? cookie.value : null;
-
-    if (!token) {
-        const err = new Error('No autenticado. Debes iniciar sesión para realizar esta operación.');
-        err.status = 401;
-        throw err;
-    }
-
-    const payload = await verificarTokenSesion(token);
-    if (!payload || !payload.id || !tenantDelPayload(payload)) {
-        const err = new Error('Sesión inválida o expirada. Por favor, inicia sesión nuevamente.');
-        err.status = 401;
-        throw err;
-    }
-
-    const tenantId = tenantDelPayload(payload);
-    const tenant = await obtenerTenantPorId(tenantId);
-    const pool = tenant ? await obtenerPoolTenant(tenant) : null;
-    const usuarioActivo = pool ? await obtenerUsuarioPorIdEnTenant(pool, tenantId, Number(payload.id)) : null;
-    if (!usuarioActivo) {
-        const err = new Error('Usuario no encontrado o inactivo.');
-        err.status = 401;
-        throw err;
-    }
-    if (ROLES_ADMINISTRATIVOS_O_TECNICOS.includes(usuarioActivo.rol) && !(await exigirSesionAdministrativaEnPool(payload, pool))) {
-        const err = new Error('La sesión administrativa fue revocada o expiró.');
-        err.status = 401;
-        throw err;
-    }
-
-    if (usuarioActivo.rol === 'user' && !await obtenerEstadoDispositivoParaSesion(
-        tenantId,
-        payload.deviceId,
-        pool
-    )) {
-        const err = new Error('La sesión del cajero fue invalidada porque su dispositivo ya no está activo.');
-        err.status = 401;
-        throw err;
-    }
-
-    const usuario = {
-        id: usuarioActivo.id,
-        nombre: usuarioActivo.nombre,
-        rol: usuarioActivo.rol,
-        tenantId,
-        nombreUsuario: usuarioActivo.nombreUsuario,
-        ...(usuarioActivo.rol === 'user' ? { deviceId: Number(payload.deviceId) } : {})
-    };
-
-    if (Array.isArray(rolesPermitidos) && rolesPermitidos.length > 0) {
-        if (!rolesPermitidos.includes(usuario.rol)) {
-            const err = new Error('Permiso denegado: tu rol no tiene autorización para esta operación.');
-            err.status = 403;
-            throw err;
-        }
-    }
-
-    return usuario;
+    return ejecutarConSesionAction(rolesPermitidos, (usuario) => usuario);
 }
 
 module.exports = {
@@ -394,13 +427,16 @@ module.exports = {
     TTL_POR_ROL,
     ROLES_ADMINISTRATIVOS_O_TECNICOS,
     crearTokenSesion,
+    guardarSesionIncorporacion,
+    verificarSesionIncorporacion,
     verificarTokenSesion,
     tokenRequiereRenovacion,
     extraerTokenDeRequest,
     obtenerUsuarioSesion,
     exigirUsuarioSesion,
     exigirUsuarioSesionAction,
+    ejecutarConSesionAction,
     adjuntarCookieSesion,
-    limpiarCookieSesion
-    ,revocarSesionesAdministrativas
+    limpiarCookieSesion,
+    revocarSesionesAdministrativas
 };

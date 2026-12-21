@@ -14,6 +14,7 @@ import { Input } from '@/components/ui/input';
 import { PasswordInput } from '@/components/ui/password-input';
 import { Badge } from '@/components/ui/badge';
 import ModalVerificarEmail from './ModalVerificarEmail';
+import Diario from './Diario';
 import {
     obtenerConfigSmtpAction,
     guardarConfigSmtpAction,
@@ -700,6 +701,8 @@ export default function TabConfiguracionCorreos({
                     </CardContent>
                 </Card>
             </div>
+
+            <Diario destinatarios={destinatarios} />
 
             {/* MODAL SHADCN PARA INTRODUCIR EL CÓDIGO DE 4 CIFRAS */}
             <ModalVerificarEmail

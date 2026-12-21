@@ -1,10 +1,14 @@
 'use client';
 
-import { useState, useEffect, useRef } from 'react';
+import { Suspense, useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
-import { usePathname } from 'next/navigation';
+import { usePathname, useSearchParams } from 'next/navigation';
 import { AdminProvider, useAdmin } from './_context/AdminContext';
 import { PasswordInput } from '@/components/ui/password-input';
+import Avisos from './_components/Avisos';
+import Asistente from './_components/Asistente';
+import { consultarVigenciaLocalAction } from '@/server/actions/suscripciones.actions';
+import { aviso, cambios, dia, estados, siguiente } from '../plataforma/_lib/suscripciones';
 import { 
     Lock, 
     Landmark, 
@@ -14,7 +18,6 @@ import {
     Users, 
     Download, 
     Settings, 
-    Briefcase, 
     X, 
     Pin, 
     Crosshair, 
@@ -22,12 +25,54 @@ import {
     AlertCircle, 
     CheckCircle2, 
     Folder,
-    TrendingUp
+    TrendingUp,
+    LifeBuoy
 } from 'lucide-react';
+import { LogoMarca } from './_components/Marca';
+import { estiloMarca } from './_lib/marca';
 import packageInfo from '../../package.json';
+
+function VigenciaLocal() {
+    const [intento, actualizar] = useState(0);
+    const [resultado, mostrar] = useState(null);
+    useEffect(() => {
+        let activo = true;
+        const envio = setTimeout(async () => {
+            try {
+                const res = await consultarVigenciaLocalAction();
+                if (activo) mostrar(res);
+            } catch {
+                if (activo) mostrar({ ok: false });
+            }
+        }, 0);
+        return () => { activo = false; clearTimeout(envio); };
+    }, [intento]);
+    const datos = resultado?.data;
+    if ((resultado?.ok && !datos) || [401, 403].includes(resultado?.status)) return null;
+    const estilo = datos?.apertura === false || datos?.estado === 'gracia' ?
+        'border-amber-300 bg-amber-50 text-amber-950' : 'border-slate-200 bg-white text-slate-800';
+    return <section aria-label="Vigencia de mi negocio" className={'mb-4 rounded-xl border p-4 text-sm ' + estilo}>
+        {!resultado ? <p role="status">Consultando vigencia…</p> : <>
+            {datos ? <div className="space-y-1">
+                <h2 className="font-bold">Mi suscripción · {estados[datos.estado]}</h2>
+                <p>{aviso(datos)} {siguiente(datos)}.</p>
+                {datos.programado && datos.programado.efectivaDesde !== datos.proximaFecha &&
+                    <p>{cambios[datos.programado.tipo]} programada para el {dia(datos.programado.efectivaDesde)}.</p>}
+                <p>Nuevos turnos · {datos.apertura ? 'Permitidos según tu rol' : 'Bloqueados'}</p>
+                <p>Comparación · {!datos.consultar ? 'Sin acceso' : datos.filtrar ? 'Con filtros' : 'Solo totales generales'}</p>
+                {!datos.apertura && <p>Puedes sincronizar los cobros y conciliar los turnos abiertos con los permisos habituales.</p>}
+                <p className="text-xs">Consulta del {dia(datos.hoy)} · Cortes a las 00:00 de La Paz</p>
+            </div> : <p role="alert">No se pudo consultar la vigencia.</p>}
+            <button className="min-h-11 font-semibold underline" onClick={() => { mostrar(null); actualizar(i => i + 1); }}>
+                {datos ? 'Actualizar vigencia' : 'Reintentar consulta de vigencia'}
+            </button>
+        </>}
+    </section>;
+}
 
 function AdminShell({ children }) {
     const pathname = usePathname();
+    const searchParams = useSearchParams();
     const {
         datos,
         cargando,
@@ -45,6 +90,7 @@ function AdminShell({ children }) {
     // Estado del formulario de Login Administrativo
     const [loginAdminPin, setLoginAdminPin] = useState('');
     const [loginAdminNombreManual, setLoginAdminNombreManual] = useState('');
+    const [cerrandoSesion, setCerrandoSesion] = useState(false);
 
     // Control de Barra Lateral Desplegable (Drawer) con Auto-Ocultado por Inactividad
     const [sidebarAbierto, setSidebarAbierto] = useState(false);
@@ -53,6 +99,7 @@ function AdminShell({ children }) {
 
     // Referencias y Estado para el Botón de Menú Secundario Semicircular Flotante
     const botonMenuPrincipalRef = useRef(null);
+    const botonCerrarMenuRef = useRef(null);
     const mainContenedorRef = useRef(null);
     const [mostrarBotonFlotante, setMostrarBotonFlotante] = useState(false);
 
@@ -62,7 +109,7 @@ function AdminShell({ children }) {
         }
         if (sidebarAbierto && !sidebarFijado) {
             timerCierreSidebarRef.current = setTimeout(() => {
-                setSidebarAbierto(false);
+                cerrarSidebar();
             }, 4500);
         }
     };
@@ -76,6 +123,7 @@ function AdminShell({ children }) {
             clearTimeout(timerCierreSidebarRef.current);
         }
         setSidebarAbierto(false);
+        botonMenuPrincipalRef.current?.focus();
     };
 
     useEffect(() => {
@@ -90,6 +138,10 @@ function AdminShell({ children }) {
             }
         };
     }, [sidebarAbierto, sidebarFijado]);
+
+    useEffect(() => {
+        if (sidebarAbierto) botonCerrarMenuRef.current?.focus();
+    }, [sidebarAbierto]);
 
     useEffect(() => {
         const handleKeyDown = (e) => {
@@ -172,7 +224,7 @@ function AdminShell({ children }) {
                 });
                 throw new Error('Acceso denegado: este panel es exclusivo para Administradores y Propietarios(as).');
             }
-            setAdminAutenticado(data.usuario);
+            if (pathname !== '/admin/sucursales') setAdminAutenticado(data.usuario);
             setLoginAdminPin('');
             setLoginAdminNombreManual('');
             await cargarTodo();
@@ -182,9 +234,18 @@ function AdminShell({ children }) {
         }
     }
 
+    async function cerrarSesion() {
+        setCerrandoSesion(true);
+        try {
+            await handleLogout();
+        } finally {
+            setCerrandoSesion(false);
+        }
+    }
+
     if (cargando) {
         return (
-            <div className="flex h-screen items-center justify-center bg-slate-50">
+                <div role="status" className="flex h-screen items-center justify-center bg-slate-50">
                 <div className="flex flex-col items-center gap-3">
                     <div className="h-8 w-8 animate-spin rounded-full border-4 border-slate-300 border-t-slate-800" />
                     <p className="text-sm font-medium text-slate-600">Cargando Panel de Administración...</p>
@@ -259,6 +320,29 @@ function AdminShell({ children }) {
         );
     }
 
+    if (pathname === '/admin/sucursales') {
+        return <main className="min-h-screen bg-slate-50 p-3 text-slate-900 sm:p-6">
+            <div className="mx-auto max-w-4xl">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h1 className="text-xl font-bold">Sucursales</h1>
+                    <button className="min-h-11 underline" onClick={cerrarSesion}>Cerrar sesión</button>
+                </div>
+                {mensaje && <p role="status">{mensaje}</p>}
+                {children}
+            </div>
+        </main>;
+    }
+
+    if (pathname === '/admin/configuracion' && searchParams.get('incorporacion') === '1') {
+        return <main className="mx-auto max-w-2xl space-y-4 px-5 py-10 text-slate-900">
+            <h1 className="text-2xl font-bold">Recuperar configuración inicial</h1>
+            {adminAutenticado.rol === 'propietario' ? <Asistente recuperacion key={adminAutenticado.id} /> : <>
+                <p role="alert">Se requiere la cuenta del primer propietario.</p>
+                <Link href="/admin/configuracion" className="underline">Volver a configuración</Link>
+            </>}
+        </main>;
+    }
+
     const configActual = datos.configuracionNegocio || {
         usa_vencimiento: 0,
         usa_recetas_ensamblaje: 0,
@@ -276,8 +360,10 @@ function AdminShell({ children }) {
         { id: 'catalogo', href: '/admin/catalogo', label: usaRecetas ? '3. Artículos y Ensamblaje' : '3. Catálogo y Stock', Icon: Package, titulo: usaRecetas ? 'Artículos y Ensamblaje de Menú' : 'Catálogo y Control de Stock' },
         ...(usaRecetas ? [{ id: 'insumos', href: '/admin/insumos', label: '4. Materiales / Insumos', Icon: Layers, titulo: 'Kardex de Materiales e Insumos' }] : []),
         { id: 'usuarios', href: '/admin/usuarios', label: `${usaRecetas ? '5' : '4'}. Usuarios y Roles`, Icon: Users, titulo: 'Gestión de Cuentas y Permisos' },
+        ...(adminAutenticado.sedeId ? [{ id: 'sucursales', href: '/admin/sucursales', label: 'Sucursales', Icon: Landmark, titulo: 'Sucursales' }] : []),
         { id: 'exportacion', href: '/admin/exportacion', label: `${usaRecetas ? '6' : '5'}. Exportar Reportes`, Icon: Download, titulo: 'Exportación de Libros Contables (Excel/PDF/CSV)' },
         ...(rolesConPrivilegios ? [{ id: 'inteligencia', href: '/admin/inteligencia', label: 'Inteligencia y Alertas', Icon: TrendingUp, titulo: 'Inteligencia de Negocio y Alertas Operativas' }] : []),
+        ...(adminAutenticado.rol === 'propietario' ? [{ id: 'soporte', href: '/admin/soporte', label: 'Centro de soporte técnico', Icon: LifeBuoy, titulo: 'Centro de soporte técnico' }] : []),
         ...(esPrivilegiado ? [{ id: 'configuracion', href: '/admin/configuracion', label: 'Configuración', Icon: Settings, titulo: 'Configuración del Negocio y Notificaciones' }] : [])
     ];
 
@@ -286,10 +372,7 @@ function AdminShell({ children }) {
     return (
         <div
             className="min-h-screen bg-slate-100 text-slate-900 font-sans relative flex flex-col"
-            style={{
-                '--brand-primary': configActual.color_primario || '#0284C7',
-                '--brand-secondary': configActual.color_secundario || '#0F172A'
-            }}
+            style={estiloMarca(configActual)}
         >
             {/* BACKDROP SEMITRANSPARENTE */}
             {sidebarAbierto && (
@@ -310,28 +393,19 @@ function AdminShell({ children }) {
                     sidebarAbierto ? 'translate-x-0' : '-translate-x-full pointer-events-none'
                 }`}
                 aria-label="Menú principal de administración"
+                inert={!sidebarAbierto}
             >
                 <div className="flex flex-col flex-1 min-h-0">
                     {/* Header del Negocio y Botón Cerrar */}
                     <div className="p-4 border-b border-slate-800 flex items-center justify-between gap-2">
                         <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-2">
-                                {configActual.logo_url ? (
-                                    <img
-                                        src={configActual.logo_url}
-                                        alt=""
-                                        aria-hidden="true"
-                                        className="h-6 w-6 rounded object-contain bg-white/95 p-0.5 shrink-0"
-                                        onError={(e) => { e.currentTarget.style.display = 'none'; }}
-                                    />
-                                ) : (
-                                    <Briefcase className="w-5 h-5 text-sky-400 shrink-0" style={{ color: 'var(--brand-primary)' }} aria-hidden="true" />
-                                )}
+                                <LogoMarca valor={configActual.logo_url} />
                                 <h2 className="font-bold text-sm tracking-tight text-white truncate">
                                     {configActual.nombre_negocio || 'Panel Admin'}
                                 </h2>
                             </div>
-                            <div className="text-[11px] font-medium text-sky-400 mt-0.5 truncate" style={{ color: 'var(--brand-primary)' }}>
+                            <div className="text-[11px] font-medium text-sky-300 mt-0.5 truncate">
                                 {configActual.modalidad_nombre}
                             </div>
                             <div className="text-[11px] mt-1">
@@ -351,9 +425,10 @@ function AdminShell({ children }) {
                             </div>
                         </div>
                         <button
+                            ref={botonCerrarMenuRef}
                             type="button"
                             onClick={cerrarSidebar}
-                            className="h-8 w-8 inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
+                            className="h-11 w-11 inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer shrink-0"
                             title="Cerrar menú (Esc)"
                         >
                             <X className="w-4 h-4" />
@@ -376,7 +451,7 @@ function AdminShell({ children }) {
                                     clearTimeout(timerCierreSidebarRef.current);
                                 }
                             }}
-                            className={`px-2 py-0.5 rounded text-[10px] font-semibold transition-colors cursor-pointer flex items-center gap-1 ${
+                            className={`min-h-[44px] px-2 py-0.5 rounded text-[10px] font-semibold transition-colors cursor-pointer flex items-center gap-1 ${
                                 sidebarFijado
                                     ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
                                     : 'bg-slate-800 text-slate-300 hover:text-white'
@@ -398,15 +473,16 @@ function AdminShell({ children }) {
                             Rango: {adminAutenticado.rol === 'propietario' ? 'Propietario(a)' : adminAutenticado.rol === 'admin' ? 'Administrador' : adminAutenticado.rol === 'developer' ? 'Desarrollador' : 'Cajero'}
                         </div>
                         <button
-                            onClick={handleLogout}
-                            className="mt-2 w-full rounded bg-slate-800 hover:bg-slate-700 py-1 text-[11px] font-medium text-slate-200 transition-colors cursor-pointer"
+                            onClick={cerrarSesion}
+                            disabled={cerrandoSesion}
+                            className="mt-2 min-h-[44px] w-full rounded bg-slate-800 hover:bg-slate-700 py-1 text-[11px] font-medium text-slate-200 transition-colors cursor-pointer"
                         >
                             Cerrar Sesión
                         </button>
                     </div>
 
                     {/* Menú de Módulos (Sidebar Links) */}
-                    <nav className="p-2 space-y-1 overflow-y-auto flex-1" role="tablist" aria-label="Módulos administrativos">
+                    <nav className="p-2 space-y-1 overflow-y-auto flex-1" aria-label="Módulos administrativos">
                         {pestanas.map((p) => {
                             const activa = pathname === p.href || pathname.startsWith(p.href + '/');
                             const IconComponent = p.Icon;
@@ -414,13 +490,14 @@ function AdminShell({ children }) {
                                 <Link
                                     key={p.id}
                                     href={p.href}
+                                    aria-current={activa ? 'page' : undefined}
                                     onClick={() => {
                                         limpiarAlertas();
                                         if (!sidebarFijado) {
                                             cerrarSidebar();
                                         }
                                     }}
-                                    className={`w-full flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-xs font-medium transition-all text-left cursor-pointer ${
+                                    className={`w-full min-h-[44px] flex items-center gap-2.5 px-3 py-2.5 rounded-lg text-xs font-medium transition-all text-left cursor-pointer ${
                                         activa
                                             ? 'bg-sky-600 text-white font-semibold shadow-sm'
                                             : 'text-slate-300 hover:bg-slate-800 hover:text-white'
@@ -460,7 +537,7 @@ function AdminShell({ children }) {
             {/* ÁREA PRINCIPAL DERECHA */}
             <main ref={mainContenedorRef} className="flex-1 flex flex-col min-w-0 w-full overflow-y-auto">
                 {/* BARRA SUPERIOR LIMPIA CON BOTÓN DE MENÚ (3 LÍNEAS) */}
-                <header className="bg-white border-b border-slate-200 px-4 sm:px-6 py-2.5 sticky top-0 z-30 shadow-xs">
+                <header className="marca-acento bg-white border-b border-slate-200 px-4 sm:px-6 py-2.5 sticky top-0 z-30 shadow-xs">
                     <div className="flex items-center justify-between gap-3">
                         <div className="flex items-center gap-3 min-w-0">
                             <button
@@ -468,7 +545,8 @@ function AdminShell({ children }) {
                                 type="button"
                                 onClick={abrirSidebar}
                                 aria-label="Abrir menú de navegación"
-                                className="inline-flex items-center justify-center gap-2 px-3 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 transition-colors border border-slate-300 shadow-xs cursor-pointer group shrink-0"
+                                aria-expanded={sidebarAbierto}
+                                className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-2 px-3 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 transition-colors border border-slate-300 shadow-xs cursor-pointer group shrink-0"
                                 title="Abrir menú lateral (3 líneas)"
                             >
                                 <span className="flex flex-col gap-1 w-4 h-3.5 justify-center items-center">
@@ -494,13 +572,16 @@ function AdminShell({ children }) {
                                     </h1>
                                 </div>
                                 <p className="text-[11px] sm:text-xs text-slate-500 mt-0.5 truncate">
-                                    {configActual.nombre_negocio || 'Panel Admin'} &bull; {configActual.modalidad_nombre}
+                                    {adminAutenticado.sedeId ? `Sede #${adminAutenticado.sedeId}` : 'Sede única'} · {configActual.nombre_negocio || 'Panel Admin'} &bull; {configActual.modalidad_nombre}
                                 </p>
                             </div>
                         </div>
 
                         {/* Accesos e Indicadores Rápidos */}
                         <div className="flex items-center gap-2 shrink-0">
+                            {!cerrandoSesion && (
+                                <Avisos key={`${adminAutenticado.tenantId}:${adminAutenticado.id}:${adminAutenticado.rol}`} />
+                            )}
                             {turnoAuditadoId && (
                                 <div className="inline-flex items-center gap-1.5 rounded-full border border-sky-200 bg-sky-50 px-2.5 py-1 text-xs text-sky-800 font-medium">
                                     <Crosshair className="w-3.5 h-3.5 text-sky-700" />
@@ -510,7 +591,7 @@ function AdminShell({ children }) {
                             )}
                             <a
                                 href="/caja"
-                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold shadow-xs transition-colors"
+                                className="marca-secundaria marca-enlace inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold shadow-xs"
                             >
                                 <ShoppingCart className="w-3.5 h-3.5" />
                                 <span className="hidden sm:inline">Ir a Caja POS</span>
@@ -521,7 +602,7 @@ function AdminShell({ children }) {
                 </header>
 
                 {/* CONTENIDO DEL MÓDULO */}
-                <div className="p-4 sm:p-6 flex-1">
+                <div className="min-w-0 p-3 sm:p-6 flex-1">
                     {error && (
                         <div className="mb-4 rounded-xl border border-red-200 bg-red-50 p-4 text-xs sm:text-sm text-red-800 flex items-start gap-2 shadow-xs">
                             <AlertCircle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
@@ -537,6 +618,9 @@ function AdminShell({ children }) {
                         </div>
                     )}
 
+                    {process.env.NODE_ENV !== 'production' && pathname === '/admin/resumen' &&
+                        ['propietario', 'admin'].includes(adminAutenticado.rol) &&
+                        <VigenciaLocal key={`${adminAutenticado.tenantId}:${adminAutenticado.id}:${adminAutenticado.rol}`} />}
                     {children}
                 </div>
             </main>
@@ -548,6 +632,7 @@ function AdminShell({ children }) {
                 onClick={abrirSidebar}
                 aria-label="Abrir menú de navegación de pantallas"
                 title="Abrir menú de pantallas"
+                tabIndex={mostrarBotonFlotante && !sidebarAbierto ? 0 : -1}
                 className={`fixed right-0 top-1/2 -translate-y-1/2 z-40 h-14 w-8 sm:h-16 sm:w-10 rounded-l-full bg-slate-900/90 hover:bg-slate-900 active:scale-95 text-white border-y border-l border-slate-700/80 shadow-2xl backdrop-blur-xs flex items-center justify-center pl-1 cursor-pointer transition-all duration-300 ease-out group ${
                     mostrarBotonFlotante && !sidebarAbierto
                         ? 'translate-x-0 opacity-100 pointer-events-auto'
@@ -565,9 +650,12 @@ function AdminShell({ children }) {
 }
 
 export default function AdminLayout({ children }) {
+    const soloSedes = usePathname() === '/admin/sucursales';
     return (
-        <AdminProvider>
-            <AdminShell>{children}</AdminShell>
-        </AdminProvider>
+        <Suspense fallback={<p role="status">Cargando Panel de Administración...</p>}>
+            <AdminProvider key={soloSedes ? 'sedes' : 'general'} soloSedes={soloSedes}>
+                <AdminShell>{children}</AdminShell>
+            </AdminProvider>
+        </Suspense>
     );
 }

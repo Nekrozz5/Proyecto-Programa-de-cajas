@@ -1,6 +1,7 @@
 const { isDeepStrictEqual } = require('node:util');
 const { allQuery, enTransaccion, getQuery, runQuery } = require('./db');
 const { exigirContextoTenant } = require('../tenancy/tenant-context');
+const { sedeOperacion, exigirSedeUnica } = require('./sucursales.repo');
 const { recalcularCostosPorInsumo } = require('./inventario.repo');
 const {
     entero, conflicto, validarClave, normalizarFormula, validarSinCiclos,
@@ -14,6 +15,7 @@ const ROLES_PRODUCCION = ['admin', 'propietario', 'developer'];
 function conResponsable(usuario, operacion) {
     return enTransaccion(async () => {
         const { tenantId } = exigirContextoTenant();
+        await sedeOperacion(usuario?.id ?? null, true);
         const actor = usuario?.tenantId === tenantId && await getQuery(
             `SELECT id FROM usuarios WHERE tenant_id = $1 AND id = $2 AND activo = 1
              AND rol = ANY($3::text[]) FOR SHARE`, [tenantId, usuario.id, ROLES_PRODUCCION]
@@ -49,6 +51,7 @@ function leerInsumos(formula, bloqueo) {
 function guardarFormula(usuario, datos) {
     return conResponsable(usuario, async (tenantId, actorId) => {
         const f = normalizarFormula(datos);
+        await exigirSedeUnica();
         // Serializar las ediciones del grafo, incluso A→B y B→A en altas simultáneas.
         await getQuery("SELECT pg_advisory_xact_lock(hashtextextended('formulas_intermedios', 0))");
         const actual = await leerFormula(tenantId, f.salidaId, 'FOR UPDATE');

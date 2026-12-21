@@ -1,11 +1,15 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { PasswordInput } from '@/components/ui/password-input';
 import { Badge } from '@/components/ui/badge';
 import QRCode from 'qrcode';
+import { Plazas } from '../../plataforma/_lib/cupos';
+import {
+    consultarCuposLocalesAction, listarReactivablesAction, reactivarUsuarioAction
+} from '../../../server/actions/cupos.actions';
 import {
     crearUsuarioAction,
     borrarUsuarioAction,
@@ -22,7 +26,13 @@ import {
 
 const NIVEL_ROL = { user: 1, admin: 2, propietario: 3, developer: 4 };
 
-export default function TabUsuariosCajas({
+export default function TabUsuariosCajas(props) {
+    // Las operaciones pendientes y el PIN solo viven en la sesión de esta vista.
+    const actor = props.adminAutenticado;
+    return <UsuariosCajas key={JSON.stringify([actor?.tenantId, actor?.sedeId, actor?.id, actor?.rol])} {...props} />;
+}
+
+function UsuariosCajas({
     datos,
     adminAutenticado,
     cargarTodo,
@@ -34,6 +44,13 @@ export default function TabUsuariosCajas({
     const [nuevoUsuarioNombre, setNuevoUsuarioNombre] = useState('');
     const [nuevoUsuarioPin, setNuevoUsuarioPin] = useState('');
     const [nuevoUsuarioRol, setNuevoUsuarioRol] = useState('user');
+    const [pendiente, setPendiente] = useState(null);
+    const [enviando, setEnviando] = useState(false);
+    const [rechazo, setRechazo] = useState('');
+    const [cupos, setCupos] = useState(null);
+    const [reactivables, setReactivables] = useState([]);
+    const lectura = useRef(0);
+    const verCupos = ['propietario', 'admin'].includes(adminAutenticado?.rol);
 
     // Estado Cambio de PIN
     const [usuarioCambioPin, setUsuarioCambioPin] = useState(null);
@@ -42,10 +59,10 @@ export default function TabUsuariosCajas({
 
     // Estado Estaciones Físicas de Caja
     const [nuevaCajaFisicaNombre, setNuevaCajaFisicaNombre] = useState('');
-    const [dispositivos, setDispositivos] = useState([]);
+    const [dispositivos, setDispositivos] = useState(null);
     const [desafioEmparejamiento, setDesafioEmparejamiento] = useState(null);
     const [qrEmparejamiento, setQrEmparejamiento] = useState('');
-    const [cargandoDispositivos, setCargandoDispositivos] = useState(false);
+    const [cargandoDispositivos, setCargandoDispositivos] = useState(true);
 
     async function cargarDispositivos() {
         setCargandoDispositivos(true);
@@ -53,16 +70,49 @@ export default function TabUsuariosCajas({
             const res = await listarDispositivosAction();
             if (!res.ok) throw new Error(res.error || 'No se pudieron cargar las terminales.');
             setDispositivos(res.data || []);
-        } catch (err) {
-            setError?.(err.message);
+        } catch {
+            setDispositivos(null);
         } finally {
             setCargandoDispositivos(false);
         }
     }
 
+    async function cargarCupos() {
+        if (!verCupos) return;
+        const turno = ++lectura.current;
+        setCupos(null);
+        const res = await consultarCuposLocalesAction().catch(() => null);
+        if (turno !== lectura.current) return;
+        setCupos(res?.ok ? res.data : false);
+        if (!res?.ok) return setReactivables([]);
+        const lista = await listarReactivablesAction().catch(() => null);
+        if (turno === lectura.current) setReactivables(lista?.ok ? lista.data : null);
+    }
+
+    function actualizarPlazas() {
+        cargarCupos();
+        cargarDispositivos();
+    }
+
     useEffect(() => {
-        if (adminAutenticado) cargarDispositivos();
-    }, [adminAutenticado]);
+        if (!adminAutenticado) return;
+        actualizarPlazas();
+        window.addEventListener('focus', actualizarPlazas);
+        return () => {
+            lectura.current++;
+            window.removeEventListener('focus', actualizarPlazas);
+        };
+    }, [adminAutenticado?.id, adminAutenticado?.rol]);
+
+    // El canje puede ocurrir en otra terminal mientras se muestra el QR.
+    useEffect(() => {
+        if (!desafioEmparejamiento) return;
+        const reloj = setInterval(() => {
+            if (!document.hidden) actualizarPlazas();
+        }, 15000);
+        const fin = setTimeout(() => setDesafioEmparejamiento(null), 600000);
+        return () => { clearInterval(reloj); clearTimeout(fin); };
+    }, [desafioEmparejamiento]);
 
     useEffect(() => {
         let cancelado = false;
@@ -101,29 +151,53 @@ export default function TabUsuariosCajas({
             const res = await revocarDispositivoAction({ dispositivoId: dispositivo.id });
             if (!res.ok) throw new Error(res.error || 'No se pudo revocar la terminal.');
             setMensaje?.(`Terminal "${dispositivo.nombre}" revocada inmediatamente.`);
-            await cargarDispositivos();
         } catch (err) {
             setError?.(err.message);
+        } finally {
+            actualizarPlazas();
         }
     }
 
-    async function handleCrearUsuario(e) {
-        e.preventDefault();
+    async function confirmarUsuario(datos) {
+        if (enviando) return;
+        setEnviando(true);
+        setRechazo('');
         limpiarAlertas?.();
+        const reactivar = datos.usuarioId != null;
         try {
-            const res = await crearUsuarioAction({
-                nombre: nuevoUsuarioNombre.trim(),
-                pin: nuevoUsuarioPin.trim(),
-                rol: nuevoUsuarioRol
-            });
-            if (!res.ok) throw new Error(res.error || 'Error al crear usuario.');
-            setMensaje?.(`Usuario "${nuevoUsuarioNombre}" creado correctamente.`);
-            setNuevoUsuarioNombre('');
-            setNuevoUsuarioPin('');
+            const accion = reactivar ? reactivarUsuarioAction : crearUsuarioAction;
+            const res = await accion(datos).catch(() => null);
+            if (!res || res.status === 503) {
+                setPendiente(datos);
+                return;
+            }
+            setPendiente(null);
+            if (!res.ok) {
+                setRechazo(res.error || 'No se pudo confirmar el cambio.');
+                // La recarga general desmonta el formulario y oculta el rechazo.
+                // El bloque finally actualiza los cupos y la lista de bajas.
+                return;
+            }
+            if (!reactivar) {
+                setNuevoUsuarioNombre('');
+                setNuevoUsuarioPin('');
+            }
+            setMensaje?.(reactivar ? 'Reactivación registrada. Consulta el estado actual en el directorio.'
+                : `Usuario "${datos.nombre}" creado correctamente.`);
             await cargarTodo?.();
-        } catch (err) {
-            setError?.(err.message);
+        } finally {
+            setEnviando(false);
+            cargarCupos();
         }
+    }
+
+    function handleCrearUsuario(e) {
+        e.preventDefault();
+        if (pendiente) return;
+        confirmarUsuario({
+            nombre: nuevoUsuarioNombre.trim(), pin: nuevoUsuarioPin.trim(),
+            rol: nuevoUsuarioRol, operacionId: crypto.randomUUID()
+        });
     }
 
     async function handleBorrarUsuario(idBorrar) {
@@ -133,9 +207,12 @@ export default function TabUsuariosCajas({
             const res = await borrarUsuarioAction(idBorrar);
             if (!res.ok) throw new Error(res.error || 'Error al dar de baja al usuario.');
             setMensaje?.(`Usuario #${idBorrar} dado de baja lógica.`);
+            setRechazo('');
             await cargarTodo?.();
         } catch (err) {
             setError?.(err.message);
+        } finally {
+            cargarCupos();
         }
     }
 
@@ -234,7 +311,27 @@ export default function TabUsuariosCajas({
     }
 
     return (
-        <div className="flex flex-col gap-6">
+        <div className="flex min-w-0 flex-col gap-6 [overflow-wrap:anywhere]">
+            {verCupos && <section className="space-y-3 rounded-lg border border-slate-200 bg-white p-5 shadow-sm"
+                aria-labelledby="plazas-locales">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 id="plazas-locales" className="text-lg font-bold text-slate-900">Plazas de este negocio</h3>
+                    <Button type="button" variant="outline" disabled={cupos === null} onClick={actualizarPlazas}>
+                        {cupos === false ? 'Reintentar consulta de plazas' : 'Actualizar plazas'}
+                    </Button>
+                </div>
+                <div aria-live="polite">
+                    {cupos === null ? <p role="status">Cargando plazas…</p> : cupos ?
+                        <Plazas usuarios={cupos.usuarios} terminales={cupos.terminales} /> :
+                        <p role="alert">Consumo no disponible. Vuelve a consultar.</p>}
+                </div>
+                <p className="text-sm text-slate-600">El servidor comprueba las plazas al confirmar cada operación.</p>
+            </section>}
+            {rechazo && <p role="alert" className="text-sm font-semibold text-red-800">{rechazo}</p>}
+            {pendiente && <div className="space-y-2 rounded-lg border border-amber-300 bg-amber-50 p-4">
+                <p role="alert">No se recibió la confirmación. Reintenta la misma operación antes de hacer otra.</p>
+                <Button type="button" disabled={enviando} onClick={() => confirmarUsuario(pendiente)}>Reintentar operación</Button>
+            </div>}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6 items-start">
                 {/* REGISTRAR NUEVO USUARIO */}
                 <section className="bg-white p-5 rounded-lg border border-slate-200 shadow-sm">
@@ -242,8 +339,10 @@ export default function TabUsuariosCajas({
                     <p className="text-xs text-slate-600 mb-4">
                         Jerarquía activa: <strong>Propietario(a)</strong> &gt; <strong>Administrador</strong> &gt; <strong>Cajero</strong>.
                     </p>
-                    <form onSubmit={handleCrearUsuario} className="flex flex-col gap-3">
+                    <form onSubmit={handleCrearUsuario}>
+                      <fieldset disabled={enviando || !!pendiente} className="flex min-w-0 flex-col gap-3">
                         <Input
+                            aria-label="Nombre completo o usuario"
                             placeholder="Nombre completo o usuario"
                             required
                             value={nuevoUsuarioNombre}
@@ -251,6 +350,7 @@ export default function TabUsuariosCajas({
                             className="bg-white"
                         />
                         <PasswordInput
+                            aria-label="PIN o Contraseña inicial"
                             placeholder="PIN o Contraseña inicial"
                             required
                             value={nuevoUsuarioPin}
@@ -258,6 +358,7 @@ export default function TabUsuariosCajas({
                             className="bg-white"
                         />
                         <select
+                            aria-label="Rol del nuevo usuario"
                             value={nuevoUsuarioRol}
                             onChange={(e) => setNuevoUsuarioRol(e.target.value)}
                             className="w-full h-9 rounded-md border border-slate-300 bg-white px-3 py-1 text-sm shadow-sm focus:outline-none focus:ring-1 focus:ring-slate-950"
@@ -273,7 +374,22 @@ export default function TabUsuariosCajas({
                         <Button type="submit" className="bg-blue-600 hover:bg-blue-700 text-white font-bold mt-1">
                             Crear Usuario
                         </Button>
+                      </fieldset>
                     </form>
+                    {reactivables === null && <p role="alert">No se pudieron consultar las bajas. Actualiza las plazas.</p>}
+                    {reactivables?.length > 0 && <div className="mt-5 space-y-2 border-t pt-3">
+                        <h4 className="font-semibold">Usuarios de baja</h4>
+                        <p className="text-sm">Reactiva solo a la misma persona. Conserva su rol y su credencial.</p>
+                        {reactivables.map(u => <div key={u.id} className="flex flex-wrap items-center justify-between gap-2">
+                            <span>{u.nombre} · {u.rol === 'admin' ? 'Administrador' : 'Cajero'}</span>
+                            <Button type="button" variant="outline" disabled={enviando || !!pendiente}
+                                aria-label={'Reactivar a ' + u.nombre} onClick={() => {
+                                    if (confirm(`¿Reactivar a ${u.nombre} con su credencial anterior?`)) {
+                                        confirmarUsuario({ usuarioId: u.id, operacionId: crypto.randomUUID() });
+                                    }
+                                }}>Reactivar</Button>
+                        </div>)}
+                    </div>}
                 </section>
 
                 {/* DIRECTORIO DE USUARIOS */}
@@ -414,7 +530,7 @@ export default function TabUsuariosCajas({
                             Gestiona las estaciones de cobro del local. Se requiere al menos una caja física activa para operar.
                         </p>
                     </div>
-                    <form onSubmit={handleCrearCajaFisica} className="flex gap-2 items-center">
+                    <form onSubmit={handleCrearCajaFisica} className="flex flex-wrap gap-2 items-center sm:flex-nowrap">
                         <Input
                             type="text"
                             value={nuevaCajaFisicaNombre}
@@ -515,7 +631,7 @@ export default function TabUsuariosCajas({
                             Controla los dispositivos de este negocio. Revocar una terminal invalida sus sesiones de cajero.
                         </p>
                     </div>
-                    <Button type="button" size="sm" onClick={generarCodigo} className="bg-slate-900 hover:bg-slate-800 text-white font-bold">
+                    <Button type="button" size="sm" onClick={generarCodigo} className="h-auto min-h-10 whitespace-normal bg-slate-900 hover:bg-slate-800 text-white font-bold">
                         Generar código / QR de emparejamiento
                     </Button>
                 </div>
@@ -546,6 +662,11 @@ export default function TabUsuariosCajas({
 
                 {cargandoDispositivos ? (
                     <p className="text-sm text-slate-500">Cargando terminales...</p>
+                ) : !dispositivos ? (
+                    <div>
+                        <p role="alert">No se pudieron consultar las terminales.</p>
+                        <Button type="button" variant="outline" onClick={cargarDispositivos}>Reintentar terminales</Button>
+                    </div>
                 ) : dispositivos.length === 0 ? (
                     <p className="text-sm text-slate-500 rounded-lg bg-slate-50 border border-dashed border-slate-300 p-4">Todavía no hay terminales emparejadas.</p>
                 ) : (

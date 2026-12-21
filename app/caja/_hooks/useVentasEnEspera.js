@@ -5,6 +5,7 @@ import {
     cambiarBorrador, conciliarEspera, leerBorrador, listarBorradores, nuevoIdBorrador, resolverIntento
 } from '../_lib/espera-db';
 import { ambitoEspera, esEditable, huellaVenta, MAX_BORRADORES } from '../_lib/ventas-en-espera';
+import { sedeLocal } from '../_lib/offline-db';
 import {
     cantidadEnDiezMilesimas, crearLineaCarrito, leerImporteCentavos, maximoProducto,
     precioUnitarioCentavos, subtotalLineaCentavos
@@ -18,15 +19,43 @@ const INTERVALO_CONTROL = 20_000;
 export function identidadEspera(usuario, caja) {
     if (usuario?.rol !== 'user' || caja?.estado !== 'abierta' || String(caja.usuario_id) !== String(usuario.id)) return null;
     try {
-        return ambitoEspera({
+        const ambito = ambitoEspera({
             verificado: true, turnoAbierto: true,
             tenantId: usuario.tenantId, deviceId: Number(usuario.deviceId), usuarioId: Number(usuario.id),
             cajaFisicaId: Number(caja.caja_fisica_id), cajaId: Number(caja.id),
             vecesReabierta: caja.veces_reabierta ?? NaN
         });
+        return { ...ambito, sedeId: sedeLocal(usuario) };
     } catch {
         return null;
     }
+}
+
+// El formato de espera valida una lista cerrada de campos. El vínculo de sede
+// se escribe antes del alta, sin modificar el UUID ni la huella del intento.
+function ambitoAlmacen({ sedeId, ...origen }) {
+    return { ...origen, verificado: true, turnoAbierto: true };
+}
+
+function verificarSedeBorrador(origen, id, alta = false) {
+    const clave = `pos-espera-origen:${id}`;
+    const anterior = localStorage.getItem(clave);
+    const esperado = JSON.stringify(origen);
+    if (anterior === esperado) return;
+    if (anterior === null && alta) {
+        localStorage.setItem(clave, esperado);
+        return;
+    }
+    // v28 sin extensión ya acreditaba terminal, titular, estación y apertura.
+    // Nunca atribuir esos borradores a una sede numerada después del corte.
+    if (anterior === null && origen.sedeId === 'unica') return;
+    throw new Error('Borrador sin sede acreditada. Conserva el perfil y solicita conciliación.');
+}
+
+async function listarEnSede(origen) {
+    const filas = await listarBorradores(ambitoAlmacen(origen));
+    for (const fila of filas) verificarSedeBorrador(origen, fila.id);
+    return filas;
 }
 
 function claveAlias(id) {
@@ -238,7 +267,7 @@ export function useVentasEnEspera({
 
     const recargar = useCallback(async (origen) => {
         const solicitud = ++lectura.current;
-        const filas = await listarBorradores({ ...origen, verificado: true, turnoAbierto: true });
+        const filas = await listarEnSede(origen);
         comprobarAmbito(origen);
         if (solicitud === lectura.current) {
             setRegistro({ origen, filas: filas.sort((a, b) => b.creadoEn - a.creadoEn) });
@@ -247,7 +276,9 @@ export function useVentasEnEspera({
 
     const conciliar = useCallback(async (origen, movimientos) => {
         comprobarAmbito(origen);
-        const claves = await conciliarEspera({ ...origen, verificado: true, turnoAbierto: true }, movimientos);
+        await listarEnSede(origen);
+        comprobarAmbito(origen);
+        const claves = await conciliarEspera(ambitoAlmacen(origen), movimientos);
         comprobarAmbito(origen);
         setConsulta({ origen, claves });
     }, [comprobarAmbito]);
@@ -283,9 +314,14 @@ export function useVentasEnEspera({
         };
     }, [conectado, identidad, refrescar]);
 
-    const cambiar = useCallback((origen, operacion) =>
-        cambiarBorrador({ ...origen, verificado: true, turnoAbierto: true }, operacion), []);
-    const leer = (origen, id) => leerBorrador({ ...origen, verificado: true, turnoAbierto: true }, id);
+    const cambiar = useCallback(async (origen, operacion) => {
+        verificarSedeBorrador(origen, operacion.id, operacion.tipo === 'guardar');
+        return cambiarBorrador(ambitoAlmacen(origen), operacion);
+    }, []);
+    const leer = (origen, id) => {
+        verificarSedeBorrador(origen, id);
+        return leerBorrador(ambitoAlmacen(origen), id);
+    };
 
     const publicarActivo = useCallback((origen, fila, estado = {}) => {
         const valor = fila && { origen, fila, ...estado };
@@ -569,8 +605,11 @@ export function useVentasEnEspera({
         borradores: conectado && registro?.origen === identidad ? registro.filas : [],
         error: error?.origen === identidad ? error.mensaje : aviso,
         aviso, conciliar,
-        resolverCobro: (fila, evidencia) => resolverIntento(
-            { ...identidad, verificado: true, turnoAbierto: true }, fila, evidencia),
+        resolverCobro: async (fila, evidencia) => {
+            comprobarAmbito(identidad);
+            verificarSedeBorrador(identidad, fila.id);
+            return resolverIntento(ambitoAlmacen(identidad), fila, evidencia);
+        },
         activo: actual,
         ocupado,
         revision: revision?.origen === identidad && conectado ? revision : null,

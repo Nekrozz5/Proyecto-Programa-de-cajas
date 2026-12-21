@@ -87,7 +87,8 @@ export async function crearUsuarioAction(datos) {
             usuario.id,
             datos.nombre,
             datos.pin,
-            datos.rol
+            datos.rol,
+            datos.operacionId
         );
         revalidatePath('/admin');
         revalidatePath('/caja');

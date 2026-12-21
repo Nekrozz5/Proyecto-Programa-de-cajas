@@ -1,4 +1,5 @@
 const { createHash } = require('node:crypto');
+const { sedeOperacion } = require('./sucursales.repo');
 const { exigirContextoTenant } = require('../tenancy/tenant-context');
 const { enTransaccion, runQuery, getQuery, allQuery } = require('./db');
 const { registrarCompraInsumo } = require('./inventario.repo');
@@ -11,6 +12,7 @@ const {
 function conAcceso(actor, operar) {
     return enTransaccion(async () => {
         const { tenantId } = exigirContextoTenant();
+        await sedeOperacion(actor?.id ?? null, true);
         exigir(actor?.tenantId === tenantId && actor?.id, 'Acceso denegado.', 403);
         const usuario = await getQuery(
             'SELECT id, rol FROM usuarios WHERE tenant_id = $1 AND id = $2 AND activo = 1 FOR SHARE',
@@ -48,7 +50,8 @@ async function leerLineas(orden) {
                l.unidad, l.factor_base AS "factorBase", l.pedido, l.precio_acordado AS "precioAcordado",
                COALESCE(sum(r.cantidad), 0) AS recibido
         FROM ordenes_compra_lineas l LEFT JOIN ordenes_compra_recepciones r USING (orden, linea)
-        WHERE l.orden = $1 GROUP BY l.orden, l.linea ORDER BY l.linea`, [orden.referencia]);
+        WHERE l.orden = $1 GROUP BY l.orden, l.linea, l.insumo_id, l.insumo_nombre, l.unidad_base,
+            l.presentacion_id, l.unidad, l.factor_base, l.pedido, l.precio_acordado ORDER BY l.linea`, [orden.referencia]);
     return filas.map(fila => saldos({
         ...fila, insumoId: entero(fila.insumoId),
         presentacionId: fila.presentacionId == null ? null : entero(fila.presentacionId)
@@ -119,7 +122,7 @@ function crearOrden(actor, datos) {
         [referencia, firma, proveedorNombre, proveedorNit, id]);
         if (!alta.changes) {
             const previa = await getQuery('SELECT huella FROM ordenes_compra WHERE referencia = $1', [referencia]);
-            exigir(previa.huella === firma, 'Referencia utilizada para otra orden.', 409);
+            exigir(previa?.huella === firma, 'Referencia utilizada para otra orden.', 409);
         } else {
             for (const [indice, fila] of lineas.entries()) await agregarLinea(referencia, indice + 1, fila);
         }

@@ -1,4 +1,5 @@
 const { getQuery } = require('./db');
+const { sedeOperacion } = require('./sucursales.repo');
 const { bolivianosACentavos, centavosABolivianos, sumarCentavos } = require('../../lib/dinero');
 
 function idValido(id) {
@@ -93,6 +94,7 @@ function componerTicket(venta, ejemplar) {
 // Una sola instantánea de la venta autorizada. Cada colección se agrega por
 // separado para que ni los pagos ni las opciones multipliquen los subtotales.
 async function obtenerTicketVenta(movimientoId, usuario, ejemplar = 'copia') {
+    await sedeOperacion(usuario?.id ?? null);
     if (!idValido(movimientoId) || !idValido(usuario?.id) || !usuario.tenantId
         || !['original', 'copia'].includes(ejemplar)) return null;
 

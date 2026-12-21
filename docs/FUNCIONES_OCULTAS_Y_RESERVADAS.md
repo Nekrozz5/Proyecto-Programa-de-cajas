@@ -11,40 +11,21 @@ Cada elemento debe evaluarse antes de un lanzamiento o una refactorización.
 
 ## Estado actual
 
-### 1. Personalización visual del negocio
+### 1. Identidad visual del negocio
 
-- **Estado:** Oculta temporalmente en la interfaz.
-- **Ubicación principal:** `app/admin/_components/TabConfigFiscal.js`.
-- **Sección:** `Identidad visual del negocio`.
-- **Qué contiene:**
-  - Nombre corto.
-  - URL del logo.
-  - Color primario.
-  - Color secundario.
-  - Tema visual.
-- **Qué se hizo:** La sección quedó con la clase `hidden` para que no aparezca
-  en pantalla.
-- **Qué se conserva:** Los estados React, la validación, las acciones de
-  guardado, las columnas de PostgreSQL y las variables de marca siguen
-  existiendo.
-- **Motivo:** La personalización completa se desarrollará después del
-  lanzamiento inicial.
+**Identidad visual del negocio** está disponible para `propietario` y
+`developer` en Configuración. La sección permite previsualizar, guardar
+y restablecer el logo por URL y los dos colores del negocio. El portal,
+administración y POS usan su marca. El panel central conserva AdmiCash.
 
-#### Pendientes para reactivarla
-
-- Decidir si el logo se sube al sistema o se mantiene como URL externa.
-- Incorporar almacenamiento estable, por ejemplo S3 o un servicio de medios.
-- Mostrar una vista previa antes de guardar.
-- Aplicar los colores de forma consistente a botones, enlaces, tarjetas,
-  encabezados y POS; actualmente solo algunos elementos usan las variables de
-  marca.
-- Implementar realmente los temas oscuro y según dispositivo.
-- Evaluar fondo de pantalla, tipografías y diseños personalizados de botones.
-- Añadir validación de contraste y accesibilidad.
+El nombre corto permanece reservado en la interfaz. Fondo, tipografías
+y diseños de botones quedan fuera de esta personalización. Los valores
+históricos del nombre corto y del tema se conservan en el guardado de marca.
+El recorrido de aceptación está en [M55](calidad/PRUEBAS_MANUALES.md#m55).
 
 ### 2. Pagos de apps de comida
 
-- **Estado:** Soporte visual oculto deliberadamente.
+- **Estado** Ambos botones permanecen ocultos. PedidosYa queda en pausa hasta revisar las respuestas del negocio al cuestionario. El servidor rechaza nuevos cobros de PedidosYa por canal o método de pago aunque esté habilitada la configuración general de aplicaciones. Se conservan los registros históricos.
 - **Ubicación:** `app/caja/_components/ModalCobro.js`.
 - **Código relevante:** El bloque de botones de `PedidosYa` y `Yango` está
   protegido por `false && habilitaAppsComida`.
@@ -59,6 +40,7 @@ reactivación futura.
 
 #### Pendientes para reactivar PedidosYa y Yango
 
+- [ ] Para PedidosYa, revisar las respuestas y documentos, acordar la operación y retirar el bloqueo de `calcularCobroVenta` solo al habilitar el canal.
 - [ ] Definir la configuración por negocio y comprobar que habilite los controles de cobro de cada plataforma según corresponda.
 - [ ] Registrar un pedido de cada plataforma desde el POS, capturar el número de pedido y los datos de entrega y comprobar que el historial muestre canal, referencia externa y datos del cliente.
 - [ ] Comprobar que `movimientos_pagos` conserve el método `pedidos_ya` o `yango` y la referencia del pedido. Verificar que el pago quede fuera del efectivo físico y de la conciliación QR del negocio.
@@ -67,8 +49,8 @@ reactivación futura.
 
 ### 3. Temas visuales oscuro y según dispositivo
 
-- **Estado:** Preparados en el selector, pero no implementados completamente.
-- **Ubicación:** `app/admin/_components/TabConfigFiscal.js`.
+- Los temas avanzados permanecen reservados en la interfaz.
+- El repositorio conserva los valores existentes en `server/repositories/configuracion.repo.js`.
 - **Valores:** `claro`, `oscuro`, `sistema`.
 - **Situación actual:** El tema claro es el único comportamiento completo. Los
   otros valores se pueden almacenar, pero no transforman toda la interfaz.

@@ -16,6 +16,7 @@ export default function InteligenciaPage() {
         <TabInteligenciaNegocio
             metricas={metricasInteligencia}
             configuracionNegocio={datos?.configuracionNegocio}
+            cajasFisicas={datos?.cajasFisicas}
             setMensaje={setMensaje}
             setError={setError}
             onRecargar={recargarMetricasInteligencia}

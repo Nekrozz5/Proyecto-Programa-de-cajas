@@ -1,9 +1,9 @@
-import { NextResponse } from 'next/server';
-import { obtenerIpCliente } from '../../../../server/lib/ip-cliente';
-import { exigirUsuarioSesion } from '../../../../server/lib/sesion';
-import { obtenerContextoTenantDesdeRequest, ejecutarConContextoTenant } from '../../../../server/tenancy/tenant-context';
-import { crearDesafioEmparejamiento, confirmarEmparejamiento } from '../../../../server/tenancy/device-auth';
-import { obtenerEstadoDispositivo } from '../../../../server/repositories/dispositivos.repo';
+import { NextResponse } from 'next/server.js';
+import { obtenerIpCliente } from '../../../../server/lib/ip-cliente.js';
+import { exigirUsuarioSesion } from '../../../../server/lib/sesion.js';
+import { obtenerContextoTenantDesdeRequest, ejecutarConContextoTenant } from '../../../../server/tenancy/tenant-context.js';
+import { crearDesafioEmparejamiento } from '../../../../server/tenancy/device-auth.js';
+import { obtenerEstadoDispositivo, confirmarEmparejamientoConCupo } from '../../../../server/repositories/dispositivos.repo.js';
 
 export const dynamic = 'force-dynamic';
 
@@ -36,8 +36,9 @@ export async function POST(request) {
             const codigo = body.codigo || body.codigoEmparejamiento;
             const ip = obtenerIpCliente(request);
             const dispositivo = await ejecutarConContextoTenant(contexto, () =>
-                confirmarEmparejamiento({
+                confirmarEmparejamientoConCupo({
                     codigo,
+                    operacionId: body.operacionId,
                     tenantId: contexto.tenantId,
                     ip,
                     nombre: body.nombre,
@@ -49,6 +50,9 @@ export async function POST(request) {
 
         return respuesta({ ok: false, error: 'Acción de dispositivo no válida.' }, 400);
     } catch (error) {
+        if (error.code || error.status === 503) {
+            return respuesta({ ok: false, error: 'Emparejamiento no disponible. Inténtalo nuevamente.' }, 503);
+        }
         return respuesta({ ok: false, error: error.message }, error.status || 400);
     }
 }

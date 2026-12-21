@@ -1,6 +1,6 @@
 const bcrypt = require('bcryptjs');
 const crypto = require('crypto');
-const { obtenerPool, cerrarPoolsPostgres } = require('./postgres');
+const { obtenerPool, cerrarPoolsPostgres, enTransaccionPostgres } = require('./postgres');
 const { ejecutarMigracionesEnPool } = require('./migraciones-tenant');
 const { obtenerPoolTenant, validarSlug } = require('../server/tenancy/tenant-registry');
 const { motivoPasswordDeveloperInvalida } = require('../server/lib/secretos');
@@ -9,7 +9,7 @@ const BCRYPT_ROUNDS = 10;
 
 class ErrorAprovisionamiento extends Error {}
 
-async function sincronizarDeveloper(client, tenantId, password, rotar = false) {
+async function sincronizarDeveloper(client, tenantId, password, rotar = false, verificador = null) {
     const { rows } = await client.query(`
         SELECT id, rol, activo, nombre_usuario, pin_o_password
         FROM usuarios
@@ -22,7 +22,9 @@ async function sincronizarDeveloper(client, tenantId, password, rotar = false) {
     }
 
     const hashVigente = usuario && /^\$2[aby]\$\d{2}\$/.test(usuario.pin_o_password);
-    const hash = (!usuario || rotar) ? await bcrypt.hash(password, BCRYPT_ROUNDS) : usuario.pin_o_password;
+    if (verificador && usuario && (usuario.pin_o_password !== verificador || usuario.activo !== 1
+        || usuario.nombre_usuario !== 'developer')) throw new ErrorAprovisionamiento('Perfil técnico incompatible.');
+    const hash = verificador ?? ((!usuario || rotar) ? await bcrypt.hash(password, BCRYPT_ROUNDS) : usuario.pin_o_password);
     if (!usuario) {
         await client.query(`
             INSERT INTO usuarios (tenant_id, nombre, nombre_usuario, pin_o_password, rol)
@@ -35,7 +37,7 @@ async function sincronizarDeveloper(client, tenantId, password, rotar = false) {
             WHERE tenant_id = $1 AND id = $3
         `, [tenantId, hash, usuario.id]);
     }
-    return { cambiada: Boolean(rotar || usuario.activo !== 1 || usuario.nombre_usuario !== 'developer' || !hashVigente) };
+    return { cambiada: Boolean(rotar) };
 }
 
 function generarPasswordDeveloper() {
@@ -43,11 +45,54 @@ function generarPasswordDeveloper() {
     return Array.from(crypto.randomBytes(24), (byte) => alfabeto[byte % alfabeto.length]).join('');
 }
 
+// El doble de custodia solo conserva un verificador. La clave en sí nunca
+// viaja por el registro, la acción ni los argumentos del proceso.
+async function prepararVerificador() {
+    return bcrypt.hash(generarPasswordDeveloper(), BCRYPT_ROUNDS);
+}
+
+async function provisionarAlta(slug, { pool, operacionId, tenantId, baseFisica, secretoId, paso }) {
+    if (process.env.NODE_ENV !== 'test' || !process.env.POSTGRES_TEST_URL ||
+        !/^pos_f3_[a-f0-9]{20}_\d+$/.test(baseFisica)) throw new ErrorAprovisionamiento('Alta fuera de laboratorio.');
+    const { rows: [recurso] } = await pool.query(`
+        SELECT s.verificador FROM ensayo_alta.base b
+        JOIN ensayo_alta.secreto s USING (operacion_id, tenant_id)
+        WHERE b.operacion_id = $1 AND b.tenant_id = $2 AND b.slug = $3 AND s.id = $4
+          AND current_database() = $5 AND to_regclass('control_tenants') IS NULL
+    `, [operacionId, tenantId, slug, secretoId, baseFisica]);
+    if (!recurso || !/^\$2[aby]\$10\$[./A-Za-z0-9]{53}$/.test(recurso.verificador)) {
+        throw new ErrorAprovisionamiento('Destino de alta incompatible.');
+    }
+    if (paso === 'migrar') return ejecutarMigracionesEnPool(pool);
+    if (paso !== 'configurar') throw new ErrorAprovisionamiento('Etapa desconocida.');
+    return enTransaccionPostgres(pool, async client => {
+        const { rowCount } = await client.query(`
+            SELECT FROM usuarios WHERE tenant_id <> $1 OR rol <> 'developer'
+            UNION ALL SELECT FROM configuracion_negocio WHERE configurado <> 0
+        `, [tenantId]);
+        if (rowCount) throw new ErrorAprovisionamiento('Base operativa ocupada.');
+        await inicializarConfiguracion(client);
+        await sincronizarDeveloper(client, tenantId, null, false, recurso.verificador);
+    });
+}
+
+function inicializarConfiguracion(client) {
+    return client.query(`
+        INSERT INTO configuracion_negocio (id, modalidad_nombre, configurado)
+        VALUES (1, 'Venta Directa No Perecedera', 0)
+        ON CONFLICT (id) DO NOTHING
+    `);
+}
+
 async function provisionarTenant(slug, opciones = {}) {
     const slugNormalizado = validarSlug(slug);
+    if (opciones.alta) return provisionarAlta(slugNormalizado, opciones.alta);
     const passwordEntorno = String(process.env.DEVELOPER_PASSWORD || '').trim();
     const motivo = passwordEntorno ? motivoPasswordDeveloperInvalida(passwordEntorno) : null;
     if (motivo) throw new ErrorAprovisionamiento(motivo);
+    if (opciones.rotarDeveloper && !passwordEntorno && typeof opciones.custodiarDeveloper !== 'function') {
+        throw new ErrorAprovisionamiento('La rotación requiere un canal de custodia configurado.');
+    }
     const password = passwordEntorno || generarPasswordDeveloper();
     if (passwordEntorno) console.warn('Advertencia: DEVELOPER_PASSWORD está obsoleta; usa la credencial generada por tenant y un gestor de contraseñas.');
 
@@ -97,14 +142,18 @@ async function provisionarTenant(slug, opciones = {}) {
             if (!coincide) throw new ErrorAprovisionamiento('La base operativa no coincide con el registro del tenant.');
         }
 
-        let credenciales;
+        let generada = false;
         const version = await ejecutarMigracionesEnPool(poolMigracion, async (clientTenant) => {
-            await clientTenant.query(`
-                INSERT INTO configuracion_negocio (id, modalidad_nombre, configurado)
-                VALUES (1, 'Venta Directa No Perecedera', 0)
-                ON CONFLICT (id) DO NOTHING
-            `);
-            credenciales = await sincronizarDeveloper(clientTenant, tenant.tenant_id, password, Boolean(opciones.rotarDeveloper));
+            await inicializarConfiguracion(clientTenant);
+            const credenciales = await sincronizarDeveloper(clientTenant, tenant.tenant_id, password, Boolean(opciones.rotarDeveloper));
+            generada = credenciales.cambiada && !passwordEntorno;
+            if (generada && opciones.custodiarDeveloper) {
+                try {
+                    await opciones.custodiarDeveloper(tenant.tenant_id, password);
+                } catch {
+                    throw new ErrorAprovisionamiento('No se pudo custodiar la credencial técnica.');
+                }
+            }
         });
 
         await clientControl.query(`
@@ -118,11 +167,9 @@ async function provisionarTenant(slug, opciones = {}) {
                 END
             WHERE tenant_id = $1
         `, [tenant.tenant_id, version]);
-        return opciones.returnCredentials
-            ? { version, password: credenciales?.cambiada ? password : null, generada: Boolean(credenciales?.cambiada && !passwordEntorno) }
-            : version;
+        return opciones.returnCredentials ? { version, generada } : version;
     } catch (error) {
-        const mensaje = error instanceof Error ? error.message : 'Error desconocido de aprovisionamiento.';
+        const mensaje = error instanceof ErrorAprovisionamiento ? error.message : 'Error de aprovisionamiento.';
         if (tenant) {
             await clientControl.query(`
                 UPDATE control_tenants
@@ -146,13 +193,9 @@ if (require.main === module) {
         console.error('Uso: npm run provision:tenant -- <slug> [--rotar-developer]');
         process.exitCode = 1;
     } else {
-        provisionarTenant(slug, { rotarDeveloper, returnCredentials: true })
+        provisionarTenant(slug, { rotarDeveloper })
             .finally(cerrarPoolsPostgres)
-            .then(({ version, password, generada }) => {
-                if (generada || rotarDeveloper) {
-                    console.log(`Contraseña developer para ${slug} (mostrar una sola vez): ${password}`);
-                    console.warn('Advertencia: guárdala ahora en un gestor de contraseñas; no se volverá a mostrar ni se escribe en logs o archivos.');
-                }
+            .then((version) => {
                 console.log(`Tenant aprovisionado (versión ${version}).`);
             })
             .catch((error) => {
@@ -164,4 +207,4 @@ if (require.main === module) {
     }
 }
 
-module.exports = { provisionarTenant };
+module.exports = { provisionarTenant, prepararVerificador };

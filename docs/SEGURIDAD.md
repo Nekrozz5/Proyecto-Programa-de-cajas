@@ -99,3 +99,94 @@ El repositorio habilita el contador por IP cuando `TRUST_PROXY`, tras quitar esp
 ### Límites de emparejamiento POS
 
 El canje de códigos de emparejamiento usa claves `emparejar:*` propias en `login_intentos`. El límite es de 20 fallos por tenant y 5 por IP válida, con 15 minutos de ventana y 15 minutos de bloqueo. Cuando la extracción de IP devuelve `default`, se aplica solo el contador del tenant. Un canje exitoso limpia el contador de su IP cuando existe. El contador del tenant vence según su ventana o bloqueo.
+
+## Identidad del dueño de AdmiCash
+
+El panel empieza apagado. La base de control admite un único titular incluso
+pendiente o bloqueado. Las cuentas de negocios, incluido `developer`, y soporte
+carecen de acceso. El ensayo de identidad es independiente de las pantallas.
+
+### Preparación privada
+
+1. Verificar destino, autorización de mantenimiento, ausencia de colisión con el
+   slug `panel`, respaldo de control y restauración ensayada. En un control vacío
+   preparar primero el registro habitual con `npm run migrate:control`. Sobre ese
+   registro, `npm run migrate:control -- --plataforma` aplica la evolución central.
+   Conciliar la versión 1 en `plataforma_migraciones` y el mismo inventario de
+   negocios, estados y versiones operativas. Ante fallo comprobar la reversión
+   antes de reintentar. Para retirar el servicio apagar el panel y preservar el
+   esquema y los eventos.
+2. Separar al propietario del esquema, al ejecutor del alta y al rol web. Reservar
+   DDL al primero y la inserción del titular a mantenimiento. La web necesita
+   lectura de control e identidad, actualización de contraseña, factor, paso,
+   estado y permisos iniciales, operación de retos, sesiones, reservas y límites
+   e inserción de eventos. Denegarle borrado de identidades, edición del historial
+   y propiedad de objetos. Verificar los privilegios en destino antes de abrir
+   tráfico. La migración no crea roles ni otorga accesos.
+3. Inyectar `PANEL_SESSION_KEY` y `PANEL_TOTP_KEY_V1`, cada una de 32 bytes
+   aleatorios independientes en hexadecimal minúsculo. Separarlas del POS, del
+   ingreso, de las acciones y de SMTP. Compartirlas solo entre instancias del
+   mismo entorno. La semilla usa AES-256-GCM v1 ligado al UUID. Custodiar las
+   claves aparte del respaldo. Antes de rotar, preparar lectura de ambas versiones,
+   recifrar y comprobar en una copia antes de retirar la anterior. El lector actual
+   solo acepta v1. Cambiar la clave de sesión, el origen o NODE_ENV invalida las
+   sesiones y también los verificadores de retos y reservas. Planificar primero
+   la reposición privada.
+4. Verificar al titular fuera de banda. Su gestor privado debe alimentar
+   `node scripts/inicializar-plataforma.js` por una tubería protegida con un único
+   objeto JSON. Incluir `base` (nombre de control verificado), `origen` (igual a
+   `PANEL_ORIGEN`), `usuario` (3–64 letras ASCII minúsculas, números, puntos o
+   guiones bajos o medios), `password` (exclusiva, al menos 15 caracteres sin
+   contar espacios extremos, máximo 72 bytes UTF-8, bcrypt de coste 12) e
+   `invitacion` (32 bytes aleatorios nuevos en hexadecimal minúsculo). Entregar
+   la invitación al titular en privado. Evitar argumentos, archivos, historial,
+   registros y capturas. El CLI solo comunica el estado. Si vence el alta inicial,
+   `node scripts/inicializar-plataforma.js --renovar-pendiente` exige la misma
+   cuenta pendiente, su contraseña y otra invitación. No reactiva cuentas.
+5. Toda acción requiere el host del panel y Origin exacto. En HTTPS exigir ingreso
+   verificado y sustitución de cabeceras externas. Mantener respuestas privadas
+   fuera de cachés y trazas. `prepararIngresoPlataforma` entrega una prueba CSRF y
+   fija la cookie de intento. En cada paso enviar la última prueba como `csrf`.
+   Para el alta enviar usuario, contraseña e invitación a `inscribirPlataforma`.
+   Guardar la semilla directamente en el autenticador y enviar el primer código a
+   `confirmarInscripcionPlataforma`. Guardar las ocho reservas mostradas una sola
+   vez fuera del dispositivo. Nunca enviar la semilla a un generador de QR externo.
+
+### Acceso y pérdida del dispositivo
+
+- Tras preparar el ingreso, enviar usuario y contraseña a `iniciarSesionPlataforma`.
+  Solo `verificarFactorPlataforma` concede sesión. Se acepta un TOTP de seis
+  cifras del intervalo actual de 30 s y se descartan los intervalos ya usados.
+  Sincronizar los relojes. Tras confirmar la inscripción esperar al siguiente
+  intervalo para ingresar. Referencias en [otplib](https://github.com/yeojz/otplib)
+  y [RFC 6238](https://www.rfc-editor.org/rfc/rfc6238).
+- Los retos vencen a los 5 minutos. Cinco fallos en 15 minutos bloquean 15 minutos
+  la fase por titular y, cuando se dispone de ella, por IP confiable. Alta e ingreso
+  comparten el límite de contraseña. El éxito limpia los contadores aplicables.
+- La cookie opaca `__Host-admicash_panel` usa Secure, HttpOnly, SameSite Strict,
+  ruta raíz y ningún Domain. El HTTP local autorizado usa `prueba_admicash_panel`.
+  Véase la [guía de sesiones de OWASP](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html).
+  El servidor comprueba estado, permiso, revocación, 15 minutos de inactividad y
+  máximo absoluto de 30 minutos. Cerrar todas o cambiar la contraseña requiere
+  MFA de hace menos de 5 minutos. Volver a ingresar si venció ese plazo. Ambas
+  operaciones revocan sesiones y retos. El cierre individual revoca solo la sesión
+  presentada. Si falla control, verificar el cierre al recuperar servicio.
+- Desde un dispositivo limpio, preparar e iniciar el ingreso con la contraseña.
+  En el segundo paso usar una reserva en `recuperarPlataforma`. Esto invalida el
+  factor perdido, todas las sesiones, retos y reservas anteriores. Inscribir la
+  semilla nueva, confirmar el TOTP, custodiar las nuevas reservas e iniciar desde
+  cero. El código consumido y el resto del lote anterior deben fallar.
+- **Pérdida total o reinscripción interrumpida.** Suspender el acceso al panel y
+  abrir un incidente privado. Con autorización específica, mantenimiento debe
+  pasar al mismo UUID a estado `bloqueada` en control, verificar el evento
+  `bloquear` y la revocación de sesiones, retos y reservas. Correlacionar con el
+  registro externo del custodio. Conservar evidencia sin secretos. Verificar al
+  titular por canales independientes establecidos previamente. Mantener el
+  bloqueo hasta disponer de un procedimiento privado autorizado y auditado
+  para reinscribir ese UUID. Quedan excluidos soporte, cuentas de negocio,
+  restablecimiento web, otra alta y restauración de sesiones antiguas.
+- **Ensayo sintético.** Con autorización y el [clúster temporal por socket](PRUEBAS.md#pruebas-de-sesión-en-wsl),
+  ejecutar `npm run test:unit` y `npm run test:postgres`. La [prueba de identidad](../tests/integration/postgres-identidad-plataforma.test.js)
+  simula las cabeceras y cookies de Next, compite por una reserva, comprueba las
+  sesiones anteriores, intenta repetir el canje y prueba el bloqueo de custodia.
+  Verificar aparte el ingreso HTTPS y la entrega privada antes de activar el panel.

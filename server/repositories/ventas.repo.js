@@ -19,6 +19,8 @@ const {
 const { randomUUID, createHash } = require('node:crypto');
 const { normalizarPropina, errorPropina } = require('../domain/propinas');
 const { verificarAnulacionPropina } = require('./propinas.repo');
+const { sincronizarAvisoStock } = require('./avisos.repo');
+const { sedeOperacion, exigirTurno, exigirSedeUnica, denegar } = require('./sucursales.repo');
 const { obtenerUsuarioPorId, esRolAdministrativo } = require('./auth.repo');
 const { emitirDescuento, prepararConsumoDescuento, verificarReintento } = require('./supervisor.repo');
 const {
@@ -42,6 +44,7 @@ const fechaLocal = (columna) => `TO_CHAR(${columna} AT TIME ZONE 'America/La_Paz
 const obtenerConfiguracionParaMovimiento = () => getQuery('SELECT * FROM configuracion_negocio WHERE id = 1');
 
 async function validarDisponibilidadVenta(consumoAcumuladoInsumos, itemsProcesados, origenOffline = false, division = false) {
+    await sedeOperacion();
     // Validar stock total requerido antes de descontar nada
     if (!origenOffline) {
         for (const iId in consumoAcumuladoInsumos) {
@@ -80,6 +83,10 @@ function importeOpcionalCentavos(valor, campo) {
 }
 
 function calcularCobroVenta({ brutoCentavos, opcionesExtra, operador, metodoPago, montoRecibido, cambioEntregado, canalVenta, supervisada = false, propina }) {
+    // La pausa solo afecta cobros nuevos. Los reintentos confirmados se recuperan antes.
+    if (metodoPago === 'pedidos_ya' || canalVenta === 'pedidos_ya') {
+        throw Object.assign(new Error('Las ventas de PedidosYa están desactivadas temporalmente.'), { status: 422 });
+    }
     const descuento = importeOpcionalCentavos(opcionesExtra?.descuentoTotal ?? opcionesExtra?.descuento, 'Descuento') ?? 0;
     const descuentoTotal = centavosABolivianos(descuento);
     const subtotalBruto = centavosABolivianos(brutoCentavos);
@@ -359,6 +366,7 @@ async function persistirDetalleVenta(movimientoId, itemsProcesados, consumosDeta
 }
 
 async function descontarStockYRegistrarConsumo(movimientoId, operador, consumoAcumuladoInsumos, origenOffline = false) {
+    const sede = await sedeOperacion();
     // Descontar inventario atómicamente y asentar en Kardex
     // Insumos
     let stockInsuficiente = false;
@@ -415,6 +423,7 @@ async function descontarStockYRegistrarConsumo(movimientoId, operador, consumoAc
                 ]
             );
         }
+        if (!sede?.operativa) await sincronizarAvisoStock(req.insumoId, 'venta');
     }
     return { stockInsuficiente };
 }
@@ -429,6 +438,7 @@ async function cotizarLineasVenta(items) {
 }
 
 async function prepararLineasVenta(mapaItemsAgrupados) {
+    await sedeOperacion();
     let brutoCentavos = 0;
     const itemsProcesados = [];
     const consumosDetalle = [];
@@ -602,11 +612,20 @@ function detallePropina(monto, propina, receptorId) {
 }
 
 async function buscarVentaRepetida(claveVenta, usuarioId, cajaId, huella = null) {
+    const sede = await sedeOperacion(usuarioId);
+    if (sede) await exigirTurno(cajaId, usuarioId);
     if (claveVenta) {
         await runQuery('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [claveVenta]);
         const existente = await getQuery(`SELECT id, usuario_id, caja_id, monto, metodo_pago, monto_efectivo, monto_qr,
             cambio, monto_recibido, tipo_comprobante, nro_factura FROM movimientos WHERE clave_venta = $1`, [claveVenta]);
-        if (!existente) return null;
+        if (!existente) {
+            // Clave única por negocio. Nunca recuperar el identificador de otra sede
+            // ni depender de un error de índice que incluya datos del cobro.
+            if (sede?.operativa && await getQuery('SELECT FROM operacion.movimientos WHERE clave_venta = $1', [claveVenta])) {
+                throw denegar();
+            }
+            return null;
+        }
         if (String(existente.usuario_id) !== String(usuarioId) || String(existente.caja_id) !== String(cajaId)) {
             throw new Error('La clave de venta no corresponde al operador y turno indicados.');
         }
@@ -631,6 +650,7 @@ async function buscarVentaRepetida(claveVenta, usuarioId, cajaId, huella = null)
 }
 
 async function validarOperadorYCajaVenta(usuarioId, cajaId) {
+    await exigirTurno(cajaId, usuarioId);
     const operador = await obtenerUsuarioPorId(usuarioId);
     if (!operador) {
         throw new Error('El usuario que intenta registrar la venta no existe o está inactivo.');
@@ -660,6 +680,7 @@ async function validarOperadorYCajaVenta(usuarioId, cajaId) {
 }
 
 async function solicitarAutorizacionDescuento(usuarioId, deviceId, { venta, nombreUsuario, pin, subtotalBruto }) {
+    await exigirSedeUnica();
     if (normalizarPropina(venta.propina)) throw errorPropina(422, 'La aprobación con PIN no admite propinas.');
     const { cajaId, items, metodoPago, montoRecibido = null, cambioEntregado = null,
         descripcion = 'Venta en mostrador', datosEntrega, referenciaExterna } = venta;
@@ -687,6 +708,79 @@ async function solicitarAutorizacionDescuento(usuarioId, deviceId, { venta, nomb
     });
     if (!resultado) throw errorSupervisor(403, 'Credenciales de aprobación inválidas o no vigentes.');
     return resultado;
+}
+
+// La clave identifica un intento, no autoriza recuperar una venta con otro
+// carrito o cobro. El turno, actor y terminal se comprueban por separado.
+function huellaCobro(items, metodo, recibido, cambio, descripcion, opciones, canal, entrega, referencia) {
+    return createHash('sha256').update(JSON.stringify([
+        [...agruparItemsVenta(items).values()], metodo, recibido, cambio, descripcion,
+        opciones.montoEfectivo, opciones.montoQr, opciones.referenciaQr, opciones.pagos,
+        opciones.descuentoTotal ?? opciones.descuento, opciones.motivoDescuento, canal, entrega, referencia,
+        opciones.origen_offline === true, opciones.created_at, opciones.clienteNitCi, opciones.clienteRazonSocial,
+        opciones.apertura
+    ])).digest('hex');
+}
+
+async function comprobarCobro(id, firma, sede) {
+    const registro = await getQuery('SELECT huella, terminal_id FROM operacion.cobros WHERE movimiento_id=$1', [id]);
+    if (registro) {
+        if (registro.huella !== firma || String(registro.terminal_id) !== String(sede.terminalId)) throw denegar();
+        return;
+    }
+    // v28 no guardaba huella. Solo reconstruir un recibo simple a partir del
+    // detalle y pagos originales. Ante ambigüedad se requiere conciliación.
+    const m = await getQuery(`
+        SELECT m.*, (SELECT json_agg(json_build_object('productoId', d.producto_id,
+                'cantidad', d.cantidad) ORDER BY d.id) FROM detalle_movimientos d WHERE d.movimiento_id=m.id) AS items
+        FROM movimientos m CROSS JOIN sucursal_corte c JOIN sucursal_operacion o USING (tenant_id)
+        WHERE m.id=$1 AND operacion.sede()=1 AND c.tenant_id=$2 AND m.fecha_hora<=o.aplicado_en
+          AND ($3::bigint IS NULL OR (jsonb_array_length(c.declaracion->'terminales')=1
+            AND (c.declaracion->'terminales'->>0)::bigint=$3))
+          AND m.tipo='ingreso' AND m.categoria_contable='venta' AND m.tipo_comprobante='recibo'
+          AND m.canal_venta='local' AND m.descuento_total=0 AND m.monto=m.monto_efectivo+m.monto_qr
+          AND m.monto=(SELECT sum(monto) FROM movimientos_pagos WHERE movimiento_id=m.id)
+          AND m.monto_efectivo=(SELECT COALESCE(sum(monto),0) FROM movimientos_pagos
+              WHERE movimiento_id=m.id AND metodo_pago='efectivo')
+          AND m.monto=(SELECT sum(subtotal) FROM detalle_movimientos WHERE movimiento_id=m.id)
+          AND NOT EXISTS (SELECT FROM detalle_movimientos d JOIN detalle_movimientos_modificadores x
+              ON x.detalle_movimiento_id=d.id WHERE d.movimiento_id=m.id)
+          AND NOT EXISTS (SELECT FROM detalle_movimientos d JOIN detalle_movimientos_combos x
+              ON x.detalle_movimiento_id=d.id WHERE d.movimiento_id=m.id)
+    `, [id, sede.tenantId, sede.terminalId]);
+    if (!m?.items || firma !== huellaCobro(m.items, m.metodo_pago, m.monto_recibido, m.cambio, m.descripcion, {
+        montoEfectivo: m.monto_efectivo, montoQr: m.monto_qr, referenciaQr: m.referencia_qr,
+        clienteNitCi: m.cliente_nit_ci, clienteRazonSocial: m.cliente_razon_social,
+        origen_offline: m.origen_offline, created_at: m.origen_offline ? m.fecha_hora.toISOString() : null
+    }, m.canal_venta, m.datos_entrega || null, m.referencia_externa || null)) throw denegar();
+}
+
+// Uso interno de conciliación. El propietario registra el ticket ya cobrado,
+// conservando su instante y apertura. No se expone como acción de navegador.
+async function acreditarPendiente(datos) {
+    const sede = await sedeOperacion(undefined, true);
+    if (sede?.rol !== 'propietario' || !sede.operativa || datos.tenantId !== sede.tenantId ||
+        datos.origen_offline !== true || !datos.claveVenta || !Number.isFinite(Date.parse(datos.created_at)) ||
+        (datos.metodoPago !== 'qr' && !(datos.montoEfectivo > 0)) ||
+        (datos.metodoPago !== 'efectivo' && !(datos.montoQr > 0)) ||
+        (datos.sedeId != null && String(datos.sedeId) !== sede.id)) throw denegar();
+    await exigirTurno(datos.cajaId);
+    const { claveVenta, canalVenta } = validarYPrepararEntradaVenta({ ...datos, opcionesExtra: datos });
+    const firma = huellaCobro(datos.items, datos.metodoPago, datos.montoRecibido, datos.cambioEntregado,
+        datos.descripcion ?? 'Venta en mostrador', datos, canalVenta, datos.datosEntrega, datos.referenciaExterna);
+    const alta = await runQuery(`
+        INSERT INTO operacion.pendientes (clave, turno_id, usuario_id, terminal_id, apertura, huella, responsable_id)
+        SELECT $1, c.id, c.usuario_id, $2, c.veces_reabierta, $3, $4 FROM cajas c
+        JOIN usuarios u ON u.id=c.usuario_id JOIN sucursal_operacion o ON o.tenant_id=u.tenant_id
+        WHERE c.id=$5 AND c.usuario_id=$6 AND c.veces_reabierta=$7
+          AND $8::timestamptz BETWEEN c.fecha_apertura AND LEAST(o.aplicado_en, c.fecha_cierre)
+          AND NOT EXISTS (SELECT FROM operacion.movimientos WHERE clave_venta=$1)
+          AND ((u.rol IN ('admin','propietario') AND $2::bigint IS NULL) OR
+              (u.rol='user' AND EXISTS (SELECT FROM sucursal_terminales
+                WHERE sede_id=operacion.sede() AND dispositivo_id=$2)))
+        ON CONFLICT DO NOTHING`, [claveVenta, datos.deviceId, firma, sede.usuarioId, datos.cajaId,
+        datos.usuarioId, datos.apertura, datos.created_at]);
+    if (!alta.changes) throw denegar();
 }
 
 async function registrarVentaCompleta(
@@ -754,13 +848,37 @@ async function registrarVentaCompleta(
     }
 
     return await enTransaccion(async () => {
+        const sede = await sedeOperacion(usuarioId);
+        if (sede?.operativa && (!claveVenta || autorizacionId != null || propina || opcionesExtra.conFactura ||
+            (deviceId != null && Number(deviceId) !== sede.terminalId) ||
+            (opcionesExtra.usuarioId != null && Number(opcionesExtra.usuarioId) !== sede.usuarioId) ||
+            opcionesExtra.tipoComprobante === 'factura' || !['local','mototaxi'].includes(canalVentaInicial) ||
+            !['efectivo','qr','mixto'].includes(metodoPago) ||
+            (opcionesExtra.sedeId != null && String(opcionesExtra.sedeId) !== sede.id) ||
+            (opcionesExtra.tenantId != null && opcionesExtra.tenantId !== sede.tenantId))) throw denegar();
+        const firma = sede?.operativa && huellaCobro(items, metodoPago, montoRecibido, cambioEntregado,
+            descripcion, opcionesExtra, canalVentaInicial, datosEntregaRaw, referenciaRaw);
         const ventaRepetida = await buscarVentaRepetida(claveVenta, usuarioId, cajaId, huella);
         if (ventaRepetida) {
+            if (sede?.operativa) await comprobarCobro(ventaRepetida.movimientoId, firma, sede);
             await verificarReintento(ventaRepetida.movimientoId, usuarioId, deviceId, autorizacionId, solicitud);
             return ventaRepetida;
         }
 
         const { operador, caja } = await validarOperadorYCajaVenta(usuarioId, cajaId);
+
+        let apertura = caja.veces_reabierta;
+        if (sede?.operativa) {
+            if (!origenOffline && opcionesExtra.apertura != null && opcionesExtra.apertura !== apertura) throw denegar();
+            const pendiente = await getQuery(`SELECT apertura, turno_id, usuario_id, terminal_id, huella
+                FROM operacion.pendientes WHERE clave=$1`, [claveVenta]);
+            if (origenOffline || pendiente) {
+                if (!origenOffline || pendiente?.huella !== firma || Number(pendiente.turno_id) !== Number(cajaId) ||
+                    Number(pendiente.usuario_id) !== sede.usuarioId ||
+                    String(pendiente.terminal_id) !== String(sede.terminalId)) throw denegar();
+                apertura = pendiente.apertura;
+            }
+        }
 
         if (propina && !['user', 'admin', 'propietario'].includes(operador.rol)) {
             throw errorPropina(403, 'El perfil técnico no puede recibir propinas.');
@@ -790,6 +908,9 @@ async function registrarVentaCompleta(
                 [resultado.movimientoId, operador.id, propina.importe, propina.medio, huella]);
             Object.assign(resultado, detallePropina(resultado.montoTotal, propina, operador.id));
         }
+        if (sede?.operativa) await runQuery(`INSERT INTO operacion.cobros
+            (movimiento_id, huella, terminal_id, apertura_origen, apertura_registro) VALUES ($1,$2,$3,$4,$5)`,
+        [resultado.movimientoId, firma, sede.terminalId, apertura, caja.veces_reabierta]);
         if (consumirDescuento) await consumirDescuento(resultado.movimientoId);
         return resultado;
     });
@@ -798,6 +919,7 @@ async function registrarVentaCompleta(
 // El llamador de división ya bloqueó la cuenta y autorizó el descuento sobre
 // el bruto completo. Solo se aceptan líneas planificadas dentro del servidor.
 async function registrarVentaDivision({ cajaId, usuarioId, pago, parte, planificada, motivoDescuento }) {
+    await exigirSedeUnica();
     const { operador, caja } = await validarOperadorYCajaVenta(usuarioId, cajaId);
     return persistirVentaPlanificada({
         ...planificada, caja, operador, metodoPago: pago.metodoPago, montoRecibido: pago.montoRecibido,
@@ -860,6 +982,9 @@ function validarMontoMovimiento(monto, nombre) {
 }
 
 async function registrarEgreso(cajaId, monto, descripcion, metodoPago = 'efectivo', usuarioId = null, opcionesFiscales = {}) {
+    const sede = await sedeOperacion(usuarioId);
+    if (sede) await exigirTurno(cajaId, usuarioId);
+    if (sede?.operativa && (opcionesFiscales.conFactura || opcionesFiscales.tipoComprobante === 'factura')) throw denegar();
     const montoValidado = validarMontoMovimiento(monto, 'El monto del egreso');
 
     if (!descripcion || descripcion.trim() === '') {
@@ -1010,6 +1135,7 @@ async function registrarEgreso(cajaId, monto, descripcion, metodoPago = 'efectiv
 
 // Inyección / Reposición de efectivo a la caja (ej. cambio o sencillo provisto por administrador o dueño)
 async function registrarIngresoEfectivo(cajaId, monto, motivo, usuarioId = null) {
+    if (await sedeOperacion(usuarioId)) await exigirTurno(cajaId, usuarioId);
     const montoValidado = validarMontoMovimiento(monto, 'El monto a ingresar');
 
     if (!motivo || String(motivo).trim() === '') {
@@ -1066,6 +1192,7 @@ async function registrarIngresoEfectivo(cajaId, monto, motivo, usuarioId = null)
 
 // Anular movimiento con reversión atómica de stock e insumos
 async function anularMovimientoConPermiso(adminId, movimientoId, motivoAnulacion) {
+    const sede = await sedeOperacion(adminId, true);
     const ejecutor = await obtenerUsuarioPorId(adminId);
     if (!ejecutor || !esRolAdministrativo(ejecutor.rol)) {
         throw new Error('Permiso denegado: solo el administrador puede anular movimientos.');
@@ -1080,6 +1207,8 @@ async function anularMovimientoConPermiso(adminId, movimientoId, motivoAnulacion
     return await enTransaccion(async () => {
         const mov = await getQuery(`SELECT * FROM movimientos WHERE id = $1 FOR NO KEY UPDATE`, [movimientoId]);
         if (!mov) throw new Error('Movimiento no encontrado.');
+        if (sede?.operativa && (mov.tipo_comprobante === 'factura' ||
+            await getQuery('SELECT FROM propinas WHERE venta_id = $1', [movimientoId]))) throw denegar();
         if (mov.estado === 'anulado') throw new Error('Este movimiento ya fue anulado.');
         if (mov.categoria_contable === 'devolucion' ||
             await getQuery('SELECT 1 FROM devoluciones WHERE venta_id = $1 LIMIT 1', [movimientoId])) {
@@ -1107,7 +1236,8 @@ async function anularMovimientoConPermiso(adminId, movimientoId, motivoAnulacion
             `SELECT id, insumo_id, cantidad, costo_unitario,
                     COALESCE(monto_total_compra, ROUND(cantidad::text::numeric * costo_unitario::numeric, 2)) AS valor_consumido
              FROM movimientos_insumos
-             WHERE movimiento_id = $1 AND tipo = 'consumo_venta'`,
+             WHERE movimiento_id = $1 AND tipo = 'consumo_venta'
+             ORDER BY insumo_id, id`,
             [movimientoId]
         );
         const requiereInsumos = detalles.some((det) => det.tipo_inventario === 'receta');
@@ -1158,6 +1288,7 @@ async function anularMovimientoConPermiso(adminId, movimientoId, motivoAnulacion
                     `Anulación Ticket #${movimientoId}: ${motivoLimpio}`
                 ]
             );
+            if (!sede?.operativa) await sincronizarAvisoStock(cons.insumo_id, 'anulacion');
         }
 
         await runQuery(`SELECT set_config('app.actor_id', $1, true)`, [String(ejecutor.id)]);
@@ -1175,6 +1306,8 @@ async function anularMovimientoConPermiso(adminId, movimientoId, motivoAnulacion
 }
 
 async function obtenerMovimientosCaja(cajaId) {
+    const sede = await sedeOperacion();
+    await exigirTurno(cajaId);
     return await allQuery(
         `SELECT m.*, sf.estado AS estado_emision, sf.url_comprobante,
                 sf.iva_proveedor, sf.iva_diferencia, sf.ultimo_error AS error_fiscal,
@@ -1187,9 +1320,9 @@ async function obtenerMovimientosCaja(cajaId) {
          LEFT JOIN solicitudes_fiscales sf ON sf.movimiento_id = m.id
          LEFT JOIN usuarios u ON m.usuario_id = u.id
          LEFT JOIN usuarios ua ON m.anulado_por = ua.id
-         WHERE m.caja_id = $1
+         WHERE m.caja_id = $1 ${sede?.rol === 'user' ? 'AND m.usuario_id = $2' : ''}
          ORDER BY m.id DESC`,
-        [cajaId]
+        sede?.rol === 'user' ? [cajaId, sede.usuarioId] : [cajaId]
     );
 }
 
@@ -1203,6 +1336,7 @@ async function consultarNumeroFactura() {
 // Punto de entrada para el emisor fiscal futuro. El número ingresado durante
 // el cobro sigue siendo provisional hasta que el emisor entregue los tres datos.
 async function confirmarFacturaEmitida(movimientoId, { fiscalAmbito, nroFactura, cufAutorizacion }, actorId = null) {
+    await exigirSedeUnica();
     const datos = [fiscalAmbito, nroFactura, cufAutorizacion].map((valor) => String(valor ?? '').trim());
     if (datos.some((valor) => !valor || valor === '0')) {
         throw new Error('La confirmación fiscal requiere ámbito, número y CUF válidos del emisor.');
@@ -1235,6 +1369,7 @@ async function obtenerSiguienteNumeroFactura() {
 }
 
 module.exports = {
+    acreditarPendiente,
     cotizarLineasVenta,
     planificarVenta,
     validarDisponibilidadVenta,

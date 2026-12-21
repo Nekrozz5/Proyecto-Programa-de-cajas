@@ -7,7 +7,7 @@
 // - Estaciones multicaja física (Barra Principal y Terraza & Take Away) con turnos simultáneos
 // - Usuarios con perfiles diferenciados: Propietario(a), Admin y Cajeros
 // - Configuración SMTP dinámica y destinatarios de alertas por correo con verificación
-// - Soporte completo de Delivery y Apps de Comida (PedidosYa, Yango, Mototaxi Propio, Local)
+// - Ventas de mostrador, mototaxi y Yango
 // - Materia prima métrica con hasta 6 decimales (NIC 2 CPP) y Kardex de Insumos
 // - Compras de reposición con factura (crédito fiscal) y mermas registradas en Kardex
 // - Catálogo Libre, Reventa como receta 1:1, Receta elaborada y Combo
@@ -943,8 +943,8 @@ async function cargarDatos({ tenantId, password, pin }) {
     console.log('   --- [B] Turno #2 (Caja 2 - Terraza & Take Away - marcos): Apps de Comida v14 y Reapertura Auditada...');
     const turno2Id = await queries.abrirCaja(marcosId, 100.00, cajaTerrazaId);
 
-    // Venta 2.1: Delivery PedidosYa (Canal externo desacoplado del arqueo de efectivo)
-    console.log('       -> T2 Venta 1: Pedido delivery PedidosYa (v14)...');
+    // Venta 2.1: Envío por mototaxi con QR
+    console.log('       -> T2 Venta 1: Envío por mototaxi con QR...');
     await queries.registrarVentaCompleta(
         turno2Id,
         [
@@ -957,14 +957,14 @@ async function cargarDatos({ tenantId, password, pin }) {
                 cantidad: 1
             }
         ],
-        'pedidos_ya',
+        'qr',
         null,
-        'Pedido delivery PedidosYa para retiro por repartidor',
+        'Pedido para retiro por mototaxi',
         marcosId,
         null,
         {
-            canalVenta: 'pedidos_ya',
-            referenciaExterna: 'PY-98421',
+            canalVenta: 'mototaxi',
+            referenciaQr: 'QR-98421',
             datosEntrega: { direccion: 'Av. Heroínas #840, Edif. Los Olivos 3B', cliente: 'Camila Rojas', telefono: '71234567' }
         }
     );
@@ -1177,7 +1177,7 @@ async function cargarDatos({ tenantId, password, pin }) {
     const turno4Id = await queries.abrirCaja(marcosId, 100.00, cajaTerrazaId);
     console.log(`    -> Turno #4 ABIERTO en Caja 2 (Terraza & Take Away) a nombre de Marcos (Cajero)...`);
 
-    // Venta hoy 4.1: Pedido Delivery PedidosYa entrante
+    // Venta hoy 4.1: Envío por mototaxi con QR
     await queries.registrarVentaCompleta(
         turno4Id,
         [
@@ -1190,14 +1190,14 @@ async function cargarDatos({ tenantId, password, pin }) {
                 cantidad: 1
             }
         ],
-        'pedidos_ya',
+        'qr',
         null,
-        'Pedido online PedidosYa en preparación',
+        'Pedido para envío por mototaxi',
         marcosId,
         null,
         {
-            canalVenta: 'pedidos_ya',
-            referenciaExterna: 'PY-66102',
+            canalVenta: 'mototaxi',
+            referenciaQr: 'QR-66102',
             datosEntrega: { direccion: 'Calle Paccieri #330', cliente: 'Andrea Torrico', telefono: '72345678' }
         }
     );

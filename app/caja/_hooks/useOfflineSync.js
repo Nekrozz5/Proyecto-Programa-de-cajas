@@ -2,14 +2,15 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { registrarVentaAction } from '@/server/actions/ventas.actions';
-import { escucharVentas, listarVentas } from '../_lib/offline-db';
+import { escucharVentas, resumenCola, sedeLocal } from '../_lib/offline-db';
 import { puedeEnviar, sincronizarVentasPendientes } from '../_lib/offline-sync';
 
-export function useOfflineSync(tenantId, usuarioId, conectado) {
+export function useOfflineSync(ambito, conectado) {
+    const { tenantId, usuarioId } = ambito || {};
     const [resumen, setResumen] = useState(null);
     const [progreso, setProgreso] = useState(null);
     const reintento = useRef(null);
-    const origen = tenantId && usuarioId ? `${tenantId}:${usuarioId}` : null;
+    const origen = tenantId && usuarioId ? JSON.stringify(ambito) : null;
 
     useEffect(() => {
         setProgreso(null);
@@ -34,19 +35,28 @@ export function useOfflineSync(tenantId, usuarioId, conectado) {
             procesando = true;
             clearTimeout(temporizador);
             try {
-                const ventas = await listarVentas(tenantId);
+                const { propias, otras, conciliar } = await resumenCola(tenantId);
                 if (!activo) return;
-                const propias = ventas.filter(v => String(v.usuarioId) === String(usuarioId));
-                const otras = ventas.filter(v => v.estado !== 'sincronizada' && String(v.usuarioId) !== String(usuarioId)).length;
                 // El estado de React no necesita guardar datos de clientes ni el detalle de pagos.
                 const tickets = propias.map(({ claveVenta, cajaId, timestamp, estado, movimientoId, tipoError, errorMensaje, proximoIntento }) =>
                     ({ claveVenta, cajaId, timestamp, estado, movimientoId, tipoError, errorMensaje, proximoIntento }));
-                setResumen({ origen, tickets, otras });
+                setResumen({ origen, tickets, otras, conciliar });
                 if (!conectado) return;
 
                 const ahora = Date.now();
                 if (propias.some(v => puedeEnviar(v, ahora, claveManual))) {
-                    await sincronizarVentasPendientes({ tenantId, usuarioId }, registrarVentaAction, {
+                    // Otra pestaña pudo cambiar la cookie desde la última carga.
+                    const enviar = async payload => {
+                        const respuesta = await fetch('/api/caja', { cache: 'no-store' });
+                        const sesion = respuesta.ok && (await respuesta.json()).usuarioSesion;
+                        if (!activo || !sesion || sesion.tenantId !== tenantId ||
+                            String(sesion.id) !== String(usuarioId) || sedeLocal(sesion) !== ambito.sedeId ||
+                            (sesion.deviceId ?? null) !== ambito.deviceId || sesion.rol !== ambito.rol) {
+                            return { ok: false, status: 401, error: 'Verifica la sesión y terminal originales.' };
+                        }
+                        return registrarVentaAction(payload);
+                    };
+                    await sincronizarVentasPendientes({ tenantId, usuarioId }, enviar, {
                         claveManual, vigente,
                         onProgreso: (actual, total) => setProgreso({ actual, total })
                     });
@@ -81,12 +91,13 @@ export function useOfflineSync(tenantId, usuarioId, conectado) {
             reintento.current = null;
             dejarDeEscuchar();
         };
-    }, [origen, tenantId, usuarioId, conectado]);
+    }, [origen, tenantId, usuarioId, conectado, ambito]);
 
     const actual = resumen?.origen === origen ? resumen : null;
     return {
         tickets: actual?.tickets || [],
         otras: actual?.otras || 0,
+        conciliar: actual?.conciliar,
         error: actual?.error,
         progreso,
         reintentar: clave => reintento.current?.(clave)

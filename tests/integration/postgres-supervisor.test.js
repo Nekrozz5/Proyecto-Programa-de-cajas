@@ -1,9 +1,9 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { randomBytes, randomInt, randomUUID } = require('node:crypto');
-const { conBasesPostgres, contextoOperativo } = require('../postgres-fixture');
+const { conBasesPostgres, contextoOperativo, cabecerasNegocio } = require('../postgres-fixture');
 const { ejecutarMigracionesControl } = require('../../database/migraciones-control');
-const { crearTokenSesion, obtenerUsuarioSesion, NOMBRE_COOKIE_SESION } = require('../../server/lib/sesion');
+const { crearTokenSesion, obtenerUsuarioSesion } = require('../../server/lib/sesion');
 const { ejecutarMigracionesEnPool, crearEsquemaDePrueba } = require('../../database/migraciones-tenant');
 const { enTransaccion, ejecutarConContextoTenant, getQuery, runQuery } = require('../../server/repositories/db');
 const { crearUsuario, cambiarPasswordConPermiso, verificarUsuario } = require('../../server/repositories/auth.repo');
@@ -122,7 +122,7 @@ test('AUTH-004 · la misma cookie firmada conserva usuario, terminal y turno al 
         const { contexto, cajero, terminal, pin, venta, configurar } = await prepararNegocio(local);
         const entorno = {
             CONTROL_DATABASE_URL: plan.control.url, TENANCY_MODE: 'AWS_MULTI_TENANT',
-            TENANT_HOST_SUFFIX: 'fase2.test', TENANT_DATABASE_URLS_JSON: JSON.stringify({ fixture: plan.local.url }),
+            TENANT_HOST_SUFFIX: 'localhost', TENANT_DATABASE_URLS_JSON: JSON.stringify({ fixture: plan.local.url }),
             SESSION_SECRET: randomBytes(32).toString('hex')
         };
         const anterior = Object.keys(entorno).map(clave => [clave, process.env[clave]]);
@@ -136,9 +136,7 @@ test('AUTH-004 · la misma cookie firmada conserva usuario, terminal y turno al 
             const token = await crearTokenSesion({
                 tenantId: contexto.tenantId, rol: 'user', nombre: 'Operador', id: cajero, deviceId: terminal.id
             });
-            const request = { headers: new Headers({
-                host: 'fixture.fase2.test', cookie: `${NOMBRE_COOKIE_SESION}=${token}`
-            }) };
+            const request = { method: 'POST', headers: cabecerasNegocio('fixture', token) };
             const usuario = await obtenerUsuarioSesion(request);
             assert.equal(usuario.rol, 'user');
             await ejecutarConContextoTenant(contexto, async () => {
@@ -216,7 +214,13 @@ prueba('AUTH-004 · la vigencia, la rotación, la baja y el cambio de rol o cont
         const titular = await crearUsuario('Titular', password, 'propietario');
         await configurarPinSupervisor(titular, password, pin);
         assert.ok((await solicitar({ nombreUsuario: 'Titular' })).autorizacionId);
-        assert.deepEqual(await estadoComercial(), antes);
+        assert.deepEqual(await estadoComercial(), { ...antes, eventos: 1 });
+        assert.deepEqual(await getQuery(`
+            SELECT entidad, entidad_id, evento, actor_id, antes, despues, motivo FROM eventos_auditoria
+        `), {
+            entidad: 'usuarios', entidad_id: admin, evento: 'cambio_credencial', actor_id: admin,
+            antes: null, despues: null, motivo: null
+        });
     });
 
 prueba('AUTH-004 · cierre, reapertura y revocación de terminal impiden usar una aprobación previa',

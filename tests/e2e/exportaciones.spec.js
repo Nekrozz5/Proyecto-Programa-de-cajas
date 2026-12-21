@@ -25,6 +25,7 @@ function registrosExcel(hoja, primeraColumna) {
 }
 
 test('I · Excel, CSV y PDF descargan datos representativos del turno cerrado', async ({ page, paginaAdmin, turno }) => {
+  test.setTimeout(90000);
   const id = await vender(page, productos.efectivo, 'efectivo', { recibido: 50, cambio: 25 });
   await cerrarTurno(page, turno, 125);
   await iniciarAdmin(paginaAdmin, 'propietario', '/admin/exportacion');
@@ -71,5 +72,28 @@ test('I · Excel, CSV y PDF descargan datos representativos del turno cerrado', 
   expect(documento).toMatch(/%%EOF\s*$/);
   for (const texto of [`Reporte Contable Turno #${turno.id}`, 'Bs 125.00', `(#${id}) Tj`, '(EFECTIVO) Tj', '(Bs 25.00) Tj']) {
     expect(documento).toContain(texto);
+  }
+  await paginaAdmin.goto('/admin/resumen');
+  const panel = paginaAdmin.getByRole('region', { name: 'Costos de servicios' });
+  await panel.getByRole('button', { name: '+ Alquiler' }).click();
+  const mes = await panel.getByLabel('Mes de servicios').inputValue();
+  await panel.getByLabel('Importe mensual (Bs)').fill('2');
+  await panel.getByRole('button', { name: 'Guardar servicio' }).click();
+  await expect(panel.getByRole('button', { name: 'Editar Alquiler' })).toBeVisible();
+  await paginaAdmin.goto('/admin/exportacion');
+  await paginaAdmin.getByLabel('Margen objetivo (%)').fill('25');
+  const general = await descargar(paginaAdmin,
+    paginaAdmin.getByRole('link', { name: 'Descargar Excel Contable (.xlsx)' }), 'reporte_contable_completo.xlsx');
+  await paginaAdmin.getByLabel('Mes', { exact: true }).fill(mes);
+  const mensual = await descargar(paginaAdmin, paginaAdmin.getByRole('button', { name: 'Descargar paquete mensual (.xlsx)' }),
+    `paquete_mensual_${mes}.xlsx`);
+  for (const archivo of [general, mensual]) {
+    const conServicios = new ExcelJS.Workbook();
+    await conServicios.xlsx.load(archivo);
+    expect(conServicios.getWorksheet('Servicios').getCell('D2').value).toBe(2);
+    expect(registrosExcel(conServicios.getWorksheet('Costos por producto'), 'Mes')[0]).toMatchObject({
+      'Servicios por unidad (Bs)': 2, 'Costo total unitario (Bs)': 4.5,
+      'Margen objetivo (%)': 25, 'Precio sugerido (Bs)': 6,
+    });
   }
 });

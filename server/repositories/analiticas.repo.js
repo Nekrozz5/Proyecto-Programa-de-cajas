@@ -10,31 +10,15 @@ const {
     allQuery,
     redondear2
 } = require('./db');
+const { obtenerMargenesMatriz } = require('./margenes.repo');
+const { exigirSedeUnica, sedeOperacion } = require('./sucursales.repo');
+const { bolivianosACentavos, centavosABolivianos, restarCentavos } = require('../../lib/dinero');
+const {
+    diaLocalVencimientos, normalizarFechaVencimiento, calcularDiasHastaVencimiento
+} = require('../domain/vencimientos');
 
-const ZONA_REPORTES = 'America/La_Paz';
-const calendarioBolivia = new Intl.DateTimeFormat('en', {
-    timeZone: ZONA_REPORTES, year: 'numeric', month: 'numeric', day: 'numeric'
-});
-const redondeoSql = (expresion) => `ROUND((${expresion})::numeric, 2)::double precision`;
-
-/**
- * Normaliza y calcula los días restantes para una fecha de vencimiento dada (YYYY-MM-DD).
- * @param {string} fechaStr 
- * @returns {number|null} Diferencia en días enteros (negativo si está vencido, 0 si vence hoy).
- */
-function calcularDiasHastaVencimiento(fechaStr, hoy) {
-    if (!fechaStr) return null;
-    const str = String(fechaStr).trim();
-    const match = str.match(/^(\d{4})-(\d{2})-(\d{2})/);
-    if (!match) return null;
-
-    const anio = parseInt(match[1], 10);
-    const mes = parseInt(match[2], 10) - 1;
-    const dia = parseInt(match[3], 10);
-
-    const diffMs = Date.UTC(anio, mes, dia) - hoy;
-    return Math.round(diffMs / (1000 * 60 * 60 * 24));
-}
+const STOCK_EN_MINIMO_SQL = 'COALESCE(stock_actual, 0) <= COALESCE(stock_seguridad, 0)';
+const INSUMO_CON_VENCIMIENTO_SQL = "i.activo = 1 AND i.stock_actual > 0 AND TRIM(i.fecha_vencimiento) <> ''";
 
 /**
  * a) Matriz de Rendimiento de Productos
@@ -50,48 +34,22 @@ function calcularDiasHastaVencimiento(fechaStr, hoy) {
  * @param {number} [dias=30] Ventana temporal en días
  */
 async function obtenerMatrizRendimiento(dias = 30) {
+    await exigirSedeUnica();
     const diasValidados = Math.max(1, parseInt(dias, 10) || 30);
-    const sqlMatriz = `
-        SELECT 
-            p.id as producto_id,
-            p.nombre as producto_nombre,
-            p.categoria,
-            p.tipo_inventario,
-            ${redondeoSql('SUM(d.cantidad)')} as unidades_vendidas,
-            ${redondeoSql(`SUM(
-                CASE 
-                    WHEN COALESCE(m.subtotal_bruto, 0) > 0 AND COALESCE(m.descuento_total, 0) > 0 
-                    THEN d.subtotal * (1.0 - (m.descuento_total * 1.0 / m.subtotal_bruto))
-                    ELSE d.subtotal 
-                END
-            )`)} as ingresos_totales,
-            ${redondeoSql('SUM(d.cantidad * d.costo_unitario)')} as costo_total
-        FROM detalle_movimientos d
-        INNER JOIN movimientos m ON d.movimiento_id = m.id
-        INNER JOIN productos p ON d.producto_id = p.id
-        WHERE m.tipo = 'ingreso'
-          AND m.estado = 'completado'
-          AND COALESCE(m.categoria_contable, 'venta') = 'venta'
-          AND (m.fecha_hora AT TIME ZONE '${ZONA_REPORTES}') >=
-              date_trunc('second', CURRENT_TIMESTAMP AT TIME ZONE '${ZONA_REPORTES}') - ($1::double precision * INTERVAL '1 day')
-        GROUP BY p.id, p.nombre, p.categoria, p.tipo_inventario
-        ORDER BY unidades_vendidas DESC, ingresos_totales DESC, p.id ASC
-    `;
-
-    const rows = await allQuery(sqlMatriz, [diasValidados]);
-
-    const productos = rows.map((r) => {
-        const unidades = Number(r.unidades_vendidas || 0);
-        const ingresos = redondear2(Number(r.ingresos_totales || 0));
-        const costo = redondear2(Number(r.costo_total || 0));
-        const margen = redondear2(ingresos - costo);
+    const { filas, totales, sinDesglose } = await obtenerMargenesMatriz(diasValidados);
+    const productos = filas.map((r) => {
+        const unidades = r.unidadesNetas;
+        const ingresos = r.ventasNetas;
+        const costo = r.cmv;
+        const margen = r.ganancia;
         const margenUnitario = unidades > 0 ? redondear2(margen / unidades) : 0;
 
         return {
-            producto_id: Number(r.producto_id),
-            producto_nombre: r.producto_nombre,
+            producto_id: r.clave,
+            producto_nombre: r.nombre,
             categoria: r.categoria || 'General',
-            tipo_inventario: r.tipo_inventario,
+            tipo_inventario: r.tipoInventario,
+            activo: r.activo,
             unidades_vendidas: unidades,
             ingresos_totales: ingresos,
             costo_total: costo,
@@ -100,10 +58,11 @@ async function obtenerMatrizRendimiento(dias = 30) {
             estado: 'bajo_rendimiento',
             clasificacion: 'bajo_rendimiento'
         };
-    });
+    }).sort((a, b) => b.unidades_vendidas - a.unidades_vendidas ||
+        b.ingresos_totales - a.ingresos_totales || a.producto_id - b.producto_id);
 
     const totalProductos = productos.length;
-    const totalVolumen = productos.reduce((acc, p) => acc + p.unidades_vendidas, 0);
+    const totalVolumen = totales.unidadesNetas;
     const promedioVolumen = totalProductos > 0 ? redondear2(totalVolumen / totalProductos) : 0;
 
     const totalMargenUnitario = productos.reduce((acc, p) => acc + p.margen_unitario_promedio, 0);
@@ -137,9 +96,14 @@ async function obtenerMatrizRendimiento(dias = 30) {
         promedioVolumen,
         promedioMargen,
         totalProductos,
-        totalUnidadesVendidas: redondear2(totalVolumen),
-        totalIngresos: redondear2(productos.reduce((acc, p) => acc + p.ingresos_totales, 0)),
-        totalCMV: redondear2(productos.reduce((acc, p) => acc + p.costo_total, 0)),
+        totalUnidadesVendidas: totalVolumen,
+        totalIngresos: centavosABolivianos(restarCentavos(
+            bolivianosACentavos(totales.ventasNetas, { permitirNegativos: true }),
+            bolivianosACentavos(sinDesglose.ventasNetas, { permitirNegativos: true }))),
+        totalCMV: centavosABolivianos(restarCentavos(
+            bolivianosACentavos(totales.cmv, { permitirNegativos: true }),
+            bolivianosACentavos(sinDesglose.cmv, { permitirNegativos: true }))),
+        sinDesglose,
         productos,
         cuadrantes: {
             lideres: productos.filter((p) => p.estado === 'lideres'),
@@ -155,8 +119,10 @@ async function obtenerMatrizRendimiento(dias = 30) {
  * - Detecta insumos con stock_actual <= stock_seguridad (activo = 1)
  * - Calcula sugerencia_compra desde stock_seguridad y stock_actual
  * - Calcula costo_estimado_inversion = sugerencia_compra * costo_unitario
+ * Con paginación interna devuelve solo los identificadores exactos para reconciliar avisos.
  */
-async function obtenerSemaforoReposicion() {
+async function obtenerSemaforoReposicion(pagina = null) {
+    await sedeOperacion(undefined, true);
     const sqlInsumos = `
         SELECT 
             id,
@@ -168,11 +134,14 @@ async function obtenerSemaforoReposicion() {
             tiempo_entrega_dias
         FROM insumos
         WHERE activo = 1
-          AND COALESCE(stock_actual, 0) <= COALESCE(stock_seguridad, 0)
-        ORDER BY (COALESCE(stock_actual, 0) - COALESCE(stock_seguridad, 0)) ASC, nombre ASC
+          AND ${STOCK_EN_MINIMO_SQL}
+        ${pagina
+            ? 'AND id > $1 ORDER BY id LIMIT $2'
+            : 'ORDER BY (COALESCE(stock_actual, 0) - COALESCE(stock_seguridad, 0)) ASC, nombre ASC'}
     `;
 
-    const rowsInsumos = await allQuery(sqlInsumos);
+    const rowsInsumos = await allQuery(sqlInsumos, pagina ? [pagina.despuesDe, pagina.limite] : []);
+    if (pagina) return { idsInsumos: rowsInsumos.map(({ id }) => id) };
 
     const insumos = rowsInsumos.map((i) => {
         const stockActual = Number(i.stock_actual || 0);
@@ -227,9 +196,8 @@ async function obtenerSemaforoReposicion() {
  * - 'vigente_mas_30d' (> 30 días)
  */
 async function obtenerRadarVencimientos() {
-    const partes = calendarioBolivia.formatToParts(new Date());
-    const { year, month, day } = Object.fromEntries(partes.map(({ type, value }) => [type, value]));
-    const hoy = Date.UTC(Number(year), Number(month) - 1, Number(day));
+    await sedeOperacion(undefined, true);
+    const hoy = diaLocalVencimientos(new Date());
     const sqlInsumos = `
         SELECT 
             i.id as insumo_id,
@@ -240,10 +208,7 @@ async function obtenerRadarVencimientos() {
             i.stock_actual,
             i.costo_por_unidad as costo_unitario
         FROM insumos i
-        WHERE i.stock_actual > 0
-          AND i.activo = 1
-          AND i.fecha_vencimiento IS NOT NULL
-          AND TRIM(i.fecha_vencimiento) != ''
+        WHERE ${INSUMO_CON_VENCIMIENTO_SQL}
         ORDER BY i.fecha_vencimiento ASC, i.id ASC
     `;
 
@@ -251,7 +216,7 @@ async function obtenerRadarVencimientos() {
     const items = [];
 
     for (const i of rowsInsumos) {
-        const diasRestantes = calcularDiasHastaVencimiento(i.fecha_vencimiento, hoy);
+        const diasRestantes = calcularDiasHastaVencimiento(normalizarFechaVencimiento(i.fecha_vencimiento), hoy);
         let urgencia;
         if (diasRestantes === null) {
             urgencia = 'atencion_30d';
@@ -344,6 +309,8 @@ async function obtenerMetricasInteligencia(opciones = {}) {
 module.exports = {
     obtenerMatrizRendimiento,
     obtenerSemaforoReposicion,
+    STOCK_EN_MINIMO_SQL,
+    INSUMO_CON_VENCIMIENTO_SQL,
     obtenerRadarVencimientos,
     obtenerMetricasInteligencia
 };

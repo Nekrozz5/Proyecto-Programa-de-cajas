@@ -85,6 +85,45 @@
   }
 }
 
+.marca-acento {
+  border-top: 3px solid var(--brand-primary);
+}
+
+.marca-primaria,
+.marca-icono {
+  background-color: var(--brand-primary);
+  color: var(--brand-on-primary);
+}
+
+.marca-secundaria {
+  background-color: var(--brand-secondary);
+  color: var(--brand-on-secondary);
+}
+
+.marca-icono {
+  display: inline-flex;
+  width: 1.75rem;
+  height: 1.75rem;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border-radius: 0.25rem;
+}
+
+.marca-enlace {
+  border: 1px solid currentColor;
+}
+
+.marca-enlace:hover {
+  box-shadow: inset 0 0 0 1px currentColor;
+  text-decoration: underline;
+}
+
+.marca-enlace:focus-visible {
+  outline: 2px solid #334155;
+  outline-offset: 2px;
+}
+
 /* Prevenir recuadro amarillo/enfoque por defecto en tablas, contenedores scroll y gráficos SVG de Recharts */
 table,
 table:focus,

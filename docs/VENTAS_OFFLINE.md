@@ -4,7 +4,7 @@
 
 Con una sesión y un turno ya abiertos, el POS permite guardar ventas durante una interrupción de red. **Espera el aviso de guardado local antes de dar por registrado el cobro en el dispositivo.** Una venta guardada todavía necesita confirmación del servidor. Evita cobrarla de nuevo o crear otro ticket para resolver un error de envío.
 
-1. Vuelve al POS del negocio con el mismo navegador, perfil y operador. Conserva los datos del sitio. La recarga mantiene la cola, aunque volver a cargar la aplicación o iniciar sesión requiere conexión.
+1. Vuelve al POS del negocio con la misma sede, terminal, navegador, perfil y operador. Conserva los datos del sitio. La recarga mantiene la cola, aunque volver a cargar la aplicación o iniciar sesión requiere conexión.
 2. Revisa el indicador y abre **Ver tickets locales** para identificar las ventas pendientes y confirmadas por los primeros ocho caracteres de la clave, el turno y, cuando está disponible, el número de movimiento. Las fallidas muestran el motivo y un botón por ticket.
 3. Si la conexión vuelve, deja abierto el POS. Si aparece un error, sigue la tabla y usa **Reintentar ticket** cuando corresponda. La operación conserva el contenido original.
 4. Antes de cerrar, comprueba los tickets de todas las terminales. El arqueo consulta otra vez IndexedDB y bloquea el cierre local si detecta ventas sin confirmar de ese turno. Otro dispositivo puede desconocer esas ventas.
@@ -21,6 +21,18 @@ Con una sesión y un turno ya abiertos, el POS permite guardar ventas durante un
 El progreso del envío es transitorio. Cerrar una pestaña conserva el último estado persistido. La hora del próximo intento y el contador sobreviven a una recarga. Los errores antiguos sin clasificación quedan disponibles para revisión manual. Las ventas sincronizadas con la versión anterior pueden carecer del número de movimiento local y se conservan sin reenvío.
 
 **Sincronización completada** requiere conexión, lectura de cola válida, al menos una venta sincronizada y ausencia de envíos activos o ventas sin confirmar del negocio en este navegador. Ante ventas de otro operador o sin identidad se muestra un aviso general, sin exponer los datos del ticket. Una identidad ausente o contradictoria requiere conciliación administrativa con el registro original. El POS no permite atribuirla al usuario actual.
+
+## Origen y corte de sede
+
+En una instalación ordinaria, **Sede única** identifica el local del negocio sin asignarle un ID de sucursal. El ticket guarda `sedeId` con el marcador `unica`, o el ID de la sesión cuando existe. Conserva además `deviceId` del cajero, rol, estación, apertura y los identificadores de negocio, operador y turno. Las sesiones administrativas carecen de terminal emparejada y mantienen `deviceId` nulo. Las claves del catálogo separan negocio y sede.
+
+Si aparece **Hay tickets sin origen verificado**, conserva el perfil y avisa a Administración. No edites el ticket ni cambies su UUID. El guardado de una sesión posterior y la reapertura del turno no acreditan el origen. Una fila antigua sin datos suficientes queda fuera del envío ordinario y sigue contando para el cierre del turno. Una fila confirmada se conserva sin reenvío.
+
+En el ensayo, el responsable verifica los perfiles y las terminales antes del corte. Solo se admite el historial de local único acreditado. El propietario registra internamente cada cobro pendiente con su clave, contenido, fecha, operador, terminal, turno y apertura. Si el origen sigue en duda, se detiene el corte. Esta acreditación carece de acción pública.
+
+Con una sesión del ensayo válida en el origen, usa **Consultar pendientes acreditados por sede** en el acceso a caja. Verifica la referencia y pulsa **Reintentar ticket**. El servidor coteja el censo, la sesión y la huella del cobro. Conserva la apertura original aunque el registro se complete en una reapertura autorizada del mismo turno. Si el permiso se retiró, hace falta una concesión vigente y una nueva sesión. Una respuesta perdida se puede recuperar con la misma clave. Los casos sin acreditación siguen en conciliación.
+
+El navegador ordinario no puede iniciar la operación del paso 2. La entrada de conciliación depende de una sesión por sede ya emitida. Siguen pendientes el acceso multisede de extremo a extremo y la regla para nuevos cobros sin conexión posteriores al corte.
 
 ## Borradores y cobros en revisión
 
@@ -41,9 +53,11 @@ Si falta una confirmación de un borrador recuperado, **evita pedir dinero de nu
 
 Un borrador que ya estaba recuperado cuando se cortó la red puede entrar al flujo de cobro offline si conserva en memoria la verificación de la apertura y del catálogo. Para ponerlo en espera o recuperar otro borrador se requiere conexión.
 
+El vínculo `pos-espera-origen:<id>` en el almacenamiento local conserva el ámbito del borrador antes de su alta en IndexedDB. Se verifica en cada recuperación y edición. En sede única, el formato anterior sigue requiriendo la coincidencia de terminal, operador, estación, turno y apertura. Una sede numerada exige además el vínculo explícito. Ante una discrepancia, conserva ambos almacenes y solicita revisión.
+
 ## Flujo y garantías
 
-1. `ModalCobro` asigna una `claveVenta` UUID. Al detectar la desconexión, guarda el payload, el negocio, el usuario, el turno (`cajaId`) y el instante ISO del navegador en `pos-offline-v1/ventas_pendientes`. Solo después de completar la transacción local se vacía el carrito. El almacén `catalogo_cache` conserva el catálogo por negocio. Se mantiene IndexedDB en versión 1 y se agregan campos de resultado a los registros al procesarlos.
+1. `ModalCobro` asigna una `claveVenta` UUID. Al detectar la desconexión, guarda el payload, el origen y el instante ISO del navegador en `pos-offline-v1/ventas_pendientes`. Solo después de completar la transacción local se vacía el carrito. IndexedDB mantiene la versión 1. El almacén `catalogo_cache` usa la clave compuesta de negocio y sede.
 2. `CajaProvider` es el único responsable de `useConectividad` y `useOfflineSync` en cada árbol de caja. La conectividad se comprueba con `/api/health`, al montar, al cambiar la red y cada 30 segundos. La cola se relee al cambiar de sesión o conexión, al actualizarse, al recuperar el foco y al vencer la espera de un reintento.
 3. `offline-sync.js` procesa en orden de fecha las ventas elegibles del negocio y usuario. Comprueba la coherencia de la cabecera y el payload. Envía el turno y el operador originales, `tenantId`, `origen_offline` y `created_at` con la misma clave. Tras 30 segundos sin respuesta se desconoce el resultado del envío. La petición podría haberse confirmado en el servidor.
 4. Las pestañas comparten avisos por BroadcastChannel y se coordinan mediante Web Locks cuando el navegador lo permite. Al adquirir el bloqueo se relee IndexedDB. Si ambas llegan a enviar, la protección definitiva está en PostgreSQL. La actualización local transaccional impide que un fallo tardío revierta una confirmación.
@@ -64,7 +78,7 @@ El verificador del Kardex y la predicción de compras ya excluyen la traza del c
 | v13 | Añade `movimientos.origen_offline` y `movimientos.sincronizado_en`. |
 | v14 | Añade `movimientos_insumos.observacion` y admite `ajuste_offline` en la restricción de tipos. |
 
-La última versión definida en `database/migraciones-tenant.js` es v14. Para establecer qué se aplicó realmente, consulta el historial completo en **cada base operativa** autorizada y revisa que la secuencia llegue sin huecos a v14.
+El historial ordinario definido en `database/migraciones-tenant.js` llega a v28. Los pasos 1 y 2 de sucursales se instalan por separado en pruebas. Para establecer qué se aplicó realmente, consulta el historial completo en **cada base operativa** autorizada y revisa la secuencia sin huecos.
 
 ```sql
 SELECT version, applied_at FROM schema_migrations ORDER BY version;

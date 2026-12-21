@@ -9,22 +9,7 @@ const test = base.extend({
     await use(`http://${escenarios[escenario]}.localhost:${process.env.POS_E2E_BOUND_PORT}`);
   },
   poolComercial: async ({ escenario }, use) => {
-    const url = JSON.parse(process.env.TENANT_DATABASE_URLS_JSON)[escenarios[escenario]];
-    if (!/^\/pos_f3_[a-f0-9]{20}_\d+$/.test(new URL(url).pathname)) {
-      throw new Error('La comprobación comercial requiere una base temporal del fixture.');
-    }
-    const pool = new Pool({
-      connectionString: url,
-      max: 1,
-      connectionTimeoutMillis: 5000,
-      ssl: obtenerSslDesdeEntorno(),
-      options: '-c default_transaction_read_only=on',
-    });
-    try {
-      await use(pool);
-    } finally {
-      await pool.end();
-    }
+    await conBaseComercial(escenario, use);
   },
   consultar: async ({ poolComercial }, use) => {
     await use(async (sql, params) => (await poolComercial.query(sql, params)).rows);
@@ -60,12 +45,32 @@ const test = base.extend({
   },
 });
 
+async function conBaseComercial(escenario, usar, { soloLectura = true } = {}) {
+  const url = JSON.parse(process.env.TENANT_DATABASE_URLS_JSON)[escenarios[escenario]];
+  if (!/^\/pos_f3_[a-f0-9]{20}_\d+$/.test(new URL(url).pathname)) {
+    throw new Error('La comprobación comercial requiere una base temporal del fixture.');
+  }
+  const pool = new Pool({
+    connectionString: url,
+    max: 1,
+    connectionTimeoutMillis: 5000,
+    ssl: obtenerSslDesdeEntorno(),
+    options: soloLectura ? '-c default_transaction_read_only=on' : '-c default_transaction_read_only=off',
+  });
+  try {
+    return await usar(pool);
+  } finally {
+    await pool.end();
+  }
+}
+
 async function prepararEnBaseComercial(pool, preparar) {
   const cliente = await pool.connect();
   try {
     await cliente.query('BEGIN READ WRITE');
-    await preparar(cliente);
+    const resultado = await preparar(cliente);
     await cliente.query('COMMIT');
+    return resultado;
   } catch (error) {
     await cliente.query('ROLLBACK');
     throw error;
@@ -86,9 +91,9 @@ async function iniciarCajero(page, playwright, baseURL, {
   expect(datos.usuarios).toContainEqual(expect.objectContaining({ nombre: operador }));
   await expect(page.getByText('Iniciar Sesión en Caja', { exact: true })).toBeVisible({ timeout: 20_000 });
   const url = new URL(baseURL);
-  const host = url.host;
+  const { host, origin } = url;
   url.hostname = '127.0.0.1';
-  const configurador = await playwright.request.newContext({ baseURL: url.href, extraHTTPHeaders: { host } });
+  const configurador = await playwright.request.newContext({ baseURL: url.href, extraHTTPHeaders: { host, origin } });
   let codigo;
   try {
     const login = await configurador.post('/api/auth', {
@@ -224,5 +229,5 @@ async function apiNavegador(page, ruta, opciones) {
 module.exports = {
   test, expect, estacion, productos, iniciarCajero, iniciarAdmin, elegirProducto, abrirCobro, confirmarVenta, vender,
   abrirArqueo, cerrarTurno, consultarArqueo, consultarPagos, consultarStock, filaMovimiento, apiNavegador,
-  prepararEnBaseComercial,
+  conBaseComercial, prepararEnBaseComercial,
 };

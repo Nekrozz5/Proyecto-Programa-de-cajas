@@ -18,6 +18,7 @@ import {
     AlertCircle
 } from 'lucide-react';
 import { exportarReportePDF } from '../exportarPDF';
+import MargenObjetivo, { useMargenObjetivo } from './MargenObjetivo';
 
 export default function TabExportacion({
     datos,
@@ -33,6 +34,7 @@ export default function TabExportacion({
     const [filtroExportUsuarioId, setFiltroExportUsuarioId] = useState('');
     const [filtroExportCajaFisicaId, setFiltroExportCajaFisicaId] = useState('');
     const [mesPaquete, setMesPaquete] = useState('');
+    const margen = useMargenObjetivo();
     const [archivoProveedor, setArchivoProveedor] = useState(null);
 
     // Estado de Carga y Toast de Notificación
@@ -104,7 +106,7 @@ export default function TabExportacion({
         if (!mesPaquete) { mostrarToast('Seleccione el mes del paquete', 'error'); return; }
         try {
             setCargandoFormato('paquete_mensual');
-            const url = `/api/reportes?formato=paquete_mensual&mes=${encodeURIComponent(mesPaquete)}`;
+            const url = `/api/reportes?formato=paquete_mensual&mes=${encodeURIComponent(mesPaquete)}&margen=${margen}`;
             const res = archivoProveedor
                 ? await fetch(url, { method: 'POST', headers: { 'Content-Type': 'text/csv; charset=utf-8' }, body: await archivoProveedor.text() })
                 : await fetch(url);
@@ -142,6 +144,13 @@ export default function TabExportacion({
             </section>
 
             {/* Filtros de Exportación */}
+            <section className="flex flex-wrap items-center gap-4 rounded-lg border border-slate-200 bg-white p-4">
+                <MargenObjetivo />
+                <p className="min-w-0 flex-1 basis-64 text-sm text-slate-600">
+                    Este margen se comparte con el simulador y calcula los precios sugeridos en ambos Excel.
+                    Los archivos usan las ventas reales del mes, aunque pruebes otro volumen en el simulador.
+                </p>
+            </section>
             <section className="bg-slate-50 p-5 rounded-lg border border-slate-200 shadow-sm">
                 <div className="flex justify-between items-center mb-3.5 flex-wrap gap-2">
                     <h3 className="m-0 text-sm font-bold text-slate-900 flex items-center gap-1.5">
@@ -249,7 +258,7 @@ export default function TabExportacion({
                                 <span>Excel Contable (.xlsx)</span>
                             </h3>
                             <Badge className="bg-emerald-100 text-emerald-800 hover:bg-emerald-100 border border-emerald-300 font-bold">
-                                10 hojas
+                                10 hojas base
                             </Badge>
                         </div>
                         <p className="text-slate-600 text-xs leading-relaxed">
@@ -262,10 +271,12 @@ export default function TabExportacion({
                             <li>Inventario valorizado y Kardex cronológico de insumos.</li>
                             <li>Historial de anulaciones y resumen contable.</li>
                             <li>Pendientes Fiscales con los campos por completar.</li>
+                            <li>Con servicios activos se añaden Servicios y Costos por producto. En meses parciales o al filtrar por operador o estación, los servicios se muestran solo como referencia.</li>
                         </ul>
                     </div>
                     <a
-                        href={`/api/reportes?formato=xlsx${filtroExportDesde ? `&desde=${filtroExportDesde}` : ''}${filtroExportHasta ? `&hasta=${filtroExportHasta}` : ''}${filtroExportUsuarioId ? `&usuarioId=${filtroExportUsuarioId}` : ''}${filtroExportCajaFisicaId ? `&cajaFisicaId=${filtroExportCajaFisicaId}` : ''}`}
+                        aria-disabled={margen === null}
+                        href={margen === null ? undefined : `/api/reportes?formato=xlsx&margen=${margen}${filtroExportDesde ? `&desde=${filtroExportDesde}` : ''}${filtroExportHasta ? `&hasta=${filtroExportHasta}` : ''}${filtroExportUsuarioId ? `&usuarioId=${filtroExportUsuarioId}` : ''}${filtroExportCajaFisicaId ? `&cajaFisicaId=${filtroExportCajaFisicaId}` : ''}`}
                         className="w-full text-center py-2.5 px-4 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-sm shadow transition-colors flex items-center justify-center gap-2"
                     >
                         <FileSpreadsheet className="w-4 h-4" />
@@ -377,7 +388,7 @@ export default function TabExportacion({
             {/* Sección de Reportes Fiscales / Tributarios (RCV SIAT) */}
             <section className="bg-white p-5 rounded-lg border border-slate-200 shadow-sm flex flex-col gap-3">
                 <h3 className="font-bold text-lg text-slate-900">Paquete mensual para el contador</h3>
-                <p className="text-sm text-slate-600">Incluye ventas, pagos, egresos, compras válidas, arqueos, anulaciones y pendientes. Puede añadir el CSV del proveedor para cotejar CUF, número, importe, estado e identificación del comprador.</p>
+                <p className="text-sm text-slate-600">Incluye ventas, pagos, egresos, servicios del mes, compras válidas, arqueos, anulaciones y pendientes. Puede añadir el CSV del proveedor para cotejar CUF, número, importe, estado e identificación del comprador.</p>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <label className="text-sm">Mes
                         <Input type="month" value={mesPaquete} onChange={(e) => setMesPaquete(e.target.value)} />
@@ -387,7 +398,7 @@ export default function TabExportacion({
                     </label>
                 </div>
                 <p className="text-xs text-slate-500">Columnas requeridas: CUF, Número Factura, Importe, Estado, Tipo Documento y NIT CI. Para excepciones, agregue Excepción Validada.</p>
-                <Button type="button" disabled={cargandoFormato !== null} onClick={handlePaqueteMensual}>
+                <Button type="button" disabled={cargandoFormato !== null || margen === null} onClick={handlePaqueteMensual}>
                     {cargandoFormato === 'paquete_mensual' ? 'Generando paquete...' : 'Descargar paquete mensual (.xlsx)'}
                 </Button>
             </section>

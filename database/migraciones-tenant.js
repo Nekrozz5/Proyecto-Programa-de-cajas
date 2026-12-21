@@ -3,7 +3,7 @@
  * Las versiones publicadas son inmutables y se aplican en orden por base.
  */
 const { obtenerPool, cerrarPoolsPostgres, enTransaccionPostgres } = require('./postgres');
-const { obtenerPoolTenant } = require('../server/tenancy/tenant-registry');
+const { obtenerPoolTenant, obtenerTenantPorId } = require('../server/tenancy/tenant-registry');
 const { cifrarPasswordSmtp, PREFIJO, obtenerClaveSmtp } = require('../server/lib/cifrado-smtp');
 
 const migraciones = [
@@ -1475,11 +1475,637 @@ const migraciones = [
             CREATE TRIGGER elaboraciones_inmutables BEFORE UPDATE OR DELETE ON elaboraciones
                 FOR EACH ROW EXECUTE FUNCTION proteger_eventos_auditoria();
         `
+    },
+    {
+        version: 25,
+        sql: `
+            CREATE TABLE metas_venta (
+                tenant_id UUID NOT NULL,
+                tipo TEXT NOT NULL CHECK (tipo IN ('diaria', 'mensual')),
+                desde DATE NOT NULL CHECK (tipo <> 'mensual' OR EXTRACT(DAY FROM desde) = 1),
+                version INTEGER NOT NULL CHECK (version > 0),
+                objetivo_centavos BIGINT NOT NULL CHECK (objetivo_centavos BETWEEN 1 AND 9007199254740991),
+                usuario_id BIGINT NOT NULL,
+                registrada_en TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+                clave UUID NOT NULL,
+                PRIMARY KEY (tenant_id, tipo, desde, version),
+                UNIQUE (tenant_id, clave),
+                FOREIGN KEY (tenant_id, usuario_id) REFERENCES usuarios (tenant_id, id),
+                CHECK (registrada_en < ((desde + CASE WHEN tipo = 'diaria' THEN INTERVAL '1 day'
+                    ELSE INTERVAL '1 month' END) AT TIME ZONE 'America/La_Paz'))
+            );
+            CREATE INDEX metas_venta_usuario_idx ON metas_venta (tenant_id, usuario_id);
+            CREATE TRIGGER metas_venta_inmutables BEFORE UPDATE OR DELETE OR TRUNCATE ON metas_venta
+                FOR EACH STATEMENT EXECUTE FUNCTION proteger_eventos_auditoria();
+        `
+    },
+    {
+        version: 26,
+        sql: `
+            CREATE TABLE avisos (
+                tenant_id UUID NOT NULL,
+                id BIGINT GENERATED ALWAYS AS IDENTITY,
+                origen TEXT NOT NULL,
+                incidencia TEXT NOT NULL CHECK (incidencia ~ '^[a-zA-Z0-9][a-zA-Z0-9:._-]{0,119}$'),
+                prioridad TEXT NOT NULL CHECK (prioridad IN ('baja', 'media', 'alta')),
+                insumo_id BIGINT REFERENCES insumos(id),
+                movimiento_id BIGINT REFERENCES movimientos(id),
+                abierto_en TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+                resuelto_en TIMESTAMPTZ CHECK (resuelto_en >= abierto_en),
+                PRIMARY KEY (tenant_id, id),
+                UNIQUE (tenant_id, origen, incidencia),
+                CHECK (
+                    (origen IN ('stock', 'vencimiento') AND insumo_id IS NOT NULL AND movimiento_id IS NULL)
+                    OR (origen IN ('anulacion', 'descuento') AND movimiento_id IS NOT NULL AND insumo_id IS NULL)
+                )
+            );
+            CREATE INDEX avisos_activos_idx ON avisos (tenant_id, id) WHERE resuelto_en IS NULL;
+            CREATE INDEX avisos_insumo_idx ON avisos (insumo_id) WHERE insumo_id IS NOT NULL;
+            CREATE INDEX avisos_movimiento_idx ON avisos (movimiento_id) WHERE movimiento_id IS NOT NULL;
+
+            CREATE TABLE avisos_lecturas (
+                tenant_id UUID NOT NULL,
+                usuario_id BIGINT NOT NULL,
+                aviso_id BIGINT NOT NULL,
+                leido_en TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+                PRIMARY KEY (tenant_id, usuario_id, aviso_id),
+                FOREIGN KEY (tenant_id, usuario_id) REFERENCES usuarios (tenant_id, id),
+                FOREIGN KEY (tenant_id, aviso_id) REFERENCES avisos (tenant_id, id)
+            );
+            CREATE INDEX avisos_lecturas_aviso_idx ON avisos_lecturas (tenant_id, aviso_id);
+        `
+    },
+    {
+        version: 27,
+        sql: `
+            CREATE TABLE programacion_diario (
+                tenant_id UUID PRIMARY KEY,
+                activo BOOLEAN NOT NULL DEFAULT false,
+                hora TEXT NOT NULL CHECK (hora ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$'),
+                usuario_id BIGINT NOT NULL,
+                FOREIGN KEY (tenant_id, usuario_id) REFERENCES usuarios (tenant_id, id)
+            );
+            CREATE TABLE reportes_diarios (
+                tenant_id UUID NOT NULL REFERENCES programacion_diario(tenant_id),
+                fecha DATE NOT NULL,
+                version INTEGER NOT NULL CHECK (version > 0),
+                resumen JSONB NOT NULL,
+                generado_en TIMESTAMPTZ NOT NULL,
+                PRIMARY KEY (tenant_id, fecha, version)
+            );
+            CREATE TRIGGER reportes_diarios_inmutables BEFORE UPDATE OR DELETE OR TRUNCATE ON reportes_diarios
+                FOR EACH STATEMENT EXECUTE FUNCTION proteger_eventos_auditoria();
+
+            -- El borrado de un destinatario no debe borrar el historial ni impedir la baja.
+            CREATE TABLE envios_diarios (
+                tenant_id UUID NOT NULL,
+                fecha DATE NOT NULL,
+                version INTEGER NOT NULL,
+                destinatario_id BIGINT NOT NULL,
+                email TEXT,
+                estado TEXT NOT NULL DEFAULT 'pendiente' CHECK (estado IN
+                    ('pendiente','reservado','enviando','enviado','fallido','incierto','cancelado')),
+                intentos INTEGER NOT NULL DEFAULT 0 CHECK (intentos >= 0),
+                disponible_en TIMESTAMPTZ NOT NULL,
+                reserva_token UUID,
+                enviado_en TIMESTAMPTZ,
+                PRIMARY KEY (tenant_id, fecha, version, destinatario_id),
+                FOREIGN KEY (tenant_id, fecha, version) REFERENCES reportes_diarios(tenant_id, fecha, version),
+                CHECK ((estado IN ('reservado','enviando')) = (reserva_token IS NOT NULL)),
+                CHECK ((estado = 'enviado') = (enviado_en IS NOT NULL)),
+                CHECK ((estado IN ('enviado','cancelado','incierto')) = (email IS NULL))
+            );
+            CREATE INDEX envios_diarios_disponibles_idx ON envios_diarios (tenant_id, disponible_en)
+                WHERE estado IN ('pendiente','fallido','reservado','enviando');
+        `
+    },
+    {
+        version: 28,
+        sql: `
+            -- Comprobantes de concesiones, nunca un contador ni una reserva.
+            ALTER TABLE dispositivos_pos ADD UNIQUE (tenant_id, id);
+            CREATE TABLE cupos_operaciones (
+                tenant_id UUID NOT NULL,
+                operacion_id UUID NOT NULL,
+                tipo TEXT NOT NULL CHECK (tipo IN ('alta','reactivacion','emparejamiento')),
+                actor_id BIGINT,
+                usuario_id BIGINT,
+                dispositivo_id BIGINT,
+                revision_plan INTEGER NOT NULL CHECK (revision_plan >= 0),
+                codigo_plan TEXT,
+                version_plan INTEGER,
+                limite INTEGER,
+                confirmada_en TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+                PRIMARY KEY (tenant_id, operacion_id),
+                FOREIGN KEY (tenant_id, actor_id) REFERENCES usuarios (tenant_id, id),
+                FOREIGN KEY (tenant_id, usuario_id) REFERENCES usuarios (tenant_id, id),
+                FOREIGN KEY (tenant_id, dispositivo_id) REFERENCES dispositivos_pos (tenant_id, id),
+                CHECK ((tipo = 'emparejamiento') = (dispositivo_id IS NOT NULL)),
+                CHECK ((tipo = 'emparejamiento') = (usuario_id IS NULL)),
+                CHECK (tipo = 'alta' OR actor_id IS NOT NULL),
+                CHECK (CASE WHEN revision_plan = 0 THEN
+                    codigo_plan IS NULL AND version_plan IS NULL AND limite IS NULL
+                    ELSE codigo_plan IS NOT NULL AND version_plan IS NOT NULL AND version_plan > 0
+                         AND limite IS NOT NULL AND limite > 0 END)
+            );
+            CREATE INDEX cupos_actor ON cupos_operaciones (tenant_id, actor_id);
+            CREATE INDEX cupos_usuario ON cupos_operaciones (tenant_id, usuario_id);
+            CREATE UNIQUE INDEX cupos_dispositivo ON cupos_operaciones (tenant_id, dispositivo_id)
+                WHERE dispositivo_id IS NOT NULL;
+            CREATE TRIGGER cupos_operaciones_inmutables BEFORE UPDATE OR DELETE OR TRUNCATE ON cupos_operaciones
+                FOR EACH STATEMENT EXECUTE FUNCTION proteger_eventos_auditoria();
+
+            -- El vínculo para recuperar un canje caduca con el desafío original.
+            ALTER TABLE dispositivos_pos_desafios ADD COLUMN operacion_cupo UUID,
+                ADD FOREIGN KEY (tenant_id, operacion_cupo) REFERENCES cupos_operaciones (tenant_id, operacion_id),
+                ADD CHECK (operacion_cupo IS NULL OR usado_en IS NOT NULL);
+            CREATE UNIQUE INDEX desafios_operacion_cupo ON dispositivos_pos_desafios (tenant_id, operacion_cupo)
+                WHERE operacion_cupo IS NOT NULL;
+        `
+    },
+    {
+        version: 29,
+        sql: `
+            CREATE TABLE costos_servicios (
+                id INTEGER GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+                tenant_id UUID NOT NULL,
+                nombre TEXT NOT NULL CHECK (nombre = btrim(nombre) AND length(nombre) BETWEEN 1 AND 80),
+                mes DATE NOT NULL CHECK (extract(day FROM mes) = 1),
+                tipo TEXT NOT NULL CHECK (tipo IN ('fijo', 'variable', 'pausado')),
+                centavos BIGINT CHECK (centavos BETWEEN 0 AND 9007199254740991),
+                en_caja BOOLEAN NOT NULL DEFAULT FALSE,
+                usuario_id BIGINT NOT NULL,
+                registrado_en TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+                FOREIGN KEY (tenant_id, usuario_id) REFERENCES usuarios (tenant_id, id),
+                CHECK (tipo <> 'fijo' OR (centavos IS NOT NULL AND centavos > 0)),
+                CHECK (tipo <> 'pausado' OR centavos IS NULL),
+                CHECK (NOT en_caja OR centavos IS NOT NULL)
+            );
+            CREATE INDEX costos_servicios_vigencia ON costos_servicios (tenant_id, lower(nombre), mes DESC, id DESC);
+            CREATE INDEX costos_servicios_usuario ON costos_servicios (tenant_id, usuario_id);
+            CREATE TRIGGER costos_servicios_inmutables BEFORE UPDATE OR DELETE OR TRUNCATE ON costos_servicios
+                FOR EACH STATEMENT EXECUTE FUNCTION proteger_eventos_auditoria();
+        `
     }
 ];
 
 function ejecutarMigracionesEnPool(pool, inicializar) {
     return ejecutarSecuencia(pool, migraciones, inicializar);
+}
+
+// Extensión de laboratorio. El historial operativo sigue siendo el de 17.02.
+async function instalarInvitacionesEnPool(pool) {
+    if (process.env.NODE_ENV === 'production' || !process.env.POSTGRES_TEST_URL) {
+        throw new Error('La extensión requiere una base aislada de pruebas.');
+    }
+    return enTransaccionPostgres(pool, async client => {
+        await client.query("SELECT pg_advisory_xact_lock(hashtextextended(current_schema() || ':migraciones-tenant', 0))");
+        const { rows: [destino] } = await client.query(`
+            SELECT current_database() AS nombre, to_regclass('control_tenants') IS NULL AS operativa,
+                to_regclass('invitaciones_primer_propietario') IS NOT NULL AS instalada
+        `);
+        if (!/^pos_f3_[a-f0-9]{20}_\d+$/.test(destino.nombre) || !destino.operativa) {
+            throw new Error('Destino de invitaciones no admitido.');
+        }
+        const { rows } = await client.query('SELECT version FROM schema_migrations ORDER BY version');
+        if (rows.length < 28 || rows.some(({ version }, indice) => version !== migraciones[indice]?.version)) {
+            throw new Error('El historial del negocio es incompatible con las invitaciones.');
+        }
+        if (destino.instalada) return;
+        await client.query(`
+            CREATE TABLE invitaciones_primer_propietario (
+                tenant_id UUID PRIMARY KEY,
+                operacion_id UUID NOT NULL UNIQUE,
+                invitacion_id UUID NOT NULL UNIQUE,
+                origen TEXT NOT NULL,
+                destinatario TEXT,
+                verificador BYTEA CHECK (octet_length(verificador) = 32),
+                vence_en TIMESTAMPTZ NOT NULL,
+                usuario_id BIGINT,
+                canjeada_en TIMESTAMPTZ,
+                FOREIGN KEY (tenant_id, usuario_id) REFERENCES usuarios (tenant_id, id),
+                CHECK ((usuario_id IS NULL) = (canjeada_en IS NULL)),
+                CHECK ((usuario_id IS NULL) = (destinatario IS NOT NULL)),
+                CHECK (usuario_id IS NULL OR verificador IS NULL)
+            )
+        `);
+    });
+}
+
+// Extensión incremental 18.05. El CLI y el aprovisionamiento ordinario siguen en v28.
+// La declaración de local único cubre todo el periodo, incluidas las compras sin turno.
+async function instalarSucursalesEnPool(pool, acta, { operacion = false } = {}) {
+    if (process.env.NODE_ENV !== 'test' || !process.env.POSTGRES_TEST_URL ||
+        !process.env.CONTROL_DATABASE_URL || !acta?.tenantId) {
+        throw new Error('Se requiere un entorno aislado de pruebas.');
+    }
+    const { tenantId, evidencia, responsable, usuarios, terminales } = acta;
+    return enTransaccionPostgres(pool, async client => {
+        await client.query("SELECT pg_advisory_xact_lock(hashtextextended(current_schema() || ':migraciones-tenant', 0))");
+        const { rows: [destino] } = await client.query(`
+            SELECT current_database() AS base, to_regclass('control_tenants') IS NULL AS operativa,
+                   to_regclass('sucursal_corte') IS NOT NULL AS instalada
+        `);
+        if (!/^pos_f3_[a-f0-9]{20}_\d+$/.test(destino.base) || !destino.operativa) {
+            throw new Error('Destino de sucursales no admitido.');
+        }
+        const registro = await obtenerTenantPorId(tenantId);
+        const { rows } = await client.query('SELECT version FROM schema_migrations ORDER BY version');
+        if (registro?.database_name !== destino.base || registro.schema_version !== migraciones.length || rows.length !== migraciones.length ||
+            rows.some(({ version }, i) => version !== i + 1)) throw new Error('Historial o negocio incompatible.');
+        if (destino.instalada) {
+            const corte = await client.query(`
+                SELECT 1 FROM sucursal_corte WHERE tenant_id = $1 AND version = 1 AND evidencia = $2
+                    AND responsable = $3 AND declaracion = $4::jsonb
+            `, [tenantId, evidencia, responsable, acta]);
+            if (!corte.rowCount) throw new Error('El corte registrado es diferente.');
+            return operacion ? instalarOperacion(client, tenantId) : 1;
+        }
+
+        await client.query(`LOCK TABLE usuarios, dispositivos_pos, cajas_fisicas, cajas, movimientos,
+            movimientos_pagos, detalle_movimientos, movimientos_insumos, insumos, productos, mesas,
+            pedidos_retiro, ordenes_compra, conteos, elaboraciones, avisos IN SHARE ROW EXCLUSIVE MODE`);
+        if (acta.localUnico !== true || acta.colasVerificadas !== true ||
+            typeof evidencia !== 'string' || !evidencia.trim() || typeof responsable !== 'string' ||
+            !responsable.trim() || !Array.isArray(usuarios) || !Array.isArray(terminales) ||
+            [...usuarios, ...terminales].some(id => !['string', 'number'].includes(typeof id) ||
+                !/^[1-9]\d*$/.test(String(id)) || !Number.isSafeInteger(Number(id))) ||
+            Object.keys(acta).some(k => !['tenantId','localUnico','colasVerificadas','evidencia','responsable','usuarios','terminales'].includes(k))) {
+            throw new Error('Corte pendiente de revisión de origen, accesos y colas.');
+        }
+        const { rows: excepciones } = await client.query(`
+            SELECT 'negocio' AS origen, id::text AS referencia FROM usuarios WHERE tenant_id <> $1
+            UNION ALL SELECT 'usuario', x.id::text FROM unnest($2::bigint[]) x(id) WHERE NOT EXISTS
+                (SELECT FROM usuarios u WHERE u.id = x.id AND u.tenant_id = $1 AND activo = 1 AND rol <> 'developer')
+            UNION ALL SELECT 'propietario', NULL WHERE EXISTS (SELECT FROM usuarios)
+                AND NOT EXISTS (SELECT FROM usuarios WHERE rol = 'propietario' AND activo = 1 AND id = ANY($2))
+            UNION ALL SELECT 'terminal', d.id::text FROM dispositivos_pos d
+                WHERE d.tenant_id <> $1 OR (d.estado = 'activo') IS DISTINCT FROM (d.id = ANY($3::bigint[]))
+            UNION ALL SELECT 'terminal', t.id::text FROM unnest($3::bigint[]) t(id)
+                WHERE NOT EXISTS (SELECT FROM dispositivos_pos d WHERE d.id = t.id AND estado = 'activo')
+            UNION ALL SELECT 'estación', NULL WHERE EXISTS (SELECT FROM cajas_fisicas)
+                AND NOT EXISTS (SELECT FROM cajas_fisicas WHERE activa = 1)
+            UNION ALL SELECT 'turno', c.id::text FROM cajas c
+                LEFT JOIN cajas_fisicas f ON f.id = c.caja_fisica_id JOIN usuarios u ON u.id = c.usuario_id
+                WHERE f.id IS NULL OR c.fecha_apertura IS NULL OR (c.estado = 'abierta' AND
+                    (f.activa <> 1 OR NOT (u.id = ANY($2)) OR (u.rol = 'user' AND cardinality($3) = 0)))
+            UNION ALL SELECT 'pagos', m.id::text FROM movimientos m WHERE m.monto <> round(m.monto, 2)
+                OR m.monto IS DISTINCT FROM (SELECT sum(p.monto) FROM movimientos_pagos p WHERE p.movimiento_id = m.id)
+            UNION ALL SELECT 'detalle', m.id::text FROM movimientos m JOIN detalle_movimientos d ON d.movimiento_id = m.id
+                WHERE m.categoria_contable = 'venta' GROUP BY m.id HAVING sum(d.subtotal) - m.descuento_total <> m.monto
+            UNION ALL SELECT 'saldo', i.id::text FROM insumos i WHERE i.stock_actual IS DISTINCT FROM
+                COALESCE((SELECT k.stock_resultante FROM movimientos_insumos k
+                    WHERE k.insumo_id = i.id AND k.tipo <> 'ajuste_offline' ORDER BY k.id DESC LIMIT 1), 0)
+                OR i.stock_actual::numeric IS DISTINCT FROM COALESCE((SELECT sum(CASE
+                    WHEN k.tipo IN ('consumo_venta','merma') THEN -abs(k.cantidad::numeric)
+                    ELSE k.cantidad::numeric END) FROM movimientos_insumos k
+                    WHERE k.insumo_id = i.id AND k.tipo <> 'ajuste_offline'), 0)
+            UNION ALL SELECT 'conteo', id::text FROM conteos WHERE tenant_id <> $1
+            UNION ALL SELECT 'elaboración', clave::text FROM elaboraciones WHERE tenant_id <> $1
+            UNION ALL SELECT 'aviso', id::text FROM avisos WHERE tenant_id <> $1
+        `, [tenantId, usuarios, terminales]);
+        if (excepciones.length) {
+            throw Object.assign(new Error('Corte pendiente de conciliación.'), { excepciones });
+        }
+        await client.query(`
+            CREATE TABLE sucursal_corte (
+                tenant_id UUID PRIMARY KEY, version INTEGER NOT NULL CHECK (version = 1),
+                evidencia TEXT NOT NULL, responsable TEXT NOT NULL, declaracion JSONB NOT NULL,
+                aplicado_en TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+            );
+            CREATE UNIQUE INDEX sucursal_corte_unico ON sucursal_corte ((true));
+            CREATE TABLE sucursales (
+                tenant_id UUID NOT NULL REFERENCES sucursal_corte,
+                id BIGINT GENERATED ALWAYS AS IDENTITY, codigo TEXT NOT NULL, nombre TEXT NOT NULL,
+                principal BOOLEAN NOT NULL DEFAULT false, activa BOOLEAN NOT NULL DEFAULT true,
+                creada_en TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(), baja_en TIMESTAMPTZ,
+                PRIMARY KEY (tenant_id, id), UNIQUE (tenant_id, codigo),
+                CHECK (activa = (baja_en IS NULL)), CHECK (NOT principal OR activa)
+            );
+            CREATE UNIQUE INDEX sucursal_principal ON sucursales (tenant_id) WHERE principal;
+            CREATE TABLE sucursal_accesos (
+                tenant_id UUID NOT NULL, sede_id BIGINT NOT NULL, usuario_id BIGINT NOT NULL,
+                vigencia UUID NOT NULL DEFAULT gen_random_uuid(), activo BOOLEAN NOT NULL DEFAULT true,
+                consolidar BOOLEAN NOT NULL DEFAULT false,
+                PRIMARY KEY (tenant_id, usuario_id, sede_id),
+                FOREIGN KEY (tenant_id, sede_id) REFERENCES sucursales,
+                FOREIGN KEY (tenant_id, usuario_id) REFERENCES usuarios (tenant_id, id)
+            );
+            CREATE INDEX accesos_sede ON sucursal_accesos (tenant_id, sede_id);
+            CREATE TABLE sucursal_estaciones (
+                tenant_id UUID NOT NULL, sede_id BIGINT NOT NULL,
+                estacion_id BIGINT PRIMARY KEY REFERENCES cajas_fisicas,
+                UNIQUE (tenant_id, sede_id, estacion_id),
+                FOREIGN KEY (tenant_id, sede_id) REFERENCES sucursales
+            );
+            CREATE TABLE sucursal_terminales (
+                tenant_id UUID NOT NULL, sede_id BIGINT NOT NULL, dispositivo_id BIGINT NOT NULL,
+                PRIMARY KEY (tenant_id, dispositivo_id),
+                FOREIGN KEY (tenant_id, dispositivo_id) REFERENCES dispositivos_pos (tenant_id, id),
+                FOREIGN KEY (tenant_id, sede_id) REFERENCES sucursales
+            );
+            CREATE INDEX terminales_sede ON sucursal_terminales (tenant_id, sede_id);
+            CREATE TABLE sucursal_turnos (
+                turno_id BIGINT PRIMARY KEY REFERENCES cajas, tenant_id UUID NOT NULL,
+                sede_id BIGINT NOT NULL, estacion_id BIGINT NOT NULL,
+                FOREIGN KEY (tenant_id, sede_id, estacion_id) REFERENCES sucursal_estaciones (tenant_id, sede_id, estacion_id)
+            );
+            CREATE INDEX turnos_sede ON sucursal_turnos (tenant_id, sede_id, estacion_id);
+            CREATE TABLE sucursal_origenes (
+                tenant_id UUID NOT NULL, sede_id BIGINT NOT NULL, entidad TEXT NOT NULL, clave TEXT NOT NULL,
+                PRIMARY KEY (entidad, clave), FOREIGN KEY (tenant_id, sede_id) REFERENCES sucursales
+            );
+            CREATE INDEX origenes_sede ON sucursal_origenes (tenant_id, sede_id, entidad);
+        `);
+        await client.query(`INSERT INTO sucursal_corte (tenant_id, version, evidencia, responsable, declaracion)
+            VALUES ($1,1,$2,$3,$4)`, [tenantId, evidencia, responsable, acta]);
+        await client.query(`INSERT INTO sucursales (tenant_id, codigo, nombre, principal)
+            VALUES ($1, 'PRINCIPAL', 'Principal', true)`, [tenantId]);
+        await client.query(`INSERT INTO sucursal_accesos (tenant_id, sede_id, usuario_id)
+            SELECT $1, 1, unnest($2::bigint[])`, [tenantId, usuarios]);
+        await client.query(`
+            INSERT INTO cajas_fisicas (nombre) SELECT 'Principal' WHERE NOT EXISTS (SELECT FROM cajas_fisicas);
+            INSERT INTO sucursal_estaciones SELECT tenant_id, 1, id FROM sucursal_corte CROSS JOIN cajas_fisicas;
+            INSERT INTO sucursal_terminales SELECT tenant_id, 1, id FROM dispositivos_pos;
+            INSERT INTO sucursal_turnos SELECT id, tenant_id, 1, caja_fisica_id FROM sucursal_corte CROSS JOIN cajas;
+
+            CREATE FUNCTION fijar_sede_turno() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                INSERT INTO sucursal_turnos
+                    SELECT NEW.id, e.tenant_id, e.sede_id, e.estacion_id FROM sucursal_estaciones e
+                    JOIN sucursales s ON s.tenant_id = e.tenant_id AND s.id = e.sede_id AND s.activa
+                    JOIN sucursal_accesos a ON a.tenant_id = e.tenant_id AND a.sede_id = e.sede_id
+                    WHERE e.estacion_id = NEW.caja_fisica_id AND a.usuario_id = NEW.usuario_id AND a.activo;
+                IF NOT FOUND THEN RAISE EXCEPTION 'Turno sin sede autorizada'; END IF;
+                RETURN NEW;
+            END $$;
+            CREATE TRIGGER sede_turno AFTER INSERT ON cajas FOR EACH ROW EXECUTE FUNCTION fijar_sede_turno();
+
+            CREATE FUNCTION invalidar_accesos() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                UPDATE sucursal_accesos SET activo = false, vigencia = gen_random_uuid(), consolidar = false
+                    WHERE tenant_id = OLD.tenant_id AND usuario_id = OLD.id;
+                RETURN NEW;
+            END $$;
+            CREATE TRIGGER baja_accesos AFTER UPDATE OF activo, rol ON usuarios FOR EACH ROW
+                WHEN (NEW.activo = 0 OR NEW.rol <> OLD.rol) EXECUTE FUNCTION invalidar_accesos();
+
+            CREATE FUNCTION fijar_origen_unico() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                IF EXISTS (SELECT FROM sucursales WHERE NOT principal) THEN
+                    RAISE EXCEPTION 'Operación pendiente de aislamiento por sede';
+                END IF;
+                INSERT INTO sucursal_origenes SELECT tenant_id, id, TG_TABLE_NAME, to_jsonb(NEW)->>TG_ARGV[0]
+                    FROM sucursales WHERE principal;
+                RETURN NEW;
+            END $$;
+        `);
+        // Los hechos dependientes heredan la atribución de su raíz. Nunca copiar el saldo ni el CPP.
+        for (const [tabla, clave] of Object.entries({
+            insumos: 'id', movimientos_insumos: 'id', mesas: 'id', pedidos_retiro: 'referencia',
+            ordenes_compra: 'referencia', conteos: 'id', elaboraciones: 'clave', avisos: 'id'
+        })) {
+            await client.query(`INSERT INTO sucursal_origenes
+                SELECT $1, 1, $2, ${clave}::text FROM ${tabla}`, [tenantId, tabla]);
+            await client.query(`CREATE TRIGGER sede_origen AFTER INSERT ON ${tabla}
+                FOR EACH ROW EXECUTE FUNCTION fijar_origen_unico('${clave}')`);
+        }
+        for (const tabla of ['sucursal_corte', 'sucursal_estaciones', 'sucursal_terminales', 'sucursal_turnos', 'sucursal_origenes']) {
+            await client.query(`CREATE TRIGGER origen_inmutable BEFORE UPDATE OR DELETE OR TRUNCATE
+                ON ${tabla} FOR EACH STATEMENT EXECUTE FUNCTION proteger_eventos_auditoria()`);
+        }
+        return operacion ? instalarOperacion(client, tenantId) : 1;
+    });
+}
+
+// 18.06 es un segundo paso optativo del mismo ensayo. Conserva el acta v1.
+// Solo el instalador anterior comprueba el destino, el registro y todas las versiones.
+async function instalarOperacion(client, tenantId) {
+    await client.query("SELECT pg_advisory_xact_lock(hashtextextended('cupos:' || $1, 0))", [tenantId]);
+    if ((await client.query("SELECT to_regclass('sucursal_operacion') IS NOT NULL AS lista")).rows[0].lista) {
+        const { rowCount } = await client.query(`SELECT FROM sucursal_operacion
+            WHERE tenant_id = $1 AND version = 2 AND to_regclass('operacion.saldos') IS NOT NULL`, [tenantId]);
+        if (!rowCount) throw new Error('Extensión de operación incompatible.');
+        return 2;
+    }
+    await client.query(`LOCK TABLE sucursales, insumos, productos, movimientos, movimientos_insumos,
+        cajas, mesas, conteos, correos_cierre, envios_diarios, solicitudes_fiscales IN SHARE ROW EXCLUSIVE MODE`);
+    const pendientes = await client.query(`
+        SELECT FROM correos_cierre WHERE enviado_en IS NULL
+        UNION ALL SELECT FROM envios_diarios WHERE estado NOT IN ('enviado','cancelado')
+        UNION ALL SELECT FROM solicitudes_fiscales WHERE estado IN ('pendiente','incierta')
+        UNION ALL SELECT FROM cajas c LEFT JOIN sucursal_turnos t ON t.turno_id = c.id
+            WHERE t.tenant_id IS DISTINCT FROM $1 OR t.estacion_id IS DISTINCT FROM c.caja_fisica_id
+        UNION ALL SELECT FROM movimientos_insumos k
+            LEFT JOIN sucursal_origenes o ON o.entidad = 'movimientos_insumos' AND o.clave = k.id::text
+            LEFT JOIN movimientos m ON m.id = k.movimiento_id
+            LEFT JOIN sucursal_turnos t ON t.turno_id = m.caja_id
+            WHERE o.sede_id IS DISTINCT FROM 1 OR (k.movimiento_id IS NOT NULL AND t.sede_id IS DISTINCT FROM 1)
+        UNION ALL SELECT FROM insumos i WHERE i.stock_actual::text::numeric IS DISTINCT FROM
+            COALESCE((SELECT sum(CASE WHEN tipo IN ('consumo_venta','merma') THEN -abs(cantidad::text::numeric)
+                ELSE cantidad::text::numeric END) FROM movimientos_insumos WHERE insumo_id = i.id AND tipo <> 'ajuste_offline'), 0)
+            OR i.stock_actual IS DISTINCT FROM COALESCE((SELECT stock_resultante FROM movimientos_insumos
+                WHERE insumo_id = i.id AND tipo <> 'ajuste_offline' ORDER BY id DESC LIMIT 1), 0)
+        LIMIT 1`, [tenantId]);
+    if (pendientes.rowCount) throw new Error('Operación pendiente de conciliación por sede.');
+    await client.query(`
+        CREATE SCHEMA operacion;
+        CREATE TABLE sucursal_operacion (
+            tenant_id uuid PRIMARY KEY REFERENCES sucursal_corte, version integer NOT NULL CHECK (version = 2),
+            aplicado_en timestamptz NOT NULL DEFAULT clock_timestamp()
+        );
+        INSERT INTO sucursal_operacion SELECT tenant_id, 2 FROM sucursal_corte;
+        CREATE TRIGGER operacion_inmutable BEFORE UPDATE OR DELETE OR TRUNCATE ON sucursal_operacion
+            FOR EACH STATEMENT EXECUTE FUNCTION proteger_eventos_auditoria();
+
+        -- Sin una sesión validada dentro de la misma transacción las vistas no devuelven filas.
+        CREATE FUNCTION operacion.sede() RETURNS bigint LANGUAGE sql STABLE AS $$
+            SELECT NULLIF(current_setting('app.sede_id', true), '')::bigint
+        $$;
+        ALTER TABLE insumos SET SCHEMA operacion;
+        ALTER TABLE productos SET SCHEMA operacion;
+        CREATE TABLE operacion.saldos (
+            tenant_id uuid NOT NULL, sede_id bigint NOT NULL, insumo_id bigint NOT NULL REFERENCES operacion.insumos,
+            stock_actual numeric NOT NULL CHECK (stock_actual = round(stock_actual, 4)),
+            costo_por_unidad numeric NOT NULL CHECK (costo_por_unidad = round(costo_por_unidad, 6)),
+            stock_seguridad double precision, tiempo_entrega_dias integer, fecha_vencimiento text,
+            PRIMARY KEY (tenant_id, sede_id, insumo_id),
+            FOREIGN KEY (tenant_id, sede_id) REFERENCES sucursales
+        );
+        CREATE INDEX saldos_insumo ON operacion.saldos (insumo_id, sede_id);
+        CREATE TABLE operacion.promociones (
+            tenant_id uuid NOT NULL, sede_id bigint NOT NULL, producto_id bigint NOT NULL REFERENCES operacion.productos,
+            limite_unidades_restante double precision,
+            PRIMARY KEY (tenant_id, sede_id, producto_id),
+            FOREIGN KEY (tenant_id, sede_id) REFERENCES sucursales
+        );
+        CREATE INDEX promociones_producto ON operacion.promociones (producto_id, sede_id);
+        CREATE FUNCTION operacion.inicializar(s sucursales) RETURNS void LANGUAGE plpgsql AS $$
+        BEGIN
+            INSERT INTO operacion.saldos
+            SELECT s.tenant_id, s.id, i.id, CASE WHEN s.principal THEN i.stock_actual::text::numeric ELSE 0 END,
+                   CASE WHEN s.principal THEN i.costo_por_unidad ELSE 0 END,
+                   CASE WHEN s.principal THEN i.stock_seguridad ELSE 0 END,
+                   CASE WHEN s.principal THEN i.tiempo_entrega_dias ELSE 1 END,
+                   CASE WHEN s.principal THEN i.fecha_vencimiento END
+            FROM operacion.insumos i;
+            INSERT INTO operacion.promociones
+            SELECT s.tenant_id, s.id, p.id, CASE WHEN s.principal THEN p.limite_unidades_restante
+                WHEN p.limite_maximo_activo = 1 THEN 0 END FROM operacion.productos p;
+        END $$;
+        SELECT operacion.inicializar(s) FROM sucursales s;
+        CREATE FUNCTION operacion.abrir_sede() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            PERFORM operacion.inicializar(NEW);
+            RETURN NEW;
+        END $$;
+        CREATE TRIGGER saldos_iniciales AFTER INSERT ON sucursales FOR EACH ROW EXECUTE FUNCTION operacion.abrir_sede();
+        -- El catálogo de origen es evidencia inmutable del corte. No participa en sumas ni actualizaciones.
+        CREATE TRIGGER insumos_corte BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON operacion.insumos
+            FOR EACH STATEMENT EXECUTE FUNCTION proteger_eventos_auditoria();
+        CREATE TRIGGER productos_corte BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE ON operacion.productos
+            FOR EACH STATEMENT EXECUTE FUNCTION proteger_eventos_auditoria();
+        CREATE VIEW insumos AS SELECT b.insumo_id AS id,
+            (SELECT nombre FROM operacion.insumos WHERE id=b.insumo_id) AS nombre,
+            (SELECT unidad_medida FROM operacion.insumos WHERE id=b.insumo_id) AS unidad_medida,
+            (SELECT activo FROM operacion.insumos WHERE id=b.insumo_id) AS activo,
+            b.stock_actual, b.costo_por_unidad, b.stock_seguridad, b.tiempo_entrega_dias, b.fecha_vencimiento
+            FROM operacion.saldos b WHERE b.sede_id=operacion.sede() WITH LOCAL CHECK OPTION;
+    `);
+    // Las columnas comunes son de solo lectura. El costo de recetas y combos se
+    // calcula al cotizar, con los CPP de la vista anterior y el dominio de consumo.
+    const comunes = ['nombre', 'precio', 'categoria', 'tipo_inventario', 'activo', 'unidad_medida',
+        'limite_maximo_activo', 'limite_unidades_total', 'fecha_inicio_vigencia', 'fecha_fin_vigencia'];
+    const columnas = comunes.map(c => `(SELECT ${c} FROM operacion.productos WHERE id=b.producto_id) AS ${c}`);
+    await client.query(`CREATE VIEW productos AS SELECT b.producto_id AS id, ${columnas.join(', ')},
+        (SELECT costo FROM operacion.productos WHERE id=b.producto_id AND tipo_inventario='libre') AS costo,
+        b.limite_unidades_restante FROM operacion.promociones b WHERE b.sede_id=operacion.sede() WITH LOCAL CHECK OPTION`);
+    await instalarOrigenesOperacion(client);
+    return 2;
+}
+
+async function instalarOrigenesOperacion(client) {
+    // SET SCHEMA conserva claves, secuencias, referencias y disparadores de la historia.
+    // Las vistas actualizables aplican el alcance antes de los agregados, bloqueos y LIMIT.
+    await client.query(`
+        CREATE OR REPLACE FUNCTION fijar_origen_unico() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            IF TG_TABLE_NAME IN ('conteos','mesas') AND
+                (to_jsonb(NEW)->>'sede_id')::bigint IS DISTINCT FROM operacion.sede() THEN
+                RAISE EXCEPTION 'Origen incompatible';
+            END IF;
+            INSERT INTO sucursal_origenes SELECT tenant_id, id, TG_TABLE_NAME, to_jsonb(NEW)->>TG_ARGV[0]
+                FROM sucursales WHERE id = operacion.sede() AND activa;
+            IF NOT FOUND THEN RAISE EXCEPTION 'Falta el origen de la operación'; END IF;
+            RETURN NEW;
+        END $$;
+        ALTER TABLE movimientos SET SCHEMA operacion;
+        CREATE VIEW movimientos AS SELECT * FROM operacion.movimientos
+            WHERE caja_id IN (SELECT turno_id FROM sucursal_turnos WHERE sede_id = operacion.sede())
+            WITH LOCAL CHECK OPTION;
+        CREATE TABLE operacion.cobros (
+            movimiento_id bigint PRIMARY KEY REFERENCES operacion.movimientos,
+            huella text NOT NULL, terminal_id bigint REFERENCES dispositivos_pos,
+            apertura_origen integer NOT NULL, apertura_registro integer NOT NULL
+        );
+        CREATE TRIGGER cobros_inmutables BEFORE UPDATE OR DELETE OR TRUNCATE ON operacion.cobros
+            FOR EACH STATEMENT EXECUTE FUNCTION proteger_eventos_auditoria();
+        -- Solo se admiten cobros offline identificados por el responsable del corte.
+        CREATE TABLE operacion.pendientes (
+            clave uuid PRIMARY KEY, turno_id bigint NOT NULL REFERENCES sucursal_turnos,
+            usuario_id bigint NOT NULL REFERENCES usuarios, terminal_id bigint REFERENCES dispositivos_pos,
+            apertura integer NOT NULL, huella text NOT NULL, responsable_id bigint NOT NULL REFERENCES usuarios,
+            declarado_en timestamptz NOT NULL DEFAULT clock_timestamp()
+        );
+        CREATE INDEX pendientes_turno ON operacion.pendientes(turno_id);
+        CREATE TRIGGER pendientes_inmutables BEFORE UPDATE OR DELETE OR TRUNCATE ON operacion.pendientes
+            FOR EACH STATEMENT EXECUTE FUNCTION proteger_eventos_auditoria();
+    `);
+    // Las raíces sin turno adquieren el vínculo en su AFTER INSERT. Una fila
+    // nueva aún no es visible al evaluar el CHECK OPTION de esa misma vista.
+    for (const [tabla, clave] of Object.entries({
+        movimientos_insumos: 'id', mesas: 'id', pedidos_retiro: 'referencia',
+        ordenes_compra: 'referencia', conteos: 'id', elaboraciones: 'clave'
+    })) {
+        const huerfanas = await client.query(`SELECT FROM ${tabla} r WHERE NOT EXISTS (
+            SELECT FROM sucursal_origenes o WHERE o.entidad=$1 AND o.clave=r.${clave}::text AND o.sede_id=1
+        ) LIMIT 1`, [tabla]);
+        if (huerfanas.rowCount) throw new Error('Origen pendiente de conciliación.');
+        await client.query(`ALTER TABLE ${tabla} SET SCHEMA operacion`);
+        // Solo las dos claves únicas locales necesitan materializar la sede.
+        // El control anterior acredita la principal para cada fila histórica.
+        const local = ['conteos', 'mesas'].includes(tabla) ? 'r.sede_id=operacion.sede() AND' : '';
+        if (local) await client.query(`
+            ALTER TABLE operacion.${tabla} ADD COLUMN sede_id bigint NOT NULL DEFAULT 1;
+            ALTER TABLE operacion.${tabla} ALTER COLUMN sede_id SET DEFAULT operacion.sede();
+            CREATE TRIGGER proteger_sede BEFORE UPDATE OF sede_id, id ON operacion.${tabla}
+                FOR EACH STATEMENT EXECUTE FUNCTION proteger_eventos_auditoria();
+        `);
+        await client.query(`
+            CREATE VIEW ${tabla} AS SELECT * FROM operacion.${tabla} r WHERE ${local} EXISTS (
+                SELECT FROM sucursal_origenes o WHERE o.sede_id=operacion.sede()
+                    AND o.entidad='${tabla}' AND o.clave=r.${clave}::text
+            );
+        `);
+    }
+    await client.query(`
+        ALTER TABLE operacion.conteos ADD FOREIGN KEY (tenant_id, sede_id) REFERENCES sucursales;
+        CREATE UNIQUE INDEX conteos_abierto_por_sede ON operacion.conteos (tenant_id, sede_id) WHERE estado='abierto';
+        CREATE UNIQUE INDEX mesas_numero_por_sede ON operacion.mesas (sede_id, lower(zona), numero);
+        DROP INDEX operacion.conteos_abierto_idx, operacion.mesas_zona_numero_uq;
+
+        CREATE FUNCTION operacion.validar_kardex() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+            IF NOT EXISTS (SELECT FROM insumos WHERE id=NEW.insumo_id)
+                OR (NEW.movimiento_id IS NOT NULL AND NOT EXISTS (SELECT FROM movimientos WHERE id=NEW.movimiento_id))
+                OR (NEW.movimiento_origen_id IS NOT NULL AND NOT EXISTS (
+                    SELECT FROM movimientos_insumos WHERE id=NEW.movimiento_origen_id)) THEN
+                RAISE EXCEPTION 'Origen de inventario incompatible';
+            END IF;
+            RETURN NEW;
+        END $$;
+        CREATE TRIGGER validar_kardex BEFORE INSERT ON operacion.movimientos_insumos
+            FOR EACH ROW EXECUTE FUNCTION operacion.validar_kardex();
+        CREATE TRIGGER kardex_inmutable BEFORE UPDATE OR DELETE OR TRUNCATE ON operacion.movimientos_insumos
+            FOR EACH STATEMENT EXECUTE FUNCTION proteger_eventos_auditoria();
+    `);
+    const delTurno = 'caja_id IN (SELECT turno_id FROM sucursal_turnos WHERE sede_id=operacion.sede())';
+    const delMovimiento = 'movimiento_id IN (SELECT id FROM movimientos)';
+    const delDetalle = 'detalle_movimiento_id IN (SELECT id FROM detalle_movimientos)';
+    const deVenta = 'venta_id IN (SELECT id FROM movimientos)';
+    const deCuenta = 'cuenta_id IN (SELECT id FROM cuentas_mesa)';
+    const deOrden = 'orden IN (SELECT referencia FROM ordenes_compra)';
+    const deConteo = 'sesion IN (SELECT id FROM conteos)';
+    const vistas = {
+        movimientos_pagos: delMovimiento + ' AND (pago_origen_id IS NULL OR pago_origen_id IN (SELECT id FROM operacion.movimientos_pagos WHERE ' + delMovimiento + '))',
+        detalle_movimientos: delMovimiento,
+        detalle_movimientos_modificadores: delDetalle, detalle_movimientos_combos: delDetalle,
+        devoluciones: delMovimiento + ' AND ' + deVenta,
+        devoluciones_detalle: delMovimiento + ' AND detalle_id IN (SELECT id FROM detalle_movimientos)',
+        propinas: deVenta, operaciones_propina: deVenta,
+        autorizaciones_descuento: delTurno + ' AND (movimiento_id IS NULL OR ' + delMovimiento + ')',
+        cuentas_mesa: delTurno + ' AND mesa_id IN (SELECT id FROM mesas) AND (venta_id IS NULL OR ' + deVenta + ')',
+        divisiones_mesa: deCuenta, cobros_division_mesa: deCuenta + ' AND ' + delMovimiento,
+        operaciones_retiro: 'referencia IN (SELECT referencia FROM pedidos_retiro)',
+        ordenes_compra_lineas: deOrden,
+        ordenes_compra_recepciones: deOrden + ' AND compra_id IN (SELECT id FROM movimientos_insumos)',
+        conteos_lineas: deConteo, conteos_operaciones: deConteo,
+        solicitudes_fiscales: delMovimiento
+    };
+    for (const [tabla, filtro] of Object.entries(vistas)) {
+        await client.query(`ALTER TABLE ${tabla} SET SCHEMA operacion;
+            CREATE VIEW ${tabla} AS SELECT * FROM operacion.${tabla} WHERE ${filtro} WITH LOCAL CHECK OPTION`);
+    }
+    // Historial reservado. Ni los procesos sin sesión ni las lecturas locales
+    // pueden reservar trabajos, emitir o modificar episodios de otro alcance.
+    for (const tabla of ['metas_venta',
+        'avisos', 'avisos_lecturas', 'correos_cierre', 'programacion_diario',
+        'reportes_diarios', 'envios_diarios', 'adjuntos_compra', 'intentos_fiscales', 'ajustes_fiscales']) {
+        await client.query(`ALTER TABLE ${tabla} SET SCHEMA operacion;
+            CREATE VIEW ${tabla} AS SELECT * FROM operacion.${tabla} WHERE false WITH LOCAL CHECK OPTION`);
+    }
+    await client.query(`CREATE TRIGGER solicitudes_bloqueadas BEFORE INSERT OR UPDATE OR DELETE OR TRUNCATE
+        ON operacion.solicitudes_fiscales FOR EACH STATEMENT EXECUTE FUNCTION proteger_eventos_auditoria()`);
 }
 
 async function ejecutarSecuencia(pool, secuencia, inicializar) {
@@ -1519,9 +2145,15 @@ async function ejecutarMigracionesTenantRegistrado(tenant) {
 }
 
 if (require.main === module) {
-    ejecutarMigracionesTenant()
+    const invitaciones = process.argv.includes('--invitaciones');
+    const ejecutar = async () => invitaciones
+        ? instalarInvitacionesEnPool(obtenerPool(process.env.TENANT_DATABASE_URL, { max: 2 }))
+        : ejecutarMigracionesTenant();
+    ejecutar()
         .finally(cerrarPoolsPostgres)
-        .then((version) => console.log(`Migraciones del tenant completadas (versión ${version}).`))
+        .then((version) => console.log(invitaciones
+            ? 'Extensión de invitaciones instalada.'
+            : `Migraciones del tenant completadas (versión ${version}).`))
         .catch(() => {
             console.error('No se pudieron completar las migraciones del tenant.');
             process.exitCode = 1;
@@ -1531,13 +2163,15 @@ if (require.main === module) {
 module.exports = {
     ejecutarMigracionesTenant,
     ejecutarMigracionesTenantRegistrado,
-    ejecutarMigracionesEnPool
+    ejecutarMigracionesEnPool,
+    instalarSucursalesEnPool,
+    instalarInvitacionesEnPool
 };
 
 // Solo los fixtures pueden iniciar un historial parcial. El CLI siempre aplica la secuencia completa.
 if (require.main !== module && process.env.NODE_ENV !== 'production' && process.env.POSTGRES_TEST_URL) {
     module.exports.crearEsquemaDePrueba = async (pool, version) => {
-        if (![7, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23].includes(version)) throw new Error('Versión de prueba no admitida.');
+        if (![7, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28].includes(version)) throw new Error('Versión de prueba no admitida.');
         const { rows: [destino] } = await pool.query(`
             SELECT current_database() AS base,
                    EXISTS (SELECT 1 FROM pg_tables WHERE schemaname = 'public') AS tiene_tablas

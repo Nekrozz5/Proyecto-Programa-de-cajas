@@ -18,7 +18,10 @@ module.exports = defineConfig({
   projects: [
     {
       name: 'chromium',
-      use: { ...devices['Desktop Chrome'] },
+      use: {
+        ...devices['Desktop Chrome'],
+        launchOptions: { args: ['--host-resolver-rules=MAP ajeno.test 127.0.0.1, MAP *.localhost.ajeno.test 127.0.0.1'] },
+      },
     },
   ],
 });

@@ -44,6 +44,19 @@ function motivoSecretoSesionInvalido(valor) {
     return null;
 }
 
+// Carga perezosa. Un panel sin configurar no impide operar al POS.
+function clavesPlataforma(env = process.env) {
+    const claves = [env.PANEL_SESSION_KEY, env.PANEL_TOTP_KEY_V1];
+    const otras = [env.SESSION_SECRET, env.PANEL_PROXY_SECRET, env.SMTP_ENCRYPTION_KEY,
+        env.NEXT_SERVER_ACTIONS_ENCRYPTION_KEY, env.DEVELOPER_PASSWORD];
+    if (claves.some(k => !/^[a-f0-9]{64}$/.test(k) || /^(.{1,8})\1+$/.test(k)
+        || otras.some(v => v?.trim().toLowerCase() === k || v?.trim() === Buffer.from(k, 'hex').toString('base64')))
+        || claves[0] === claves[1]) {
+        throw errorConfiguracion('Se requieren claves independientes de plataforma.');
+    }
+    return { sesion: Buffer.from(claves[0], 'hex'), factor: Buffer.from(claves[1], 'hex') };
+}
+
 // En producción lanza si SESSION_SECRET no es apto. Devuelve el secreto validado.
 function exigirSecretoSesionProduccion() {
     const motivo = motivoSecretoSesionInvalido(process.env.SESSION_SECRET);
@@ -107,6 +120,7 @@ function validarOAbortarArranque() {
 }
 
 module.exports = {
+    clavesPlataforma,
     esProduccion,
     contieneMarcadorEjemplo,
     motivoSecretoSesionInvalido,
