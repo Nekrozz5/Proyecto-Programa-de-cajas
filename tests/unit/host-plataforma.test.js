@@ -109,3 +109,33 @@ test('T09–T10 · segmentos completos de la plataforma', () => {
         assert.equal(esRutaPlataforma(ruta), false);
     }
 });
+
+test('HTTPS de negocio conserva el origen público cuando Next completa el puerto del contenedor', () => {
+    const host = 'cafeteria.admicash.com';
+    const origen = 'https://' + host;
+    const cabeceras = {
+        'x-forwarded-host': host, 'x-forwarded-proto': 'https', 'x-forwarded-port': produccion.PORT
+    };
+    for (const puerto of ['443', produccion.PORT]) {
+        const negocio = entrada(host, { ...cabeceras, 'x-forwarded-port': puerto }, produccion);
+        assert.equal(negocio.slug, 'cafeteria');
+        assert.equal(negocio.origen, origen);
+        assert.equal(negocio.perfilHost.puerto, '443');
+        exigirOrigen({ method: 'GET', headers: new Headers() }, negocio);
+        exigirOrigen({ method: 'POST', headers: new Headers({ origin: origen }) }, negocio);
+        for (const origin of [origen + ':3000', 'https://otro.admicash.com']) {
+            assert.throws(() => exigirOrigen({ method: 'POST', headers: new Headers({ origin }) }, negocio),
+                { status: 403 });
+        }
+    }
+    for (const puerto of ['80', '3001', '3000, 443', '03000']) {
+        assert.throws(() => entrada(host, { ...cabeceras, 'x-forwarded-port': puerto }, produccion), { status: 400 });
+    }
+    assert.throws(() => entrada(host + ':3000', cabeceras, produccion), { status: 400 });
+    assert.throws(() => entrada(host, { ...cabeceras, 'x-forwarded-host': host + ':3000' }, produccion), { status: 400 });
+    assert.throws(() => entrada(host, cabeceras, { ...produccion, PORT: '4000' }), { status: 400 });
+    assert.throws(() => entrada(host, cabeceras, { ...produccion, TRUST_PROXY: 'false' }));
+    assert.throws(() => entrada(host, { ...cabeceras, 'x-forwarded-proto': 'http' }, produccion));
+    assert.throws(() => entrada('panel.admicash.com', { ...ingreso, 'x-forwarded-port': produccion.PORT },
+        produccion), { status: 400 });
+});

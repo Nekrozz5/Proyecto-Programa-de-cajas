@@ -43,12 +43,18 @@ function clasificarHost(headers, env = process.env) {
     const { slug, host } = autoridad(headers.get('host'), perfilHost);
     const reenviado = headers.get('x-forwarded-host');
     const puerto = headers.get('x-forwarded-port');
+    const proto = headers.get('x-forwarded-proto');
+    const panel = slug === SLUG_PANEL;
+    // Si el túnel omite X-Forwarded-Port, Next lo completa con PORT.
+    // Solo se admite como dato de transporte. Host y Origin siguen usando HTTPS público.
+    const puertoInterno = !panel && env.NODE_ENV === 'production' && perfilHost.protocolo === 'https'
+        && env.TRUST_PROXY === 'true' && proto === 'https' && puerto === env.PORT
+        && /^[1-9]\d{0,4}$/.test(puerto) && Number(puerto) <= 65535;
     if (headers.has('forwarded')
         || (reenviado !== null && autoridad(reenviado, perfilHost).host !== host)
-        || (puerto !== null && puerto !== perfilHost.puerto)) {
+        || (puerto !== null && puerto !== perfilHost.puerto && !puertoInterno)) {
         throw new ErrorEntrada(400);
     }
-    const panel = slug === SLUG_PANEL;
     const origen = `${perfilHost.protocolo}://${host}`;
     if (panel) {
         if (env.PANEL_HABILITADO !== 'true' || perfilHost.sufijo === 'pos.test') throw new ErrorEntrada(404);
@@ -66,7 +72,6 @@ function clasificarHost(headers, env = process.env) {
             }
         }
     }
-    const proto = headers.get('x-forwarded-proto');
     if (proto !== null && proto !== perfilHost.protocolo) throw new ErrorEntrada(403);
     if (perfilHost.protocolo === 'https' && (env.TRUST_PROXY !== 'true' || proto !== 'https')) {
         throw new ErrorEntrada(403);
