@@ -62,10 +62,48 @@ En AWS dev, el respaldo usa una conexión de mantenimiento de RDS inyectada
 solo en esa tarea, después de confirmar que la URL de aplicación apunta a la
 misma base. Esto permite respaldar tablas cuyo permiso de lectura falta en un
 rol operativo; el servicio web no recibe esas credenciales.
-La auditoría de operaciones sobre esos objetos se prepara en el stack separado
+
+### Imagen y permisos del ensayo de recuperación
+
+Con la aplicación en `v3.13.3` se mantiene el restaurador publicado
+`restore-3.13.3-1bf13a491f4e` mientras no se seleccione otra imagen.
+La candidata `restore-3.13.3-r2` se probó solo en local. En WSL, ejecuta
+`bash deploy/push-ecr.sh --prepare-restore` con la base local v3.13.3.
+Comprueba su identificador, construye únicamente los cambios de mantenimiento,
+compara las seis fuentes con su SHA-256 dentro del contenedor y carga los
+módulos. Conserva el digest ensayado y compara el publicado antes de usarlo.
+
+Una intervención autorizada en destino debe publicar la candidata mediante
+`bash deploy/push-ecr.sh restore-3.13.3-r2` y revisar el plan de CloudFormation
+con `RECOVERY_IMAGE_TAG=restore-3.13.3-r2` (contexto CDK `recoveryImageTag`).
+La selección sustituye las definiciones de respaldo, restauración y migración
+y añade una tarea puntual de control con rol propio. Verifica que la web, RDS,
+los secretos y las rutas de red se mantengan. Conserva esa selección en los
+despliegues posteriores mientras se necesite la tarea central. Al cambiar de
+versión comprueba los validadores y selecciona la nueva imagen de mantenimiento.
+Quitar la selección retira la tarea central del plan. Para revertir, revisa
+el plan con la plantilla anterior y comprueba que las herramientas aún puedan
+leer las copias nuevas. No borres la imagen compatible durante la transición.
+
+El contexto CDK `restorePair` se configura con `RESTORE_PAIR=actual` por
+defecto. Habilita los dos sentidos entre `cafeteria` y `tresaromas`.
+Para un entorno histórico, `RESTORE_PAIR=historica` selecciona la pareja de
+`cafeteria` y `verificacion-rds` con sus referencias anteriores. Sustituye
+`RESTORE_PROBE_SECRET_NAME` por esta selección cerrada. El cambio de pareja
+requiere revisar la política y desplegarla con autorización. Pasar `--probe`
+solo elige la sonda de una ejecución, sin conceder permisos. Consulta el
+[ensayo aislado](RESPALDOS_S3.md#ensayo-aislado-de-restauración) antes de usar
+`backup-restore`. Evita `up` para actualizar solo el restaurador, ya que
+también reconcilia la aplicación.
+
+### Auditoría de respaldos
+
+La auditoría de operaciones sobre los respaldos se prepara en el stack separado
 `ProgramaCajasBackupAuditDev`. `backup-audit synth` sintetiza solo ese stack;
 `backup-audit diff` compara contra AWS sin crear un change set. Consulta el
 [alcance, costo y procedimiento de verificación](RESPALDOS_S3.md#auditoría-de-objetos).
+
+### Servicio web y migraciones
 
 Si ECS está pausado con cero tareas, `up` arranca RDS y reanuda el servicio.
 El ALB conserva su costo mientras siga provisionado. Con el túnel validado,
@@ -103,6 +141,11 @@ comprobaciones y recuperación.
 
 Consulta el [registro de verificación de RDS y ECS](EVIDENCIA_RDS_ECS_DEV.md)
 para ver las pruebas por tenant y los datos de reversión.
+
+El respaldo automático de `migrate` corresponde al esquema **previo**.
+Para ensayar la nueva versión tras una migración, confirma el historial y
+genera otro respaldo autorizado. Registra los [datos del corte](RESPALDOS_S3.md#ensayo-aislado-de-restauración)
+de ambos archivos por separado.
 
 ## Costos aproximados
 

@@ -22,9 +22,7 @@ import {
     obtenerSiguienteNumeroFactura
 } from '../../../server/queries';
 import {
-    NOMBRE_COOKIE_SESION,
     obtenerUsuarioSesion,
-    limpiarCookieSesion,
     crearTokenSesion,
     verificarTokenSesion,
     tokenRequiereRenovacion,
@@ -59,7 +57,9 @@ export async function GET(request) {
         if (!usuarioSesion) {
             await verificarLimitePublicoIp(obtenerIpCliente(request));
             const usuarios = await obtenerCajerosParaLogin();
-            const respuestaSinSesion = NextResponse.json({
+            // Una cookie obsoleta permite volver al selector. El POST de
+            // ingreso la reemplaza sin intentar un cierre de sesión por GET.
+            return NextResponse.json({
                 usuarioSesion: null,
                 configuracionNegocio,
                 usuarios,
@@ -78,16 +78,6 @@ export async function GET(request) {
                 presentacionesStock: [],
                 prediccionInsumos: []
             }, { headers: HEADERS_SIN_CACHE });
-
-            // Si el cliente traía una cookie de sesión previa que ya fue invalidada (p. ej. por reinicio del servidor o expiración),
-            // limpiamos la cookie de inmediato en el navegador para no dejar sesiones residuales
-            const teniaCookie = request.cookies?.get?.(NOMBRE_COOKIE_SESION)
-                || (request.headers.get('cookie') && request.headers.get('cookie').includes(NOMBRE_COOKIE_SESION));
-            if (teniaCookie) {
-                limpiarCookieSesion(respuestaSinSesion, request);
-            }
-
-            return respuestaSinSesion;
         }
 
         const esAdmin = esRolAdministrativo(usuarioSesion.rol);

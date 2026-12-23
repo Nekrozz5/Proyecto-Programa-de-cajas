@@ -106,8 +106,9 @@ async function provisionarTenant(slug, opciones = {}) {
         await clientControl.query('BEGIN');
         try {
             const { rows: [encontrado] } = await clientControl.query(`
-                SELECT tenant_id, slug, database_name, database_secret_ref FROM control_tenants
+                SELECT tenant_id, slug, database_name, database_secret_ref, base_oid, generacion_acceso FROM control_tenants
                 WHERE slug = $1 AND estado IN ('activo', 'error')
+                  AND registro_oid = 'control_tenants'::regclass::oid
                 FOR UPDATE
             `, [slugNormalizado]);
             if (!encontrado) {

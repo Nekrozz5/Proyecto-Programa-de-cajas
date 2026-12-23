@@ -5,7 +5,7 @@ const path = require('path');
 const { obtenerUsuarioPorIdEnTenant, obtenerEstadoDispositivoParaSesion } = require('../repositories/auth.repo');
 const { resolverAcceso, denegar } = require('../repositories/sucursales.repo');
 const { conBloqueoCupos } = require('../repositories/cupos.repo');
-const { obtenerPoolTenant, obtenerTenantPorId } = require('../tenancy/tenant-registry');
+const { obtenerPoolTenant, obtenerTenantPorId, conexionTenant, identificarBase } = require('../tenancy/tenant-registry');
 const { ErrorEntrada, exigirEntradaNegocio } = require('../tenancy/host-plataforma');
 const {
     ejecutarConContextoTenant,
@@ -85,6 +85,17 @@ function revisionValida(revision) {
     return Number.isSafeInteger(revision) && revision >= 0;
 }
 
+// El dump lógico conserva las filas, pero no la identidad física de la base
+// ni de usuarios. La generación central cambia incluso al volver al origen.
+function vinculoSesion(base, tenant) {
+    if (!base?.usuarios_oid || !base.oid || !base.datname) {
+        throw new ErrorEntrada(503, 'Servicio no disponible.');
+    }
+    return crypto.createHash('sha256').update(JSON.stringify([
+        base.datname, base.oid, base.usuarios_oid, tenant?.generacion_acceso
+    ])).digest('hex');
+}
+
 async function crearTokenSesion(usuario, incorporacion = null) {
     const secreto = obtenerSecretoSesion();
     const rol = String(usuario.rol || 'user');
@@ -119,13 +130,14 @@ async function crearTokenSesion(usuario, incorporacion = null) {
 
     const contextoActual = obtenerContextoTenantActual();
     if (contextoActual && contextoActual.tenantId !== tenantId) throw denegar();
-    let pool = incorporacion?.pool ?? contextoActual?.client ?? contextoActual?.pool;
-    if (!pool) {
-        const tenant = await obtenerTenantPorId(tenantId);
-        if (tenant) pool = await obtenerPoolTenant(tenant);
-    }
+    const tenant = incorporacion ? null : await obtenerTenantPorId(tenantId);
+    if (!incorporacion && !tenant) throw new Error('No se puede crear una sesión sin acceso al tenant.');
+    const { pool, base } = incorporacion
+        ? { pool: incorporacion.pool, base: await identificarBase(incorporacion.pool) }
+        : await conexionTenant(tenant, contextoActual?.client ?? contextoActual?.pool);
+    payload.vinculo = vinculoSesion(base, tenant);
     if (rol === 'user') {
-        const activo = pool && await obtenerUsuarioPorIdEnTenant(pool, tenantId, payload.id);
+        const activo = await obtenerUsuarioPorIdEnTenant(pool, tenantId, payload.id);
         // Una baja entre la verificación de credenciales y la prueba de la
         // terminal tampoco debe conceder la revisión de un ingreso posterior.
         if (activo?.rol !== 'user' || !revisionValida(activo.revisionCajero) ||
@@ -134,7 +146,7 @@ async function crearTokenSesion(usuario, incorporacion = null) {
         }
         payload.revisionCajero = activo.revisionCajero;
     }
-    if (pool && !incorporacion) {
+    if (!incorporacion) {
         const sede = await resolverAcceso(pool, { ...payload, sedeId: usuario.sedeId }, { emision: true });
         if (sede) {
             payload.sedeId = sede.id;
@@ -146,9 +158,6 @@ async function crearTokenSesion(usuario, incorporacion = null) {
     // Las sesiones administrativas se registran en PostgreSQL para ser válidas detrás del balanceador.
     if (esAdminODev) {
         payload.sid = crypto.randomUUID();
-        if (!pool) {
-            throw new Error('No se puede crear una sesión administrativa sin acceso al tenant.');
-        }
         const expiraEn = new Date(Date.now() + ttlSegundos * 1000).toISOString();
         await pool.query(`
             INSERT INTO sesiones_admin (tenant_id, sesion_id, usuario_id, expira_en)
@@ -174,6 +183,7 @@ async function verificarFirmaSesion(token) {
         });
         if (!payload || !payload.id || !payload.tenantId || !UUID_TENANT.test(String(payload.tenantId))) return null;
 
+        if (typeof payload.vinculo !== 'string' || !/^[a-f0-9]{64}$/.test(payload.vinculo)) return null;
         if (payload.rol === 'user') {
             if (!revisionValida(payload.revisionCajero) ||
                 !Number.isSafeInteger(Number(payload.deviceId)) || Number(payload.deviceId) <= 0) return null;
@@ -195,14 +205,10 @@ async function verificarTokenSesion(token) {
     const contexto = obtenerContextoTenantActual();
     if (contexto && contexto.tenantId !== payload.tenantId) return null;
     try {
-        let pool = contexto?.client || contexto?.pool;
-        if (!pool) {
-            const tenant = contexto?.tenant || await obtenerTenantPorId(payload.tenantId);
-            if (!tenant) return null;
-            pool = await obtenerPoolTenant(tenant);
-            if (!pool) return null;
-        }
-        if (!await usuarioVigente(payload, pool, () => null)) return null;
+        const tenant = await obtenerTenantPorId(payload.tenantId);
+        if (!tenant) return null;
+        const { pool, base } = await conexionTenant(tenant, contexto?.client ?? contexto?.pool);
+        if (!await usuarioVigente(payload, pool, vinculoSesion(base, tenant), () => null)) return null;
         const sede = await resolverAcceso(pool, payload);
         return sede?.multisede ? null : payload;
     } catch {
@@ -233,6 +239,7 @@ async function verificarSesionIncorporacion(cookies, { tenantId, pool }, usuario
     const payload = await verificarFirmaSesion(token);
     return Boolean(payload?.alcance === ALCANCE_INCORPORACION && payload.rol === 'propietario'
         && payload.tenantId === tenantId && String(payload.id) === String(usuarioId)
+        && payload.vinculo === vinculoSesion(await identificarBase(pool), null)
         && await exigirSesionAdministrativaEnPool(payload, pool));
 }
 
@@ -331,7 +338,8 @@ async function obtenerUsuarioSesion(request) {
 
 // Tras verificar la firma y el negocio, aplicar la misma vigencia a consultas,
 // acciones y verificaciones internas, también desde otros procesos.
-async function usuarioVigente(payload, pool, rechazar) {
+async function usuarioVigente(payload, pool, vinculo, rechazar) {
+    if (payload.vinculo !== vinculo) return rechazar('Vuelve a iniciar sesión.');
     const usuario = await obtenerUsuarioPorIdEnTenant(pool, payload.tenantId, Number(payload.id));
     if (!usuario) return rechazar('Usuario no encontrado o inactivo.');
     if (usuario.rol !== payload.rol ||
@@ -362,8 +370,8 @@ async function usuarioEnContexto(request, contexto, { accion = false, porSede = 
         return rechazar('Sesión inválida o expirada. Por favor, inicia sesión nuevamente.');
     }
 
-    const pool = await obtenerPoolTenant(contexto.tenant);
-    const usuarioActivo = await usuarioVigente(payload, pool, rechazar);
+    const { pool, base } = await conexionTenant(contexto.tenant);
+    const usuarioActivo = await usuarioVigente(payload, pool, vinculoSesion(base, contexto.tenant), rechazar);
     if (!usuarioActivo) return null;
 
     const sede = await resolverAcceso(pool, payload).catch(error => {
@@ -375,10 +383,8 @@ async function usuarioEnContexto(request, contexto, { accion = false, porSede = 
         if (accion) throw denegar();
         return null;
     }
-    if (sede && accion) {
-        contexto.pool = pool;
-        contexto.sesionSede = payload;
-    }
+    if (accion) contexto.pool = pool;
+    if (sede && accion) contexto.sesionSede = payload;
 
     return {
         id: usuarioActivo.id,

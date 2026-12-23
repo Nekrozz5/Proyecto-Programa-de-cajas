@@ -5,6 +5,7 @@ const { chmod, mkdir, mkdtemp, readdir, rename, rm, stat, unlink, writeFile } = 
 const { basename, resolve, join } = require('node:path');
 const { PutObjectCommand, S3Client } = require('@aws-sdk/client-s3');
 const { Client } = require('pg');
+const { copiarAlCorte } = require('./recovery-snapshot');
 const { obtenerPool, cerrarPoolsPostgres } = require('../database/postgres');
 const {
     listarTenantsParaMantenimiento, obtenerPoolTenant, obtenerTenantPorSlug, validarSlug
@@ -52,10 +53,10 @@ function redactarStderrPgDump(stderr, datosSensibles) {
     return Buffer.from(texto.trim()).subarray(0, 2048).toString('utf8');
 }
 
-function ejecutarPgDump(archivo, env, datosSensibles) {
+function ejecutarPgDump(archivo, env, datosSensibles, snapshot) {
     return new Promise((resolve, reject) => {
         const proceso = spawn(process.env.PG_DUMP_PATH || 'pg_dump', [
-            '--format=custom', '--no-password', '--file', archivo
+            '--format=custom', '--no-password', ...(snapshot ? ['--snapshot', snapshot] : []), '--file', archivo
         ], { env, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
         const partes = [];
         let bytes = 0;
@@ -86,8 +87,13 @@ async function podarRespaldos(directorio, prefijo, maximo) {
     for (const archivo of ordenados.slice(maximo)) await unlink(join(directorio, archivo));
 }
 
-async function subirRespaldoS3({ cliente, bucket, slug, archivo }) {
-    const key = `${validarSlug(slug)}/${basename(archivo)}`;
+async function subirRespaldoS3({ cliente, bucket, slug, archivo, metadata }) {
+    const control = slug === 'control_plane' && metadata?.version === 'control';
+    const prefijo = control ? slug : validarSlug(slug);
+    const nombre = basename(archivo);
+    const inicio = `caja-backup-${prefijo}-`;
+    // El marcador exige inventario en S3, sin alterar el orden cronológico de la retención local.
+    const key = `${prefijo}/${metadata && !control ? nombre.replace(inicio, inicio + 's1-') : nombre}`;
     let cuerpo;
     let respuesta;
     let checksum;
@@ -103,6 +109,7 @@ async function subirRespaldoS3({ cliente, bucket, slug, archivo }) {
             Key: key,
             Body: cuerpo,
             ContentLength: size,
+            ...(metadata && { Metadata: metadata }),
             ServerSideEncryption: 'AES256',
             ChecksumAlgorithm: 'SHA256',
             ChecksumSHA256: checksum
@@ -179,14 +186,17 @@ async function generarRespaldo(tenant, ejecucion) {
         }
         const { env, database, datosSensibles } = await prepararConexion(dumpUrl, temporal);
         if (database !== base.nombre) throw new ErrorBackup('La base de pg_dump no coincide con el registro del tenant.');
-        await ejecutarPgDump(archivo, env, datosSensibles);
+        const generar = snapshot => ejecutarPgDump(archivo, env, datosSensibles, snapshot);
+        const metadata = bucket ? await copiarAlCorte(obtenerPool(dumpUrl), false, generar) : undefined;
+        if (!bucket) await generar();
         if (!(await stat(archivo)).size) throw new ErrorBackup('pg_dump generó un archivo vacío.');
         await chmod(archivo, 0o600);
         generado = true;
         if (bucket) {
             const cliente = new S3Client({ region });
             try {
-                objeto = await subirRespaldoS3({ cliente, bucket, slug: normalizado, archivo });
+                const version = await subirRespaldoS3({ cliente, bucket, slug: normalizado, archivo, metadata });
+                objeto = { ...version, esquema: metadata.version, corte: metadata.corte };
             } finally {
                 cliente.destroy();
             }
@@ -281,4 +291,4 @@ if (require.main === module) {
     }
 }
 
-module.exports = { prepararConexion, respaldarTenant, subirRespaldoS3, ejecutarRespaldos };
+module.exports = { prepararConexion, ejecutarPgDump, respaldarTenant, subirRespaldoS3, ejecutarRespaldos };

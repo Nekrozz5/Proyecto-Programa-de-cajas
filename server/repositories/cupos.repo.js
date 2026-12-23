@@ -96,8 +96,9 @@ const noDisponible = () => ({ ok: false, status: 503, error: 'Consumo no disponi
 async function leerAgregados(control, tenantId) {
     if (!entornoDePrueba()) return noDisponible();
     const { rows: [tenant] } = await control.query(`
-        SELECT tenant_id, slug, database_name, database_secret_ref FROM control_tenants
+        SELECT tenant_id, slug, database_name, database_secret_ref, base_oid, generacion_acceso FROM control_tenants
         WHERE tenant_id = $1 AND estado = 'activo'
+          AND registro_oid = 'control_tenants'::regclass::oid
     `, [tenantId]);
     if (!tenant) return noDisponible();
     // Control autoriza y audita. La conexión operativa se resuelve exclusivamente

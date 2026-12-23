@@ -37,7 +37,11 @@ function crearTerminal(nombre, tenantId, id, estado = 'activo') {
 }
 
 function prueba(nombre, ejecutar) {
-    test(nombre, { timeout: 30_000 }, () => conBasesPostgres(['a', 'b'], async ({ a, b }) => {
+    test(nombre, { timeout: 30_000 }, () => conBasesPostgres(['control', 'a', 'b'], async ({ control, a, b }, plan) => {
+        process.env.CONTROL_DATABASE_URL = plan.control.url;
+        await ejecutarMigracionesControl();
+        await control.query(`INSERT INTO control_tenants (tenant_id, nombre, slug, database_name)
+            VALUES ($1, 'A', 'a', $2), ($3, 'B', 'b', $4)`, [TENANT_A, plan.a.base, TENANT_B, plan.b.base]);
         process.env.SESSION_SECRET = crypto.randomBytes(32).toString('hex');
         const terminalA = crearTerminal('Caja principal', TENANT_A, 1);
         const terminalB = crearTerminal('Caja principal', TENANT_B, 1);

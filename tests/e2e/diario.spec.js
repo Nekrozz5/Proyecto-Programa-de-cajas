@@ -2,7 +2,9 @@ const {
   test, expect, productos, iniciarAdmin, conBaseComercial, prepararEnBaseComercial,
 } = require('./helpers/ciclo-comercial');
 const { escenarios } = require('./helpers/datos-comerciales');
+const { cerrarPoolsPostgres } = require('../../database/postgres');
 const { ejecutarConContextoTenant } = require('../../server/repositories/db');
+const { obtenerTenantPorSlug } = require('../../server/tenancy/tenant-registry');
 const { configurarTransporterPrueba } = require('../../server/lib/mailer');
 const { procesarDiario, iniciarProcesadorReporteDiario } = require('../../server/lib/procesador-reporte-diario');
 
@@ -11,6 +13,10 @@ const horaEnvio = Date.parse('2026-01-02T07:00:00-04:00');
 const rutaConfiguracion = '/admin/configuracion';
 
 test.use({ escenario: 'BR' });
+
+test.afterEach(async () => {
+  await cerrarPoolsPostgres();
+});
 
 async function ventaHistorica(cliente, { titular, turno, producto, efectivo, qr }) {
   const total = efectivo + qr;
@@ -126,10 +132,12 @@ test('BR · recibe el diario con el panel cerrado y comprueba su entrega al volv
   expect(await consultar('SELECT version FROM reportes_diarios')).toEqual([]);
   await admin.goto('about:blank');
 
+  // El programador abre su propia conexión y verifica la base registrada del negocio.
+  const tenant = await obtenerTenantPorSlug(escenarios.BR);
+  const tenantId = propietario.tenant_id;
+  expect(tenant.tenant_id).toBe(tenantId);
   const ciclo = (segundos, { automatico = false, comprobar = false, fecha: dia } = {}) => (
     conBaseComercial('BR', async pool => {
-      const tenantId = propietario.tenant_id;
-      const tenant = { tenant_id: tenantId, slug: escenarios.BR };
       const mensajes = [];
       const buzon = [];
       configurarTransporterPrueba({ async sendMail({ to, messageId, text, subject }) {

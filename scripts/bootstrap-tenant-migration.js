@@ -134,8 +134,9 @@ async function main() {
 
     const control = obtenerPool(process.env.CONTROL_DATABASE_URL);
     const { rows } = await control.query(
-        `SELECT tenant_id, slug, database_name, database_secret_ref
-         FROM control_tenants WHERE slug = $1 AND estado IN ('activo', 'error')`, [slug]
+        `SELECT tenant_id, slug, database_name, database_secret_ref, base_oid, generacion_acceso
+         FROM control_tenants WHERE slug = $1 AND estado IN ('activo', 'error')
+           AND registro_oid = 'control_tenants'::regclass::oid`, [slug]
     );
     const tenant = rows[0];
     if (!tenant || tenant.database_name !== 'negocio_cafeteria') {

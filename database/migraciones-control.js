@@ -30,6 +30,27 @@ async function ejecutarMigracionesControl() {
             ALTER TABLE control_tenants ADD COLUMN IF NOT EXISTS ultimo_error_provisionamiento TEXT;
             ALTER TABLE control_tenants ADD COLUMN IF NOT EXISTS provisionamiento_iniciado_en TIMESTAMPTZ;
 
+            -- Fijar el origen existente una sola vez. Repetir la migración nunca
+            -- debe legitimar una sustitución, ni siquiera bajo el mismo nombre.
+            DO $origen$
+            BEGIN
+                IF NOT EXISTS (SELECT FROM pg_attribute WHERE attrelid = 'control_tenants'::regclass
+                               AND attname = 'base_oid' AND NOT attisdropped) THEN
+                    ALTER TABLE control_tenants ADD COLUMN base_oid oid;
+                    UPDATE control_tenants t SET base_oid = d.oid
+                    FROM pg_catalog.pg_database d WHERE d.datname = t.database_name;
+                END IF;
+            END $origen$;
+            ALTER TABLE control_tenants ADD COLUMN IF NOT EXISTS generacion_acceso UUID NOT NULL DEFAULT gen_random_uuid();
+            ALTER TABLE control_tenants ADD COLUMN IF NOT EXISTS registro_oid oid NOT NULL DEFAULT 'control_tenants'::regclass::oid;
+            CREATE OR REPLACE FUNCTION fijar_base_inicial() RETURNS trigger LANGUAGE plpgsql AS $alta$
+            BEGIN
+                SELECT oid INTO NEW.base_oid FROM pg_catalog.pg_database WHERE datname = NEW.database_name;
+                RETURN NEW;
+            END $alta$;
+            CREATE OR REPLACE TRIGGER control_base_inicial BEFORE INSERT ON control_tenants
+                FOR EACH ROW EXECUTE FUNCTION fijar_base_inicial();
+
             ALTER TABLE control_tenants DROP CONSTRAINT IF EXISTS control_tenants_estado_check;
             ALTER TABLE control_tenants ADD CONSTRAINT control_tenants_estado_check
                 CHECK (estado IN ('activo', 'suspendido', 'migrando', 'error', 'archivado'));
@@ -475,6 +496,25 @@ async function instalarCobros(client) {
     `);
 }
 
+// Los errores del controlador pueden incluir la URL o credenciales.
+function diagnosticoControl(error) {
+    if (!process.env.CONTROL_DATABASE_URL?.trim()) {
+        return 'Falta CONTROL_DATABASE_URL. Configúrala en .env.local o en el entorno.';
+    }
+    switch (error?.code) {
+        case 'ERR_INVALID_URL': return 'Revisa el formato de CONTROL_DATABASE_URL.';
+        case 'ECONNREFUSED':
+        case 'ENOTFOUND':
+        case 'ETIMEDOUT': return 'Revisa que PostgreSQL esté disponible y que el servidor y puerto sean correctos.';
+        case '28P01':
+        case '28000': return 'PostgreSQL rechazó la autenticación. Revisa las credenciales de control.';
+        case '3D000': return 'La base de control indicada en CONTROL_DATABASE_URL no existe.';
+        case '42501': return 'El rol de migración no tiene los permisos necesarios en la base de control.';
+        default: return /^[A-Z0-9]{5}$/.test(error?.code) ? `Código PostgreSQL ${error.code}.`
+            : 'Revisa la configuración de CONTROL_DATABASE_URL y los registros de PostgreSQL.';
+    }
+}
+
 if (require.main === module) {
     const conSuscripciones = process.argv[3] === '--planes' && process.argv[4] === '--suscripciones';
     const extensiones = conSuscripciones ? process.argv.slice(5) : [];
@@ -491,8 +531,8 @@ if (require.main === module) {
     migrar()
         .finally(cerrarPoolsPostgres)
         .then(() => console.log('Migraciones del control plane completadas.'))
-        .catch(() => {
-            console.error('No se pudieron completar las migraciones del control plane.');
+        .catch(error => {
+            console.error('No se pudieron completar las migraciones del control plane.', diagnosticoControl(error));
             process.exitCode = 1;
         });
 }

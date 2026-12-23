@@ -13,7 +13,11 @@ const TENANT = {
     database_secret_ref: 'tenant/cafeteria/database'
 };
 
-test('un tenant con referencia de secreto usa el resolver configurado', async () => {
+test('un tenant con referencia de secreto usa el resolver configurado y verifica la base', async t => {
+    const tenant = { ...TENANT, database_name: 'cafeteria', base_oid: 1, generacion_acceso: 'primera' };
+    const query = t.mock.method(require('pg').Pool.prototype, 'query', async () => ({
+        rows: [{ oid: 1, datname: 'cafeteria' }]
+    }));
     let argumentos;
     configurarResolverSecretoTenant(async (...valores) => {
         argumentos = valores;
@@ -21,9 +25,12 @@ test('un tenant con referencia de secreto usa el resolver configurado', async ()
     });
 
     try {
-        const pool = await obtenerPoolTenant(TENANT);
+        const pool = await obtenerPoolTenant(tenant);
         assert.ok(pool);
-        assert.deepEqual(argumentos, [TENANT.database_secret_ref, TENANT]);
+        assert.deepEqual(argumentos, [TENANT.database_secret_ref, tenant]);
+        assert.equal(query.mock.callCount(), 1);
+        await assert.rejects(obtenerPoolTenant({ ...tenant, base_oid: 2 }), { status: 503 });
+        await assert.rejects(obtenerPoolTenant(TENANT), { status: 503 });
     } finally {
         configurarResolverSecretoTenant(null);
         await cerrarPoolsPostgres();

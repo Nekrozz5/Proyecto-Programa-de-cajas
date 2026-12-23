@@ -678,9 +678,43 @@ y la recepción real de los códigos.
 La [prueba local de cola y recuperación](../../tests/integration/postgres-correos-cierre.test.js#L27)
 pasó interrumpiendo un subproceso con transporte simulado. La recuperación
 en un entorno externo con SMTP sigue pendiente de autorización y ejecución.
-El restaurador enlazado admite los dumps históricos v9/v10 y sus destinos
-específicos. Sigue pendiente el ensayo de recuperación de v30 con las
-extensiones que correspondan.
+
+La [prueba PostgreSQL de recuperación](../../tests/integration/postgres-restore.test.js)
+verificó en laboratorio dos negocios sintéticos de v11 a v30 con los mismos
+identificadores locales y distintos importes y saldos.
+Se compararon los datos de cada origen con su copia y se comprobó
+la continuidad del otro negocio. El archivo y las herramientas PostgreSQL
+fueron reales. El almacenamiento se simuló. Se comprobó el rechazo de pagos
+descuadrados y de fallos de lectura del otro negocio en cada fase. El
+[ensayo complementario](../RESPALDOS_S3.md#evidencia-de-laboratorio)
+recuperó también archivos sintéticos v9 y v10, variantes de sedes en v30
+y el registro central en una base aparte.
+
+En AWS dev se confirmaron dos bases activas en v29. El 23 de diciembre de
+2026 la revisión 18 comprobó el SHA-256 de la copia de `cafeteria` y cuatro
+lecturas de `tresaromas` durante la carga. El primer ensayo rechazó la
+validación posterior de v29 y retiró la temporal. Con dos copias posteriores
+a la migración v29 se completaron ambos sentidos con salida 0, cuatro
+lecturas solapadas en cada uno y retirada de ambas temporales. Consulta la
+[evidencia de AWS dev](../RESPALDOS_S3.md#evidencia-de-aws-dev).
+En laboratorio se recuperaron en ambos sentidos
+copias sintéticas v29 y v30 con los alias actuales. Para cada sentido,
+indica con `--probe` el otro negocio y verifica la imagen y sus permisos
+siguiendo el [procedimiento de recuperación](../RESPALDOS_S3.md#ensayo-aislado-de-restauración).
+
+El [ensayo local de reapertura](../PRUEBAS.md#reapertura-desde-una-copia)
+verificó el bloqueo de la copia antigua y, tras conciliar el precio, el ingreso
+en Chromium, turno, cobro y descuento de inventario en la copia. El registro central se ensayó por separado con
+una y ocho tablas. La regresión v29 a v30 coteja las filas de ambos negocios
+antes y después y recupera también un archivo anterior tras migrar.
+
+Para [aceptar cada negocio en destino](../RESPALDOS_S3.md#aceptación-por-negocio),
+registra por separado la recuperación de A con B disponible y la de B con A
+disponible. Adjunta responsable, evidencia de cifrado y retención, integridad,
+inventario al corte, movimientos históricos sin desglose, extensiones, tiempos y pérdida frente a los objetivos,
+lecturas solapadas, limpieza y reversión. En AWS dev faltan la conciliación
+independiente al corte, la aceptación frente a los objetivos y la
+[recuperación central](../RESPALDOS_S3.md#recuperación-independiente-de-control_plane).
 
 ## Capacidades reservadas
 
@@ -814,8 +848,8 @@ un doble o una fecha de última copia no cierran ninguna fila de destino.
 | Titular y recuperación · Titular y custodio | [Identidad y pérdida de dispositivo](../SEGURIDAD.md#identidad-del-dueño-de-admicash), PANEL-001 | Verificación privada, claves separadas y custodiadas fuera de copias, reloj sincronizado, TOTP nuevo, reservas de uso único, reinscripción y revocación de sesiones comprobadas. Procedimiento de pérdida total autorizado. | Sin recuperación comprobada o sin control del custodio. | Bloquear el mismo titular, revocar accesos y abrir incidente privado. Conservar UUID e historial. |
 | Alta y privilegios · Operaciones y seguridad | [Límites del procesador](../ALTAS_PLATAFORMA.md), M53 | Contrato persistente y ejecutor real independiente. Probar permisos efectivos de SQL y del proveedor, denegar a la web DDL, creación de bases y roles, lanzamiento de tareas y acceso a secretos privilegiados. Separar migrador, aplicación y custodio, revisar `DEVELOPER_PASSWORD`. Confirmar propiedad y reintento por UUID tras corte. | Solo hay adaptadores de ensayo o permisos excesivos. | Detener nuevas tomas, mantener suspendida la reserva y conciliar los mismos recursos antes de reanudar. |
 | Migraciones · Administración de bases | [Arquitectura](../ARQUITECTURA_MULTI_TENANT.md), MIG-001 a 003 | Inventario de control y de cada operativa, incluidas suspendidas y altas sin base. Probar instalación, actualización, fallo y reintento en copias aisladas. Conciliar versiones, extensiones autorizadas, datos, permisos y resolución por negocio. | La evidencia de control v3 y operativa v30 corresponde al laboratorio. Sigue pendiente la ruta productiva. | Parar el lote, revertir la transacción fallida, aislar el destino y volver a la versión compatible. Preservar historial. |
-| Copia y restauración de `control_plane` · Responsable de continuidad | [Registro](../ARQUITECTURA_MULTI_TENANT.md#registro-de-control), PANEL-002 | Copia propia cifrada, versionada y verificada, retención y acceso probados. Restauración aislada sin tráfico, cotejo de titulares, inventario, planes, altas, casos y auditoría. Conciliar el punto de corte con las operativas y medir pérdida y tiempo frente a objetivos acordados. | Falta procedimiento central verificado. La copia por negocio no incluye control. | Mantener panel y altas cerrados, conservar origen y versiones, aislar la copia y evitar reutilizar sesiones antiguas. |
-| Copia y restauración por negocio · Administración de bases | [Restauración de desarrollo](../RESPALDOS_S3.md#ensayo-aislado-de-restauración), BKP-001, [M23](#m23) | Por base, versión exacta, integridad, cifrado, retención y recuperación en destino independiente. Validar historial vigente, usuarios, cajas y saldos. Registrar disponibilidad de B antes, durante y después de recuperar A y medir tiempos y pérdida. | El procedimiento documentado admite v9/v10 y destinos concretos. Falta v30 con las extensiones aplicables. | Interrumpir el cambio de conexión, aislar la copia y conservar la base y el respaldo originales. |
+| Copia y restauración de `control_plane` · Responsable de continuidad | [Registro](../ARQUITECTURA_MULTI_TENANT.md#registro-de-control), PANEL-002 | Copia propia cifrada, versionada y verificada, retención y acceso probados. Restauración aislada sin tráfico, cotejo de titulares, inventario, planes, altas, casos y auditoría. Conciliar el punto de corte con las operativas y medir pérdida y tiempo frente a objetivos acordados. | Verificado en laboratorio. Falta ensayar el [procedimiento central](../RESPALDOS_S3.md#recuperación-independiente-de-control_plane) en destino. La copia por negocio no incluye control. | Mantener panel y altas cerrados, conservar origen y versiones, aislar la copia y evitar reutilizar sesiones antiguas. |
+| Copia y restauración por negocio · Administración de bases | [Restauración de desarrollo](../RESPALDOS_S3.md#ensayo-aislado-de-restauración), BKP-001, [M23](#m23) | Por base, versión exacta, integridad, cifrado, retención y recuperación en destino independiente. Validar historial vigente, usuarios, cajas y saldos. Registrar disponibilidad de B antes, durante y después de recuperar A y medir tiempos y pérdida. | v29 y v30 verificadas en laboratorio. En AWS dev se recuperaron las copias v29 de ambos negocios con continuidad y limpieza. Falta comprobar en destino el cotejo del corte, la reapertura en 15 minutos, la pérdida máxima de 5 minutos y el control central. | Interrumpir el cambio de conexión, aislar la copia y conservar la base y el respaldo originales. |
 | Invitación, caja y continuidad · Operaciones y propietario | [M54](#m54), [M49](#m49), [M51](#m51), M58 | Canal privado aprobado, acuse, rebote, caducidad, revocación, canje único y terminal física. Repetir aislamiento A/B, cupos, turno y renovación con condiciones aprobadas. Verificar invalidación de sesión anterior al reactivar cajero. | Entrega simulada, términos sin aprobar o sesión antigua reutilizable. | Suspender nuevas altas o reactivaciones afectadas. Consultar recibos antes de reintentar y preservar turnos y pendientes. |
 | Soporte y auditoría · Responsable de soporte | [M56](#m56), SOP-001 | Verificar permisos, nota privada, denegaciones, correlaciones y auditoría sin texto sensible. Aprobar retención, casos inactivos, copias y eliminación o anonimización tras el plazo de consulta. | Exposición, historial incompleto, operación rotulada «otra» sin identificar o política pendiente. | Retirar permisos de soporte y cerrar su acceso. Preservar expedientes y eventos. |
 | Alertas · Guardia de operaciones | [Fallos y recuperación](../ALTAS_PLATAFORMA.md#contrato-persistido-y-recuperación) | Probar umbrales y recepción por guardia para ingreso, errores, MFA, altas estancadas, auditoría, conexiones, fallos y antigüedad de copias. Anotar acuse, escalamiento y resolución sin datos privados. | Falta detección o respuesta ensayada. | Detener apertura, aislar el componente y restablecer la supervisión anterior. |

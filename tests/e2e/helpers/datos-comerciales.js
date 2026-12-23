@@ -1,4 +1,5 @@
 const escenarios = {
+  recuperacion: 'e2e-recuperacion',
   A: 'e2e-efectivo',
   B: 'e2e-qr',
   C: 'e2e-mixto',

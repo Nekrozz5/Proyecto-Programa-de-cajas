@@ -242,7 +242,9 @@ async function iniciarVigenciaAlta(client, tenantId) {
         `, [tenantId, inicio ?? efectivaDesde, fin ?? venceEl]);
         // El doble usa un nombre físico aleatorio. El control de cupos compara
         // current_database() con el registro antes de autorizar una plaza.
-        await client.query('UPDATE control_tenants SET database_name = $2 WHERE tenant_id = $1', [tenantId, alta.base_fisica]);
+        await client.query(`UPDATE control_tenants SET database_name = $2,
+            base_oid = (SELECT oid FROM pg_catalog.pg_database WHERE datname = $2::text)
+            WHERE tenant_id = $1`, [tenantId, alta.base_fisica]);
         await client.query(`
             INSERT INTO plataforma_eventos (id, destino, operacion, resultado, motivo, correlacion)
             VALUES (gen_random_uuid(), $1, 'altas.vigencia', 'aceptado', 'ok', $2)

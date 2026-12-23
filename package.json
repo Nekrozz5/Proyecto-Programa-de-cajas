@@ -14,7 +14,7 @@
     "dev": "next dev",
     "build": "next build --webpack",
     "start": "next start",
-    "migrate:control": "node database/migraciones-control.js",
+    "migrate:control": "node --env-file-if-exists=.env.local database/migraciones-control.js",
     "migrate:tenant": "node database/migraciones-tenant.js",
     "provision:tenant": "node database/provisionar-tenant.js",
     "bootstrap:tenant": "node scripts/bootstrap-tenant.js",

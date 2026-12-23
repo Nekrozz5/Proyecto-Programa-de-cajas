@@ -7,7 +7,7 @@
  */
 const crypto = require('crypto');
 const { obtenerPool } = require('../../database/postgres');
-const { ETIQUETA, SLUG_PANEL } = require('./host-plataforma');
+const { ETIQUETA, SLUG_PANEL, ErrorEntrada } = require('./host-plataforma');
 
 const claveResolverSecretoTenant = Symbol.for('programa-cajas.resolverSecretoTenant');
 
@@ -98,7 +98,8 @@ async function crearTenant({ nombre, slug, databaseName, databaseSecretRef = nul
 async function obtenerTenantPorId(tenantId) {
     const pool = obtenerPoolControl();
     const { rows } = await pool.query(
-        'SELECT * FROM control_tenants WHERE tenant_id = $1 AND estado = $2',
+        `SELECT * FROM control_tenants WHERE tenant_id = $1 AND estado = $2
+            AND registro_oid = 'control_tenants'::regclass::oid`,
         [tenantId, 'activo']
     );
     return rows[0] || null;
@@ -107,14 +108,16 @@ async function obtenerTenantPorId(tenantId) {
 async function obtenerTenantPorSlug(slug) {
     const pool = obtenerPoolControl();
     const { rows } = await pool.query(
-        'SELECT * FROM control_tenants WHERE slug = $1 AND estado = $2',
+        `SELECT * FROM control_tenants WHERE slug = $1 AND estado = $2
+            AND registro_oid = 'control_tenants'::regclass::oid`,
         [normalizarSlug(slug), 'activo']
     );
     return rows[0] || null;
 }
 
 async function listarTenantsActivos() {
-    const { rows } = await obtenerPoolControl().query("SELECT * FROM control_tenants WHERE estado = 'activo' ORDER BY tenant_id");
+    const { rows } = await obtenerPoolControl().query(`SELECT * FROM control_tenants
+        WHERE estado = 'activo' AND registro_oid = 'control_tenants'::regclass::oid ORDER BY tenant_id`);
     return rows;
 }
 
@@ -124,9 +127,10 @@ async function listarTenantsParaMantenimiento(selector) {
     const slug = selector === '--all' ? null : validarSlug(selector);
     const { rows } = await obtenerPoolControl().query(`
         SELECT t.tenant_id, t.slug, t.database_name, t.database_secret_ref,
-               t.estado, t.schema_version, t.ultimo_backup_exitoso
+               t.estado, t.schema_version, t.ultimo_backup_exitoso, t.base_oid, t.generacion_acceso
         FROM public.control_tenants AS t
         WHERE (t.estado IN ('activo', 'suspendido') OR t.schema_version > 0)
+          AND t.registro_oid = 'public.control_tenants'::regclass::oid
           AND ($1::text IS NULL OR t.slug = $1)
           AND (t.estado <> 'archivado' OR EXISTS (
               SELECT 1 FROM pg_catalog.pg_database AS d WHERE d.datname = t.database_name
@@ -136,9 +140,27 @@ async function listarTenantsParaMantenimiento(selector) {
     return rows;
 }
 
+async function identificarBase(pool) {
+    const { rows: [base] } = await pool.query(`
+        SELECT oid, datname, to_regclass('public.usuarios')::oid AS usuarios_oid
+        FROM pg_catalog.pg_database WHERE datname = current_database()
+    `);
+    return base;
+}
+
+async function conexionTenant(tenant, existente) {
+    if (!tenant?.tenant_id) throw new Error('Contexto de tenant requerido.');
+    const pool = existente ?? obtenerPool(await obtenerTenantDatabaseUrl(tenant));
+    const base = await identificarBase(pool);
+    if (!tenant.generacion_acceso || !tenant.base_oid || tenant.base_oid !== base?.oid ||
+        tenant.database_name !== base.datname) {
+        throw new ErrorEntrada(503, 'La base operativa no coincide con el registro del negocio.');
+    }
+    return { pool, base };
+}
+
 async function obtenerPoolTenant(tenant) {
-    if (!tenant || !tenant.tenant_id) throw new Error('Contexto de tenant requerido.');
-    return obtenerPool(await obtenerTenantDatabaseUrl(tenant));
+    return (await conexionTenant(tenant)).pool;
 }
 
 module.exports = {
@@ -150,6 +172,8 @@ module.exports = {
     obtenerTenantPorSlug,
     listarTenantsActivos,
     listarTenantsParaMantenimiento,
+    conexionTenant,
+    identificarBase,
     obtenerPoolTenant,
     validarSlug
 };

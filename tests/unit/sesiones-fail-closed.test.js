@@ -29,8 +29,12 @@ const tenantContext = {
     tenantDelPayload: (payload) => String(payload?.tenantId || payload?.tenant_id || '')
 };
 const tenantRegistry = {
-    obtenerTenantPorId: async () => tenantDisponible ? { tenant_id: TENANT_ID } : null,
-    obtenerPoolTenant: async () => poolDisponible ? pool : null
+    obtenerTenantPorId: async () => tenantDisponible
+        ? { tenant_id: TENANT_ID, generacion_acceso: 'primera', base_oid: 1, database_name: 'local' } : null,
+    conexionTenant: async () => {
+        if (!poolDisponible) throw new Error('sin acceso al tenant');
+        return { pool, base: { datname: 'local', oid: 1, usuarios_oid: 2 } };
+    }
 };
 const authRepo = {
     obtenerUsuarioPorIdEnTenant: async () => activo,
@@ -90,11 +94,13 @@ test('crear sesión administrativa sin pool lanza error y no emite token', async
 test('cajero exige la revisión firmada, usuario activo, terminal y conexión al negocio', async () => {
     const cajero = { ...usuario, id: 8, rol: 'user', deviceId: 3 };
     activo = { ...cajero, revisionCajero: 0 };
-    const antigua = await new SignJWT(cajero).setProtectedHeader({ alg: 'HS256' })
-        .setIssuedAt().setExpirationTime('8h').sign(Buffer.from(process.env.SESSION_SECRET));
-    assert.equal(await verificarTokenSesion(antigua), null);
     const token = await crearTokenSesion(cajero);
     const payload = await verificarTokenSesion(token);
+    for (const incompleta of [activo, { ...cajero, vinculo: payload.vinculo }]) {
+        const antigua = await new SignJWT(incompleta).setProtectedHeader({ alg: 'HS256' })
+            .setIssuedAt().setExpirationTime('8h').sign(Buffer.from(process.env.SESSION_SECRET));
+        assert.equal(await verificarTokenSesion(antigua), null);
+    }
     assert.equal(payload.id, cajero.id);
     assert.equal(payload.deviceId, 3);
     assert.equal(payload.revisionCajero, 0);

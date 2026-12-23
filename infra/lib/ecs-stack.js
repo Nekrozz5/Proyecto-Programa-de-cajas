@@ -98,6 +98,13 @@ class EcsStack extends cdk.Stack {
         const tenantSecrets = tenantSecretPolicy(`${tenantSecretPrefix.valueAsString}/*`);
         taskDefinition.addToTaskRolePolicy(tenantSecrets);
         const image = ecs.ContainerImage.fromEcrRepository(repository, imageTag);
+        // La imagen de mantenimiento se activa por separado de la aplicación publicada.
+        const recoveryTag = app.node.tryGetContext('recoveryImageTag');
+        if (recoveryTag !== undefined && (!backupBucketName ||
+            !/^(?:restore-[0-9]+\.[0-9]+\.[0-9]+-r[1-9]\d*|v\d+\.\d+\.\d+)$/.test(recoveryTag))) {
+            throw new Error('recoveryImageTag requiere una etiqueta de recuperación y backupBucketName.');
+        }
+        const maintenanceImage = recoveryTag ? ecs.ContainerImage.fromEcrRepository(repository, recoveryTag) : image;
         const controlDatabase = ecs.Secret.fromSecretsManager(appSecret, 'CONTROL_DATABASE_URL');
 
         // Tarea puntual para aplicar el esquema común a los negocios registrados.
@@ -115,7 +122,7 @@ class EcsStack extends cdk.Stack {
         appSecret.grantRead(migrationTask.obtainExecutionRole());
         rdsMasterSecret.grantRead(migrationTask.obtainExecutionRole());
         migrationTask.addContainer('App', {
-            image,
+            image: maintenanceImage,
             command: ['node', 'scripts/migrate-registered-tenants.js'],
             environment: {
                 NODE_ENV: 'production',
@@ -144,20 +151,27 @@ class EcsStack extends cdk.Stack {
             const restoreAdmin = secretsmanager.Secret.fromSecretNameV2(
                 this, 'RestoreAdminSecret', 'programa-cajas/dev/restore-admin'
             );
-            const restoreProbeSecretName = app.node.tryGetContext('restoreProbeSecretName') ||
-                `${tenantSecretPrefix.valueAsString}/verificacion-rds`;
-            if (app.node.tryGetContext('restoreProbeSecretName') !== undefined &&
-                !/^[A-Za-z0-9_+=.@-]+(?:\/[A-Za-z0-9_+=.@-]+)*$/.test(restoreProbeSecretName)) {
-                throw new Error('restoreProbeSecretName debe ser el nombre del secreto del segundo tenant.');
+            const restorePair = app.node.tryGetContext('restorePair') ?? 'actual';
+            if (!['actual', 'historica'].includes(restorePair)) {
+                throw new Error('restorePair debe ser actual o historica.');
             }
+            if (app.node.tryGetContext('restoreProbeSecretName') !== undefined) {
+                throw new Error('Sustituye restoreProbeSecretName por restorePair para acotar los permisos.');
+            }
+            const [probe, cafeteriaRef] = restorePair === 'actual'
+                ? ['tresaromas', 'cafeteria-local-20261216'] : ['verificacion-rds', 'cafeteria'];
+            // La versión web v3.13.3 solo incluye el restaurador v9/v10.
+            const restoreImage = !recoveryTag && imageTag === 'v3.13.3'
+                ? ecs.ContainerImage.fromEcrRepository(repository, 'restore-3.13.3-1bf13a491f4e') : maintenanceImage;
 
-            const addBackupTask = (id, output, script, secrets) => {
+            const addBackupTask = (id, output, script, secrets, taskImage = maintenanceImage, roles = {}) => {
                 const task = new ecs.FargateTaskDefinition(this, id, {
+                    ...roles,
                     cpu: 512,
                     memoryLimitMiB: 1024
                 });
                 task.addContainer('App', {
-                    image,
+                    image: taskImage,
                     command: ['node', script],
                     environment: {
                         NODE_ENV: 'production',
@@ -187,16 +201,36 @@ class EcsStack extends cdk.Stack {
             }));
             const restoreTask = addBackupTask('RestoreTask', 'RestoreTaskDefinitionArn', 'scripts/restore-postgres.js', {
                 RESTORE_DATABASE_URL: ecs.Secret.fromSecretsManager(restoreAdmin, 'connectionString')
-            });
-            restoreTask.addToTaskRolePolicy(tenantSecretPolicy(`${restoreProbeSecretName}-??????`));
-            restoreTask.addToTaskRolePolicy(tenantSecretPolicy(`${tenantSecretPrefix.valueAsString}/cafeteria-??????`));
+            }, restoreImage);
+            for (const ref of [probe, cafeteriaRef]) {
+                restoreTask.addToTaskRolePolicy(tenantSecretPolicy(`${tenantSecretPrefix.valueAsString}/${ref}-??????`));
+            }
             restoreTask.addToTaskRolePolicy(new iam.PolicyStatement({
                 actions: ['s3:GetObjectVersion'],
                 resources: [
                     backupBucket.arnForObjects('cafeteria/caja-backup-cafeteria-*.dump'),
-                    backupBucket.arnForObjects('verificacion-rds/caja-backup-verificacion-rds-*.dump')
+                    backupBucket.arnForObjects(`${probe}/caja-backup-${probe}-*.dump`)
                 ]
             }));
+            if (recoveryTag) {
+                const taskRole = new iam.Role(this, 'ControlRecoveryRole', {
+                    assumedBy: new iam.ServicePrincipal('ecs-tasks.amazonaws.com', {
+                        conditions: {
+                            StringEquals: { 'aws:SourceAccount': this.account },
+                            ArnLike: { 'aws:SourceArn': this.formatArn({ service: 'ecs', resource: '*' }) }
+                        }
+                    })
+                });
+                const resources = [backupBucket.arnForObjects('control_plane/control-*.dump')];
+                taskRole.addToPolicy(new iam.PolicyStatement({
+                    actions: ['s3:PutObject'], resources,
+                    conditions: { StringEquals: { 's3:x-amz-server-side-encryption': 'AES256' } }
+                }));
+                taskRole.addToPolicy(new iam.PolicyStatement({ actions: ['s3:GetObjectVersion'], resources }));
+                addBackupTask('ControlRecoveryTask', 'ControlRecoveryTaskDefinitionArn', 'scripts/control-recovery.js', {
+                    RESTORE_DATABASE_URL: ecs.Secret.fromSecretsManager(restoreAdmin, 'connectionString')
+                }, maintenanceImage, { taskRole, executionRole: restoreTask.obtainExecutionRole() });
+            }
         }
 
         const container = taskDefinition.addContainer('App', {
