@@ -1,6 +1,6 @@
 {
   "name": "programa-cajas",
-  "version": "3.13.2",
+  "version": "3.13.3",
   "description": "Sistema POS y Control de Cajas en AWS con Next.js y PostgreSQL",
   "scripts": {
     "test": "npm run test:unit",
@@ -39,6 +39,7 @@
     "class-variance-authority": "^0.7.1",
     "exceljs": "^4.4.0",
     "jose": "^6.2.17",
+    "jsbarcode": "3.12.3",
     "jspdf": "^4.2.1",
     "jspdf-autotable": "^5.0.9",
     "lucide-react": "^1.74.0",
@@ -56,6 +57,7 @@
   "devDependencies": {
     "@babel/parser": "7.29.19",
     "@babel/traverse": "7.29.18",
+    "@hyzyla/pdfium": "3.0.1",
     "@playwright/test": "^1.65.1",
     "autoprefixer": "^10.6.2",
     "aws-cdk": "^2.1149.0",
@@ -66,7 +68,8 @@
     "remark": "15.0.1",
     "remark-gfm": "4.0.1",
     "shadcn": "^4.24.1",
-    "tailwindcss": "^3.4.19"
+    "tailwindcss": "^3.4.19",
+    "zxing-wasm": "3.1.9"
   },
   "overrides": {
     "exceljs": {

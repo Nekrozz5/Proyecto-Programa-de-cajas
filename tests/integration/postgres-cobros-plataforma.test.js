@@ -321,7 +321,9 @@ prueba('rechaza dos sesiones POS con el mismo ID local y un contexto de negocio 
                 VALUES (1, $1, 'Cajero', 'cajero', 'simulado', 'user')`, [tenantId]);
             await pool.query(`INSERT INTO dispositivos_pos (id, tenant_id, nombre, clave_publica, estado, creado_por)
                 VALUES (1, $1, 'Terminal', 'simulada', 'activo', 1)`, [tenantId]);
-            const token = await crearTokenSesion({ id: 1, nombre: 'Cajero', rol: 'user', deviceId: 1, tenantId });
+            const contexto = contextoOperativo(pool, slug, tenantId);
+            const token = await ejecutarConContextoTenant(contexto, () =>
+                crearTokenSesion({ id: 1, nombre: 'Cajero', rol: 'user', deviceId: 1, tenantId }));
             const local = cabecerasNegocio(slug, token);
             for (const [clave, valor] of local) peticion.set(clave, valor);
             assert.equal((await registrar(pacto)).status, 404);
@@ -333,7 +335,7 @@ prueba('rechaza dos sesiones POS con el mismo ID local y un contexto de negocio 
                 assert.ok(!respuesta.data);
             }
             peticion.set('cookie', cookie);
-            await ejecutarConContextoTenant(contextoOperativo(pool, slug, tenantId), async () => {
+            await ejecutarConContextoTenant(contexto, async () => {
                 assert.equal((await registrar(pacto)).status, 403);
                 assert.equal((await mensual({ mes: periodo, csrf })).status, 403);
             });

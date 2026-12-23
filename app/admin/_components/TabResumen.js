@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import Link from 'next/link';
 import { History, AlertTriangle, ArrowRight, TrendingUp, Bike, Eye } from 'lucide-react';
 import dynamic from 'next/dynamic';
@@ -8,8 +8,6 @@ import ModalDetalleMovimiento from './ModalDetalleMovimiento';
 import Metas from './Metas';
 import Servicios from './Servicios';
 import { anularVentaAction } from '../../../server/actions/ventas.actions';
-import { consultarVigenciaLocalAction } from '../../../server/actions/suscripciones.actions';
-import { CondicionesPrueba, DetallePrueba } from '../../plataforma/_lib/prueba';
 import { useAdminContext } from '../_context/AdminContext';
 
 const GraficosFinancieros = dynamic(() => import('../GraficosFinancieros'), {
@@ -76,31 +74,6 @@ function Badge({ className = '', variant = 'default', children, ...props }) {
     );
 }
 
-function AvisoPruebaLocal() {
-    const [intento, actualizar] = useState(0);
-    const [resultado, mostrar] = useState(null);
-    useEffect(() => {
-        let vigente = true;
-        consultarVigenciaLocalAction().then(res => {
-            if (vigente) mostrar(res);
-        }).catch(() => {
-            if (vigente) mostrar({ ok: false });
-        });
-        return () => { vigente = false; };
-    }, [intento]);
-    const prueba = resultado?.data?.prueba;
-    if ((resultado?.ok && !prueba) || [401, 403].includes(resultado?.status)) return null;
-    return <section aria-label="Prueba gratuita de mi negocio" className="space-y-2 rounded-xl border border-slate-200 bg-white p-4 text-sm text-slate-800">
-        {!resultado ? <p role="status">Consultando prueba gratuita…</p> : prueba ? <>
-            <DetallePrueba prueba={prueba} />
-            <CondicionesPrueba />
-        </> : <p role="alert">No se pudo consultar la prueba gratuita.</p>}
-        {resultado && <button type="button" className="min-h-11 font-semibold underline" onClick={() => { mostrar(null); actualizar(i => i + 1); }}>
-            {prueba ? 'Actualizar prueba gratuita' : 'Reintentar consulta de prueba gratuita'}
-        </button>}
-    </section>;
-}
-
 export default function TabResumen({
     datos,
     tendencias,
@@ -157,8 +130,6 @@ export default function TabResumen({
 
     return (
         <div className="min-w-0 flex flex-col gap-6 [&_h3]:break-words">
-            {process.env.NODE_ENV !== 'production' && ['propietario', 'admin'].includes(adminAutenticado?.rol) &&
-                <AvisoPruebaLocal key={`${adminAutenticado.tenantId}:${adminAutenticado.id}:${adminAutenticado.rol}`} />}
             <Metas revision={revisionMetas} />
             <Servicios key={`servicios:${adminAutenticado?.tenantId}:${adminAutenticado?.id}:${adminAutenticado?.rol}`} />
             {!actualizadoResumen ? (

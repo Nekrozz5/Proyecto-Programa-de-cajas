@@ -11,11 +11,13 @@ problema. La cobertura que se puede ejecutar en el checkout está en [Pruebas](P
   PostgreSQL conserva `movimientos_pagos_monto_ck`, que exige `monto > 0`.
   La gratuidad y la edición de cantidades fraccionarias por teclado
   siguen fuera del cobro ordinario. [Caso con líneas fraccionarias](../tests/integration/postgres-operacion.test.js#L348)
-- **Arqueo.** El repositorio opera con centavos y lee los agregados SQL como
-  texto. El formulario aún convierte montos a `Number` antes de enviarlos.
-  En históricos incompletos el resumen usa la cabecera como respaldo y el
-  cierre toma el desglose registrado. Sigue pendiente conciliar diferencias
-  entre ambas fuentes. [Cajas](../server/repositories/cajas.repo.js)
+- **Arqueo.** Apertura, cierre, aporte y egreso conservan el texto digitado
+  hasta la validación monetaria. La [prueba de navegador](../tests/e2e/arqueo-ciego.spec.js#L21)
+  comprueba el rechazo de fracciones significativas de centavo. En históricos
+  incompletos el resumen usa la cabecera como respaldo y el cierre toma los
+  pagos registrados. Queda por decidir qué fuente prevalece por medio y cómo
+  conciliar pagos parciales o ausentes. Una corrección histórica requiere
+  aprobación contable y una fuente verificable.
 
 ## Residuo del prorrateo
 
@@ -25,9 +27,12 @@ problema. La cobertura que se puede ejecutar en el checkout está en [Pruebas](P
   por restos mayores con desempate por `detalle_id` ascendente, que asigna
   1, 1, 0 y 0 en ese caso. [Pruebas del reparto](../tests/unit/costos-prorrateo.test.js)
 - **Cobertura residual.** Los tickets inconsistentes conservan sus cabeceras
-  y se excluyen del desglose por producto con aviso en servidor. El desglose
-  puede quedar por debajo del total de cabecera y las exportaciones actuales
-  carecen de un indicador de cobertura o versión del reparto.
+  y se excluyen del desglose por producto. Resumen Contable del Excel mide
+  por separado la cobertura de pagos y detalle cuando encuentra una brecha.
+  Queda por decidir cómo tratar el margen de los productos excluidos. Los
+  adjuntos antiguos sin esa medición requieren evidencia adicional para
+  certificar su cobertura.
+  [Históricos sintéticos](../tests/integration/postgres-reportes.test.js#L646) ·
   [Regla de informes históricos](REGLAS_NEGOCIO.md#pagos-importes-y-anulaciones)
 
 ## Escala monetaria y cantidad

@@ -1,6 +1,7 @@
 /** Construcción de los libros Excel a partir de datos preparados por reportes.repo. */
 const ExcelJS = require('exceljs');
 const { agregarHojasServicios } = require('./servicios');
+const { protegerEfectivoHistorico } = require('../domain/cobro-comercial');
 const { redondear2 } = require('../repositories/db');
 const { bolivianosACentavos, centavosABolivianos, sumarCentavos, restarCentavos, proporcionRedondeadaCentavos } = require('../../lib/dinero');
 
@@ -11,6 +12,37 @@ const margenPorcentaje = (ganancia, ingreso) => ingreso > 0
     ? proporcionRedondeadaCentavos(centavos(ganancia), 10000, centavos(ingreso)) / 100 : 0;
 
 const ZONA_REPORTES = 'America/La_Paz';
+
+function informarCobertura(hoja, movimientos, detalles) {
+    // Cada cabecera cuenta una vez, aunque tenga varios pagos o líneas. Las devoluciones son egresos.
+    const ventas = movimientos.filter(m => m.estado === 'completado' && m.tipo === 'ingreso' && m.categoria_contable === 'venta');
+    const conDetalle = new Set(detalles.map(d => String(d.movimiento_id)));
+    const excluidas = ventas.filter(v => !conDetalle.has(String(v.id)));
+    // Los adjuntos guardados antes de esta medición no distinguen pagos de importes de respaldo.
+    const pagosMedibles = ventas.every(v => v.pagos_registrados != null);
+    const sinConciliar = pagosMedibles && ventas.filter(v => centavos(v.pagos_registrados) !== centavos(v.monto)).length;
+    if (!sinConciliar && !excluidas.length) return;
+
+    const sumar = (filas, campo) => filas.reduce((suma, fila) => sumarImportes(suma, fila[campo]), 0);
+    const total = sumar(ventas, 'monto');
+    const titulo = hoja.addRow(['COBERTURA DE VENTAS', 'Desglose incompleto']);
+    titulo.font = { bold: true };
+    hoja.addRow(['Tickets de venta completados', ventas.length]);
+    hoja.addRow(['Ventas antes de devoluciones (Bs)', total]);
+    if (pagosMedibles) {
+        const pagos = sumar(ventas, 'pagos_registrados');
+        hoja.addRow(['Pagos registrados de esas ventas (Bs)', pagos]);
+        hoja.addRow(['Tickets con pagos sin conciliar', sinConciliar]);
+        hoja.addRow(['Diferencia ventas menos pagos (Bs)', restarImportes(total, pagos)]);
+        if (sinConciliar) hoja.addRow(['Importes por medio de pago', 'Pueden usar la cabecera']);
+    }
+    if (excluidas.length) {
+        hoja.addRow(['Tickets excluidos del detalle por producto', excluidas.length]);
+        hoja.addRow(['Ventas excluidas del detalle (Bs)', sumar(excluidas, 'monto')]);
+        hoja.addRow(['CMV excluido del detalle (Bs)', sumar(excluidas, 'costo_cmv')]);
+        hoja.addRow(['Totales de detalle y rentabilidad', 'Incluyen los excluidos']);
+    }
+}
 
 async function generarReporteExcelDesdeDatos({
     mesesServicios = [], margen,
@@ -91,7 +123,8 @@ async function generarReporteExcelDesdeDatos({
     let sumItVentas = 0;
     let sumCfIvaEgresos = 0;
 
-    for (const m of movimientos) {
+    for (const movimiento of movimientos) {
+        const m = protegerEfectivoHistorico(movimiento);
         const esCompletado = m.estado === 'completado';
         const esVenta = m.tipo === 'ingreso' && m.categoria_contable === 'venta';
         const esVentaCompletada = esCompletado && esVenta;
@@ -160,8 +193,8 @@ async function generarReporteExcelDesdeDatos({
             monto_efectivo: efNum,
             monto_qr: qrNum,
             referencia_qr: m.referencia_qr || '—',
-            monto_recibido: Number(m.monto_recibido || 0),
-            cambio: Number(m.cambio || 0),
+            monto_recibido: m.monto_recibido == null ? null : Number(m.monto_recibido),
+            cambio: m.cambio == null ? null : Number(m.cambio),
             costo_cmv: costoNum,
             utilidad_bruta: utilidadNum,
             iva_monto: ivaNum,
@@ -231,8 +264,8 @@ async function generarReporteExcelDesdeDatos({
             efectivo_real: c.efectivo_real !== null ? Number(c.efectivo_real) : 0,
             diferencia_efectivo: c.diferencia_efectivo !== null ? Number(c.diferencia_efectivo) : 0,
             qr_esperado: c.qr_esperado !== null ? Number(c.qr_esperado) : 0,
-            qr_real: c.qr_real !== null ? Number(c.qr_real) : 0,
-            diferencia_qr: c.diferencia_qr !== null ? Number(c.diferencia_qr) : 0,
+            qr_real: c.qr_real == null ? null : Number(c.qr_real),
+            diferencia_qr: c.qr_real == null || c.diferencia_qr == null ? null : Number(c.diferencia_qr),
             veces_reabierta: Number(c.veces_reabierta || 0),
             observaciones_cierre: c.observaciones_cierre || '—'
         });
@@ -677,6 +710,8 @@ async function generarReporteExcelDesdeDatos({
         hojaRes.addRow({ concepto: `Crédito Fiscal IVA en Egresos Facturados`, valor: sumCfIvaEgresos });
         hojaRes.addRow({ concepto: `(=) Posición Neta IVA Estimada (Débito - Crédito Fiscal)`, valor: redondear2(sumIvaVentas - creditoFiscalTotal) });
     }
+
+    informarCobertura(hojaRes, movimientos, detallesVentas);
 
     const hojaPend = workbook.addWorksheet('Pendientes Fiscales');
     hojaPend.addRow(['Origen', 'Campos por completar']);

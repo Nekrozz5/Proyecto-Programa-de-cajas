@@ -5,7 +5,6 @@ import { registrarVentaAction } from '../../../server/actions/ventas.actions';
 import { Supervisor, GestionPinSupervisor } from './Supervisor';
 import { useSupervisor } from '../_lib/supervisor';
 import { useCaja } from '../_context/CajaContext';
-import { calcularCobroConPropina } from '../_lib/propinas';
 import {
     Banknote,
     QrCode,
@@ -25,8 +24,7 @@ import {
 } from 'lucide-react';
 import { PasswordInput } from '@/components/ui/password-input';
 import { crearPruebaDispositivo } from '../_lib/dispositivo-pos';
-import { guardarVentaPendiente, listarVentas } from '../_lib/offline-db';
-import { buscarEvidencia, evidenciaRespuesta } from '../_lib/ventas-en-espera';
+import { evidenciaRespuesta } from '../_lib/ventas-en-espera';
 import { cantidadInvalida, leerImporteCentavos } from '../_hooks/useCarrito';
 import {
     bolivianosACentavos,
@@ -35,7 +33,6 @@ import {
     restarCentavos
 } from '@/lib/dinero';
 
-const sinPropina = { importe: '0', medio: 'efectivo', confirmada: false };
 
 function diferenciaCentavos(total, parte) {
     if (parte === null || parte > total) return null;
@@ -85,8 +82,6 @@ function FormularioCobro({
     const habilitaDelivery = Number(config?.habilita_delivery ?? 0) === 1 || Boolean(config?.habilita_delivery);
 
     const [metodoPago, setMetodoPago] = useState('efectivo');
-    const [propina, setPropina] = useState(sinPropina);
-    const [cobroIncierto, setCobroIncierto] = useState(null);
     const [referenciaExterna, setReferenciaExterna] = useState('');
     const [esEnvioMototaxi, setEsEnvioMototaxi] = useState(false);
     const [clienteEntrega, setClienteEntrega] = useState('');
@@ -109,6 +104,7 @@ function FormularioCobro({
     const claveVentaRef = useRef(null);
     const enviando = useRef(false);
     const intento = useRef(null);
+    const [sinRespuesta, setSinRespuesta] = useState(null);
     const [errorLocal, setErrorLocal] = useState(null);
     const [sesionExpirada, setSesionExpirada] = useState(false);
     const [pinReconexion, setPinReconexion] = useState('');
@@ -177,12 +173,10 @@ function FormularioCobro({
         ? parteMixtaEditada.valor
         : (partesMixtas.qr === null ? '' : String(centavosABolivianos(partesMixtas.qr)));
 
-    const cobro = calcularCobroConPropina(totalCentavos, efectivoCentavos ?? 0, qrCentavos ?? 0, propina);
-    const efectivoFisico = cobro?.efectivo ?? efectivoCentavos;
-    const usaEfectivo = metodoPago === 'efectivo' || metodoPago === 'mixto' || efectivoFisico > 0;
+    const usaEfectivo = metodoPago === 'efectivo' || metodoPago === 'mixto';
     const recibidoCentavos = usaEfectivo && montoRecibido !== '' ? leerImporteCentavos(montoRecibido) : null;
     const cambioCentavos = !usaEfectivo || montoRecibido === '' ? 0
-        : (recibidoCentavos === null ? null : diferenciaCentavos(recibidoCentavos, efectivoFisico));
+        : (recibidoCentavos === null ? null : diferenciaCentavos(recibidoCentavos, efectivoCentavos));
     const faltaDineroRecibido = cambioCentavos === null;
     const cambioInvalido = usaEfectivo && cambioManual !== null && cambioManual !== '' &&
         leerImporteCentavos(cambioManual) !== cambioCentavos;
@@ -191,7 +185,7 @@ function FormularioCobro({
 
     useEffect(() => {
         setCambioManual(null);
-    }, [metodoPago, montoRecibido, efectivoFisico]);
+    }, [metodoPago, montoRecibido, efectivoCentavos]);
 
     function handleSeleccionarMetodoPago(nuevoMetodo) {
         setMetodoPago(nuevoMetodo);
@@ -225,8 +219,6 @@ function FormularioCobro({
     }
 
     function resetearFormularioCobro() {
-        setPropina(sinPropina);
-        setCobroIncierto(null);
         setMetodoPago('efectivo');
         setMontoRecibido('');
         setCambioManual(null);
@@ -253,7 +245,7 @@ function FormularioCobro({
         try {
             await espera.resolverCobro(intento.current.fila, evidencia);
         } catch {
-            // El movimiento o la cola ya confirmó. La revisión sigue bloqueada
+            // El servidor confirmó el movimiento. La revisión sigue bloqueada
             // y se conciliará por clave al volver al POS.
         }
     }
@@ -286,7 +278,6 @@ function FormularioCobro({
             metodoPago,
             montoEfectivo: montoEfectivoRequerido,
             montoQr: montoQrRequerido,
-            ...(cobro?.importe > 0 && { propina: { ...propina, importe: String(cobro.importe) } }),
             referenciaQr: (metodoPago === 'qr' || metodoPago === 'mixto') && referenciaQr.trim() !== '' ? referenciaQr.trim() : null,
             montoRecibido: recibidoCentavos === null ? null : centavosABolivianos(recibidoCentavos),
             cambioEntregado: cambioQueSaleDeCaja,
@@ -306,11 +297,8 @@ function FormularioCobro({
         };
     }
 
-    const sinRed = Boolean(contextCaja?.estaOffline);
+    const sinRed = contextCaja?.conectado === false;
     const requierePin = superaLimiteCajero && usuario?.rol === 'user' && !descuentoInvalido && totalCentavos > 0;
-    const admitePropina = ['user', 'admin', 'propietario'].includes(usuario?.rol) && !sinRed &&
-        !esEnvioMototaxi && !conFacturaVenta && !requierePin && ['efectivo', 'qr', 'mixto'].includes(metodoPago);
-    const propinaValida = cobro && (!cobro.importe || (admitePropina && propina.confirmada));
     const firma = isOpen && requierePin && JSON.stringify([
         datosVenta(), subtotalBrutoCarrito, usuario.tenantId, usuario.id, usuario.deviceId, cajaAbierta?.veces_reabierta,
         descuentoVenta, motivoDescuento, cambioManual, montoRecibido, parteMixtaEditada
@@ -319,7 +307,7 @@ function FormularioCobro({
     const pendiente = supervisor.estado?.enviado;
     const aprobado = Boolean(supervisor.estado?.autorizacionId);
     const descuentoBloqueado = descuentoInvalido || (superaLimiteCajero && (!aprobado || sinRed));
-    const cierreBloqueado = Boolean(cobroIncierto) || (guardando && Boolean(borrador || requierePin || pendiente || cobro?.importe));
+    const cierreBloqueado = guardando || Boolean(sinRespuesta);
 
     function ventaConClave() {
         claveVentaRef.current ||= crypto.randomUUID();
@@ -327,7 +315,7 @@ function FormularioCobro({
     }
 
     function solicitarAprobacion(nombreUsuario, pin) {
-        if (!requierePin || !propinaValida || enviando.current || enRevision || !formularioRef.current.reportValidity()) return;
+        if (!requierePin || enviando.current || enRevision || !formularioRef.current.reportValidity()) return;
         setErrorLocal(null);
         if (sinRed || !navigator.onLine) {
             supervisor.descartar('Se necesita conexión para solicitar la aprobación.');
@@ -337,7 +325,7 @@ function FormularioCobro({
     }
 
     async function cancelarCobro() {
-        if (enviando.current || cobroIncierto) return;
+        if (enviando.current || sinRespuesta) return;
         if (pendiente && !borrador) {
             enviando.current = true;
             setGuardando(true);
@@ -357,11 +345,7 @@ function FormularioCobro({
     async function handleConfirmarCobro(e) {
         e.preventDefault();
         if (enviando.current || (borrador && !contextCaja.cobroVigente())) return;
-        if ((!pendiente && !cobroIncierto && intento.current?.fila.intento.via === 'linea') || (enRevision && !intento.current)) return;
-        if (!propinaValida || (cobro.importe && !navigator.onLine)) {
-            setErrorLocal('Revisa la propina y la conexión antes de cobrar.');
-            return;
-        }
+        if (!pendiente && (intento.current || enRevision)) return;
 
         if (carrito.length === 0) {
             setErrorLocal('Agrega al menos un producto al carrito.');
@@ -385,87 +369,38 @@ function FormularioCobro({
             return;
         }
 
-        if ((requierePin || pendiente) && (sinRed || !navigator.onLine)) {
-            setErrorLocal('Recupera la conexión para continuar con el cobro supervisado.');
+        if (sinRed || !navigator.onLine) {
+            setErrorLocal('Recupera la conexión para continuar con el cobro.');
             return;
         }
         onLimpiarAlertas?.();
         enviando.current = true;
+        let enviado = null;
         try {
             setErrorLocal(null);
             setSesionExpirada(false);
             setGuardando(true);
 
-            let payload = cobroIncierto ?? ventaConClave();
-
-            const estaOffline = intento.current ? intento.current.fila.intento.via === 'cola'
-                : contextCaja?.estaOffline || !navigator.onLine;
-            if (estaOffline && (requierePin || pendiente)) throw new Error('La aprobación exige conexión.');
-            if (estaOffline && payload.propina) throw new Error('La propina exige conexión.');
-            if (estaOffline) {
-                payload = {
-                    ...payload, usuarioId: usuarioActual?.id,
-                    cajaId: Number(payload.cajaId), origen_offline: true
-                };
+            if (contextCaja && !(await contextCaja.comprobarConexion())) {
+                throw new Error('No se envió la venta. Comprueba la conexión y vuelve a intentarlo.');
             }
-            const reintento = intento.current;
-            if (reintento) {
-                payload = reintento.payload;
-            } else if (borrador) {
-                const fila = await espera.iniciarCobro(borrador.id, payload, carrito, estaOffline ? 'cola' : 'linea');
+            if (contextCaja && !contextCaja.cobroVigente()) return;
+            let payload = sinRespuesta ?? ventaConClave();
+            if (borrador && !intento.current) {
+                const fila = await espera.iniciarCobro(borrador.id, payload, carrito);
                 intento.current = { fila, payload };
-            }
-            if (borrador && !contextCaja.cobroVigente()) return;
-
-            if (estaOffline) {
-                // Sin conexión — guardar en IndexedDB y mostrar ticket local
-                const tenantId = usuarioActual?.tenantId;
-                if (!tenantId) throw new Error('No se puede guardar la venta: sesión sin negocio.');
-                let existente = null;
-                if (reintento) {
-                    const tickets = await listarVentas(tenantId);
-                    existente = await buscarEvidencia(reintento.fila, [], tickets);
-                    if (!existente && tickets.some(t => t.claveVenta === payload.claveVenta)) {
-                        throw new Error('El ticket local no coincide con la solicitud original.');
-                    }
-                }
-                if (!existente) {
-                    if (borrador && !contextCaja.cobroVigente()) return;
-                    const clave = await guardarVentaPendiente(tenantId, payload);
-                    if (clave !== payload.claveVenta) throw new Error('Falta verificar la clave del ticket local.');
-                }
-                await finalizarIntento(existente || { claveVenta: payload.claveVenta, movimientoId: null });
-                if (borrador && !contextCaja.cobroVigente()) return;
-                resetearFormularioCobro();
-                claveVentaRef.current = null;
-                onVentaExitosa?.({
-                    movimientoId: `offline-${payload.claveVenta.slice(0, 8)}`,
-                    monto: totalCarrito,
-                    descuento: payload.descuento,
-                    montoEfectivo: payload.montoEfectivo,
-                    montoQr: payload.montoQr,
-                    montoRecibido: usaEfectivo ? (payload.montoRecibido ?? payload.montoEfectivo) : null,
-                    cambio: payload.cambioEntregado,
-                    metodoPago: payload.metodoPago,
-                    tipoComprobante: payload.tipoComprobante,
-                    offline: true,
-                    claveVenta: payload.claveVenta
-                });
-                onClose?.();
-                return;
+                if (!contextCaja.cobroVigente()) return;
             }
 
-            // Con conexión — flujo normal
             if (requierePin || pendiente) {
                 payload = supervisor.iniciarEnvio();
                 if (!payload) return;
             }
-            if (payload.propina) setCobroIncierto(payload);
+            enviado = payload;
             const res = await registrarVentaAction(payload);
-            if (!res.ok) {
-                if (payload.propina && res.status < 500 && !(cobroIncierto && res.status === 401)) {
-                    setCobroIncierto(null);
-                }
+            if (res?.ok === false) {
+                enviado = null;
+                setSinRespuesta(null);
                 if (payload.autorizacionId && [403, 422].includes(res.status)) {
                     supervisor.descartar(res.error);
                     if (!borrador) return;
@@ -487,14 +422,14 @@ function FormularioCobro({
                 throw new Error(res.error || 'Error al procesar la venta.');
             }
 
-            if (borrador || payload.autorizacionId || payload.propina) {
-                const evidencia = evidenciaRespuesta(payload.claveVenta, res);
-                if (!evidencia) throw new Error('El servidor no confirmó la clave y el movimiento.');
-                if (payload.autorizacionId) supervisor.confirmar();
-                if (borrador) {
-                    await finalizarIntento(evidencia);
-                    if (!contextCaja.cobroVigente()) return;
-                }
+            const evidencia = evidenciaRespuesta(payload.claveVenta, res);
+            if (!evidencia) throw new Error('El servidor no confirmó la clave y el movimiento.');
+            enviado = null;
+            setSinRespuesta(null);
+            if (payload.autorizacionId) supervisor.confirmar();
+            if (borrador) {
+                await finalizarIntento(evidencia);
+                if (!contextCaja.cobroVigente()) return;
             }
             resetearFormularioCobro();
             claveVentaRef.current = null;
@@ -503,11 +438,13 @@ function FormularioCobro({
         } catch (err) {
             if (borrador && !contextCaja.cobroVigente()) return;
             let mensaje = err.message;
+            if (enviado) void contextCaja?.comprobarConexion();
             if (intento.current) {
                 mensaje += ` Cobro en revisión. No vuelvas a cobrar. Clave ${intento.current.payload.claveVenta}.`;
-                if (intento.current.fila.intento.via === 'cola') {
-                    mensaje += ' Reintenta el guardado antes de salir. Si falta el ticket, al salir perderás los datos del pago.';
-                }
+            } else if (enviado && !enviado.autorizacionId) {
+                // Solo en este diálogo. La reconexión nunca envía un cobro por sí sola.
+                setSinRespuesta(enviado);
+                mensaje = 'Sin confirmación del servidor. No vuelvas a cobrar al cliente. Reintenta con la misma clave para confirmar la venta.';
             }
             setErrorLocal(mensaje);
             onError?.(intento.current ? 'Cobro en revisión. No vuelvas a cobrar. Verifica la clave en Ventas en espera.' : mensaje);
@@ -559,7 +496,7 @@ function FormularioCobro({
     if (!isOpen) return null;
 
     const hayCantidadInvalida = carrito.some(cantidadInvalida);
-    const importesValidos = propinaValida && carrito.length > 0 && totalCentavos > 0 && !faltaDineroRecibido &&
+    const importesValidos = carrito.length > 0 && totalCentavos > 0 && !faltaDineroRecibido &&
         !cambioInvalido && !hayCantidadInvalida && !mixtoDescuadrado && !descuentoInvalido;
 
     return (
@@ -635,7 +572,7 @@ function FormularioCobro({
                         onChangeCapture={() => {
                             if (aprobado && !pendiente) supervisor.descartar();
                         }}>
-                    <fieldset disabled={guardando || enRevision || pendiente || Boolean(cobroIncierto) || supervisor.estado?.solicitando} className="contents">
+                    <fieldset disabled={guardando || Boolean(sinRespuesta) || enRevision || pendiente || supervisor.estado?.solicitando} className="contents">
                     {/* CASILLAS SUPERIORES: TOTAL / CAMBIO REACTIVO */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         <div className="bg-sky-50/80 border-2 border-sky-500 rounded-xl p-3.5 flex flex-col justify-between">
@@ -644,7 +581,7 @@ function FormularioCobro({
                                     Total a Cobrar
                                 </div>
                                 <div className="text-2xl font-black text-sky-950 mt-0.5">
-                                    {cobro ? `Bs ${cobro.total.toFixed(2)}` : '—'}
+                                    Bs {totalCarrito.toFixed(2)}
                                 </div>
                             </div>
                             {descuentoAplicadoNum > 0 && !descuentoBloqueado && (
@@ -832,39 +769,6 @@ function FormularioCobro({
                         </div>
                     </div>
 
-                    {(admitePropina || !cobro || cobro.importe > 0) && (
-                        <div className="min-w-0 space-y-2 rounded-lg border border-slate-200 p-3 text-sm">
-                            <div className="grid gap-2 sm:grid-cols-2">
-                                <label>Propina voluntaria (Bs)
-                                    <input inputMode="decimal" value={propina.importe} aria-invalid={!cobro}
-                                        className="mt-1 block w-full rounded-lg border border-slate-300 p-2"
-                                        onChange={e => setPropina({ ...propina, importe: e.target.value, confirmada: false })} />
-                                </label>
-                                {cobro?.importe > 0 && <label>Medio de la propina
-                                    <select value={propina.medio} className="mt-1 block w-full rounded-lg border border-slate-300 p-2"
-                                        onChange={e => setPropina({ ...propina, medio: e.target.value, confirmada: false })}>
-                                        <option value="efectivo">Efectivo</option>
-                                        <option value="qr">QR</option>
-                                    </select>
-                                </label>}
-                            </div>
-                            {!cobro && <p role="alert">Indica un importe no negativo en centavos exactos.</p>}
-                            {!admitePropina && !cobroIncierto && <p role="alert">La propina requiere venta local en línea con recibo interno y sin PIN. Ponla en cero para continuar sin ella.</p>}
-                            {cobro?.importe > 0 && !mixtoDescuadrado && (
-                                <>
-                                    <div aria-live="polite" className="break-words text-slate-700">
-                                        Productos Bs {totalCarrito.toFixed(2)} · Propina Bs {cobro.importe.toFixed(2)}
-                                        <p className="font-semibold">Efectivo Bs {centavosABolivianos(cobro.efectivo).toFixed(2)} · QR Bs {centavosABolivianos(cobro.qr).toFixed(2)}</p>
-                                    </div>
-                                    <label className="flex items-center gap-2 py-1">
-                                        <input type="checkbox" disabled={!admitePropina} checked={propina.confirmada}
-                                            onChange={e => setPropina({ ...propina, confirmada: e.target.checked })} />
-                                        Confirmo la propina voluntaria en {propina.medio === 'qr' ? 'QR' : 'efectivo'}
-                                    </label>
-                                </>
-                            )}
-                        </div>
-                    )}
                     {/* Inputs según Método de Pago */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
                         {usaEfectivo && (
@@ -873,7 +777,7 @@ function FormularioCobro({
                                 <input
                                     type="number"
                                     step="0.01"
-                                    placeholder={`Ej. ${centavosABolivianos(efectivoFisico ?? 0).toFixed(2)}`}
+                                    placeholder={`Ej. ${montoEfectivoRequerido.toFixed(2)}`}
                                     value={montoRecibido}
                                     onChange={(e) => setMontoRecibido(e.target.value)}
                                     className="w-full px-3 py-2 rounded-lg border-2 border-sky-400 bg-white text-base font-bold text-slate-900 focus:outline-hidden focus:ring-2 focus:ring-sky-300"
@@ -913,12 +817,12 @@ function FormularioCobro({
                     </div>
 
                     {/* Botones rápidos de billetes en efectivo */}
-                    {usaEfectivo && efectivoFisico > 0 && (
+                    {usaEfectivo && efectivoCentavos > 0 && (
                         <div className="flex gap-1.5 flex-wrap items-center">
                             <span className="text-xs text-slate-500 font-semibold">Billetes rápidos:</span>
                             <button
                                 type="button"
-                                onClick={() => setMontoRecibido(String(centavosABolivianos(efectivoFisico)))}
+                                onClick={() => setMontoRecibido(String(montoEfectivoRequerido))}
                                 className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-sky-50 border border-sky-200 text-sky-700 hover:bg-sky-100 hover:border-sky-300 transition-colors cursor-pointer shadow-xs"
                             >
                                 Exacto
@@ -1134,11 +1038,6 @@ function FormularioCobro({
                         </p>
                     )}
                     {/* Botones de Acción */}
-                    {cobroIncierto && !guardando && (
-                        <p role="alert" className="rounded-lg bg-amber-50 p-3 text-sm [overflow-wrap:anywhere]">
-                            No vuelvas a cobrar. Recupera el resultado en línea con la misma clave {cobroIncierto.claveVenta}.
-                        </p>
-                    )}
                     <div className="flex flex-wrap gap-2.5 pt-2 border-t border-slate-200 justify-end items-center shrink-0">
                         <button
                             type="button"
@@ -1148,19 +1047,19 @@ function FormularioCobro({
                         >
                             {enRevision ? 'Dejar en revisión' : 'Cancelar'}
                         </button>
-                        {(guardando || pendiente || cobroIncierto || !enRevision || borrador.intento.via === 'cola') && (
+                        {(guardando || pendiente || !enRevision) && (
                         <button
                             type="submit"
                             form="venta-pos"
-                            disabled={guardando || !importesValidos || descuentoBloqueado || (pendiente && sinRed)}
+                            disabled={guardando || !importesValidos || descuentoBloqueado || sinRed}
                             className="px-5 py-2 text-sm font-bold rounded-lg bg-sky-600 hover:bg-sky-700 active:bg-sky-800 text-white shadow-xs transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
                         >
                             {guardando ? (
                                 <span>Procesando...</span>
-                            ) : pendiente || cobroIncierto ? (
+                            ) : pendiente ? (
                                 <span>Recuperar resultado</span>
-                            ) : enRevision ? (
-                                <span>Reintentar guardado local</span>
+                            ) : sinRespuesta ? (
+                                <span>Reintentar con la misma clave</span>
                             ) : (
                                 <>
                                     <CheckCircle2 className="w-4 h-4" />

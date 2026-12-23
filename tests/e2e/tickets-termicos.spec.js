@@ -1,5 +1,5 @@
 const {
-  test, expect, productos, iniciarCajero, elegirProducto, abrirCobro, vender,
+  test, expect, productos, iniciarCajero, elegirProducto, abrirCobro, confirmarVenta, vender,
   consultarStock, filaMovimiento,
 } = require('./helpers/ciclo-comercial');
 const { escenarios, prepararDatosComerciales } = require('./helpers/datos-comerciales');
@@ -24,20 +24,6 @@ async function prepararNegocio(pool) {
   } finally {
     cliente.release();
   }
-}
-
-async function leerCola(page) {
-  return page.evaluate(() => new Promise((resolve, reject) => {
-    const abrir = indexedDB.open('pos-offline-v1', 1);
-    abrir.onerror = () => reject(abrir.error);
-    abrir.onsuccess = () => {
-      const db = abrir.result;
-      const tx = db.transaction('ventas_pendientes');
-      const consulta = tx.objectStore('ventas_pendientes').getAll();
-      tx.oncomplete = () => { db.close(); resolve(consulta.result); };
-      tx.onerror = () => { db.close(); reject(tx.error); };
-    };
-  }));
 }
 
 function esAccion(solicitud) {
@@ -138,7 +124,8 @@ test('ticket original, recuperación y copias consultan la venta sin volver a co
     const confirmadas = await ventas();
     expect(confirmadas).toHaveLength(2);
     segunda = confirmadas[1].id;
-    await confirmar.click();
+    await expect(cobro.getByLabel(/Billete Recibido/)).toBeDisabled();
+    await cobro.getByRole('button', { name: 'Reintentar con la misma clave' }).click();
     await expect(cobro).toBeHidden();
     await expect(page.getByText(`Último Ticket #${segunda}: Cobrado Bs 27.50 (EFECTIVO)`, { exact: true })).toBeVisible();
     await expect(page.getByText('Entregó cliente: Bs 0.00', { exact: true })).toHaveCount(0);
@@ -204,53 +191,24 @@ test('ticket original, recuperación y copias consultan la venta sin volver a co
     await expect(page.getByText(/La salida en papel se comprueba/)).toBeVisible();
   });
 
-  await test.step.skip('El ticket local espera la confirmación y conserva su único registro en la cola', async () => {
+  await test.step('La interrupción no produce un ticket. Solo se imprime al confirmar en línea', async () => {
     await page.getByRole('button', { name: 'Abrir menú de navegación', exact: true }).click();
     await page.getByRole('link', { name: /Punto de Venta \(Cobrar\)/ }).click();
     await elegirProducto(page, jugo);
     const cobro = await abrirCobro(page, jugo.precio);
     await context.setOffline(true);
     await expect(page.getByText('Sin conexión', { exact: true })).toBeVisible();
-    await cobro.getByRole('button', { name: 'Confirmar Cobro (EFECTIVO)' }).click();
-    await expect(page.getByText(/Guardada localmente — pendiente de confirmación/)).toBeVisible();
-    await expect(imprimir).toHaveCount(0);
-    const colaInicial = await leerCola(page);
-    expect(colaInicial).toHaveLength(1);
-    expect(colaInicial[0].estado).toBe('pendiente');
-
-    const enviada = Promise.withResolvers();
-    const liberar = Promise.withResolvers();
-    await page.route('**/caja/pos', async ruta => {
-      if (esAccion(ruta.request()) && ruta.request().postData()?.includes(colaInicial[0].claveVenta)) {
-        enviada.resolve();
-        await liberar.promise;
-      }
-      await ruta.continue();
-    });
-    try {
-      await context.setOffline(false);
-      await enviada.promise;
-      await expect(imprimir).toHaveCount(0);
-      expect(await ventas()).toHaveLength(2);
-    } finally {
-      liberar.resolve();
-    }
-    await expect(imprimir).toBeEnabled();
-    await page.unroute('**/caja/pos');
-    const colaFinal = await leerCola(page);
-    expect(colaFinal).toEqual([expect.objectContaining({
-      claveVenta: colaInicial[0].claveVenta, estado: 'sincronizada',
-    })]);
-    const id = String(colaFinal[0].movimientoId);
+    expect(await ventas()).toHaveLength(2);
+    await context.setOffline(false);
+    await expect(cobro).toBeVisible();
+    expect(await ventas()).toHaveLength(2);
+    const id = await confirmarVenta(page, cobro, 'efectivo', jugo.precio);
     await imprimir.click();
     await expect(recibo.getByText(`Movimiento #${id}`, { exact: true })).toBeVisible();
-    await expect(recibo.getByText('COPIA', { exact: true })).toBeVisible();
     await imprimirAhora.click();
     await expect(page.getByText(/La salida en papel se comprueba/)).toBeVisible();
     expect((await leerDialogos()).at(-1)).toContain(`Movimiento #${id}`);
-    const confirmadas = await ventas();
-    expect(confirmadas).toHaveLength(3);
-    expect(confirmadas[2]).toEqual({ id, clave_venta: colaInicial[0].claveVenta });
+    expect(await ventas()).toHaveLength(3);
     await verificarVenta(id, '20.00', jugo);
   });
 

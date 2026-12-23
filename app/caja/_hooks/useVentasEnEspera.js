@@ -5,7 +5,6 @@ import {
     cambiarBorrador, conciliarEspera, leerBorrador, listarBorradores, nuevoIdBorrador, resolverIntento
 } from '../_lib/espera-db';
 import { ambitoEspera, esEditable, huellaVenta, MAX_BORRADORES } from '../_lib/ventas-en-espera';
-import { sedeLocal } from '../_lib/offline-db';
 import {
     cantidadEnDiezMilesimas, crearLineaCarrito, leerImporteCentavos, maximoProducto,
     precioUnitarioCentavos, subtotalLineaCentavos
@@ -15,6 +14,14 @@ import { centavosABolivianos, proporcionRedondeadaCentavos, sumarCentavos } from
 export const ALIAS_ESPERA = Array.from({ length: MAX_BORRADORES }, (_, i) => `Mesa ${i + 1}`);
 const AVISO_ESPERA = 'pos-espera-cambio';
 const INTERVALO_CONTROL = 20_000;
+
+export function sedeLocal(usuario) {
+    if (usuario?.sedeId === undefined) return 'unica';
+    if (!['string', 'number'].includes(typeof usuario.sedeId) || !/^[1-9]\d*$/.test(String(usuario.sedeId))) {
+        throw new Error('Sede sin verificar.');
+    }
+    return String(usuario.sedeId);
+}
 
 export function identidadEspera(usuario, caja) {
     if (usuario?.rol !== 'user' || caja?.estado !== 'abierta' || String(caja.usuario_id) !== String(usuario.id)) return null;
@@ -229,7 +236,6 @@ export function useVentasEnEspera({
     identidad, conectado, verificarCatalogo, carritoHook, bloqueo, posOcupado, onError, onMensaje
 }) {
     const ambitoActual = useRef(null);
-    const ultimoCatalogo = useRef(null);
     const activoRef = useRef(null);
     const pendienteAlta = useRef(null);
     const renovacion = useRef(null);
@@ -261,7 +267,6 @@ export function useVentasEnEspera({
         comprobarAmbito(origen);
         const { productos } = await verificarCatalogo(origen);
         comprobarAmbito(origen);
-        ultimoCatalogo.current = { origen, productos };
         return productos;
     }, [comprobarAmbito, verificarCatalogo]);
 
@@ -343,13 +348,12 @@ export function useVentasEnEspera({
     }, [recargar]);
 
     useEffect(() => {
-        if (!identidad) return;
+        if (!identidad || !conectado) return;
         const timer = window.setInterval(() => {
+            if (!navigator.onLine) return;
             const actual = activoRef.current;
             if (actual?.origen !== identidad || actual.perdido || actual.fila.intento || bloqueo.current || renovacion.current) return;
-            // La verificación de sesión no debe retener el control de edición
-            // si se corta la red mientras se prepara el ticket local.
-            if (conectado && navigator.onLine) void refrescar();
+            void refrescar();
             const operacion = cambiar(identidad, { tipo: 'renovar', id: actual.fila.id, revision: actual.fila.revision })
                 .then(fila => publicarActivo(identidad, fila));
             renovacion.current = operacion.catch(err => {
@@ -363,9 +367,9 @@ export function useVentasEnEspera({
         return () => window.clearInterval(timer);
     }, [bloqueo, cambiar, conectado, identidad, onError, publicarActivo, refrescar]);
 
-    async function ejecutar(operacion, { cobroLocal = false } = {}) {
+    async function ejecutar(operacion) {
         if (bloqueo.current || posOcupado()) return false;
-        if (!identidad || (!conectado && !cobroLocal)) {
+        if (!identidad || !conectado || !navigator.onLine) {
             onError('Conéctate para verificar la sesión, la terminal y el turno.');
             return false;
         }
@@ -530,16 +534,11 @@ export function useVentasEnEspera({
         if (actual?.origen !== origen || actual.perdido || actual.fila.intento) {
             throw new Error('Verifica el control del borrador antes de cobrar.');
         }
-        const sinRed = !conectado || !navigator.onLine;
-        if (sinRed && ultimoCatalogo.current?.origen !== origen) {
-            throw new Error('Conéctate para verificar el pedido antes de cobrar.');
-        }
-        const catalogo = sinRed ? ultimoCatalogo.current.productos : await verificar(origen);
+        const catalogo = await verificar(origen);
         const pedido = carritoHook.finalizarCarrito(catalogo, { validarStock: false });
         const contenido = proyectar(pedido);
         const vista = revalidar(contenido, catalogo);
         if (vista.cambios.length || vista.conflictos.length) {
-            if (sinRed) throw new Error('Conéctate para revisar los cambios del pedido antes de cobrar.');
             setRevision({ origen, fila: actual.fila, contenido, catalogo, omitidas: [], vista, paraCobro: true });
             return false;
         }
@@ -548,9 +547,9 @@ export function useVentasEnEspera({
         publicarActivo(origen, fila);
         abrir();
         return true;
-    }, { cobroLocal: true });
+    });
 
-    async function iniciarCobro(id, payload, carrito, via) {
+    async function iniciarCobro(id, payload, carrito) {
         if (bloqueo.current) throw new Error('Hay una operación de espera en curso.');
         bloqueo.current = true;
         try {
@@ -558,23 +557,19 @@ export function useVentasEnEspera({
             comprobarAmbito(identidad);
             const actual = activoRef.current;
             if (actual?.origen !== identidad || actual.fila.id !== id || actual.perdido || actual.fila.intento ||
-                Number(payload.cajaId) !== identidad.cajaId ||
-                (via === 'cola' && Number(payload.usuarioId) !== identidad.usuarioId)) {
+                Number(payload.cajaId) !== identidad.cajaId || !conectado || !navigator.onLine) {
                 throw new Error('Verifica el control del borrador antes de cobrar.');
             }
             const pedido = { carrito: normalizarCarrito(carrito), descuentoVenta: payload.descuento };
-            // La cola conserva la solicitud original para validarla al volver.
-            if (via === 'linea') {
-                const vista = revalidar(proyectar(pedido), await verificar(identidad));
-                if (vista.cambios.length || vista.conflictos.length) {
-                    throw new Error('El catálogo cambió. Cierra el cobro y vuelve a revisar el pedido.');
-                }
+            const vista = revalidar(proyectar(pedido), await verificar(identidad));
+            if (vista.cambios.length || vista.conflictos.length) {
+                throw new Error('El catálogo cambió. Cierra el cobro y vuelve a revisar el pedido.');
             }
             const huella = await huellaVenta(payload);
             comprobarAmbito(identidad);
             const fila = await cambiar(identidad, {
                 tipo: 'iniciar_cobro', id, revision: actual.fila.revision, ...pedido,
-                claveVenta: payload.claveVenta, via, huella
+                claveVenta: payload.claveVenta, via: 'linea', huella
             });
             comprobarAmbito(identidad);
             publicarActivo(identidad, fila);

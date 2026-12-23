@@ -217,7 +217,7 @@ test('PLAN-005 · concilia cobros del titular, verifica la sesión reciente y se
             await aLaVista(page);
             await page.getByRole('combobox', { name: 'Negocio', exact: true }).selectOption(a);
             await page.getByRole('combobox', { name: 'Moneda', exact: true }).selectOption('BOB');
-            await page.getByLabel('Periodo', { exact: true }).fill('2024-03');
+            await page.getByRole('main').getByLabel('Periodo', { exact: true }).fill('2024-03');
             await boton(page, 'Filtrar cobros').click();
             await expect(moneda(page, 'USD')).toHaveCount(0);
             await expect(monto(moneda(page, 'BOB'), 'Recibido neto')).toHaveText('60,00 BOB');

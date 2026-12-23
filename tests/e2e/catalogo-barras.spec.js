@@ -1,0 +1,65 @@
+const { test, expect, iniciarAdmin } = require('./helpers/ciclo-comercial');
+
+test.use({ escenario: 'barras', viewport: { width: 360, height: 800 } });
+
+test('Catálogo · guardar, buscar, corregir una colisión y reabrir tras retirar el código', async ({ page }) => {
+    await iniciarAdmin(page, 'admin', '/admin/catalogo');
+    const alta = page.getByRole('form', { name: 'Registrar producto' });
+    const campo = contenedor => contenedor.getByRole('textbox', { name: 'Código de barras (opcional)' });
+    const buscar = page.getByRole('textbox', { name: 'Buscar artículos' });
+    const fila = nombre => page.getByRole('row').filter({ has: page.getByText(nombre, { exact: true }) });
+    const editar = nombre => fila(nombre).getByRole('button', { name: 'Editar' }).click();
+    const modal = page.getByRole('dialog', { name: /Editar Producto/ });
+    const guardar = () => modal.getByRole('button', { name: 'Guardar Cambios' }).click();
+
+    await alta.getByLabel(/Nombre del Artículo/).fill('Taza azul');
+    await alta.getByLabel(/Precio de Venta/).fill('18.50');
+    await alta.getByRole('button', { name: /Libre/ }).click();
+    await campo(alta).focus();
+    await page.keyboard.type('000123');
+    await page.keyboard.press('Enter');
+    await expect(campo(alta)).toHaveValue('000123');
+    await page.keyboard.press('Tab');
+    await alta.getByRole('button', { name: 'Guardar Producto en Catálogo' }).click();
+    await expect(campo(alta)).toHaveValue('');
+    await expect(fila('Taza azul')).toContainText('000123');
+    await page.reload();
+    await buscar.fill('123');
+    await expect(page.getByText(/No se encontraron artículos/)).toBeVisible();
+    await buscar.fill('000123');
+    await editar('Taza azul');
+    await expect(campo(modal)).toHaveValue('000123');
+    await expect(modal.getByLabel(/Precio de Venta/)).toHaveValue('18.5');
+    await modal.getByRole('button', { name: 'Cancelar' }).click();
+
+    await buscar.fill('cafe');
+    await editar('Cafe E2E');
+    await campo(modal).fill('000123');
+    await guardar();
+    await expect(modal.getByRole('alert')).toContainText('ya está asignado');
+    await expect(campo(modal)).toHaveValue('000123');
+    await campo(modal).press('End');
+    await campo(modal).press('Shift+ArrowLeft');
+    await campo(modal).press('Shift+ArrowLeft');
+    await campo(modal).press('Shift+ArrowLeft');
+    await campo(modal).press('Control+c');
+    await campo(modal).press('Control+a');
+    await campo(modal).press('Control+v');
+    await expect(campo(modal)).toHaveValue('123');
+    await guardar();
+    await expect(fila('Cafe E2E')).toContainText('123');
+    await page.reload();
+    await buscar.fill('123');
+    await expect(fila('Taza azul')).toHaveCount(0);
+    await editar('Cafe E2E');
+    await expect(campo(modal)).toHaveValue('123');
+    await campo(modal).fill('');
+    await guardar();
+    await expect(modal).toBeHidden();
+    await buscar.fill('123');
+    await expect(page.getByText(/No se encontraron artículos/)).toBeVisible();
+    await page.reload();
+    await buscar.fill('cafe');
+    await editar('Cafe E2E');
+    await expect(campo(modal)).toHaveValue('');
+});

@@ -170,30 +170,28 @@ prueba('compra, corrección, merma, ajuste y Kardex independientes', async ({ lo
     }
 });
 
-prueba('pendiente acreditado, reapertura del original, faltante local y recuperación con turno cerrado', async ({
-    a, local, pools, titular, centro, sur
+prueba('el POS rechaza la cola anterior y respeta stock y apertura al reconectar', async ({
+    local, pools, titular, centro, sur
 }) => {
-    const { rows: [fila] } = await pools.a.query('SELECT fecha_apertura FROM cajas WHERE id=1');
-    const datos = { ...venta(1, 2, 9), deviceId: 1, tenantId: a.tenantId, apertura: 0,
-        origen_offline: true, created_at: new Date(fila.fecha_apertura.getTime()+1).toISOString() };
+    const datos = { ...venta(1, 2), deviceId: 1, apertura: 1 };
     const cobrar = token => local(token, () => ventas.registrarVentaCompleta(datos));
     await assert.rejects(cobrar(centro), { status: 403 });
-    await local(titular, () => ventas.acreditarPendiente(datos));
-    await assert.rejects(local(centro, () => ventas.registrarVentaCompleta({ ...datos, apertura: 1 })), { status: 403 });
-    await assert.rejects(local(sur, () => ventas.registrarVentaCompleta({ ...venta(2, 3), claveVenta: datos.claveVenta })),
-        { status: 403 });
     await assert.rejects(cobrar(sur), { status: 403 });
     await local(titular, () => cerrarCaja(1, 110, 1, 20));
     await assert.rejects(cobrar(centro), /abierta/);
-    await local(titular, () => reabrirCajaConPermiso(1, 1, 'Conciliar pendiente'));
+    await local(titular, () => reabrirCajaConPermiso(1, 1, 'Revisar caja'));
+    await assert.rejects(local(centro, () => ventas.registrarVentaCompleta({
+        ...datos, origen_offline: true, created_at: new Date().toISOString()
+    })), { status: 422 });
+    await assert.rejects(local(centro, () => ventas.registrarVentaCompleta(venta(1, 2, 9))), /Stock insuficiente/);
     const [r1,r2] = await Promise.all([cobrar(centro), cobrar(centro)]);
     assert.equal(r1.movimientoId, r2.movimientoId);
     assert.ok(r1.repetida || r2.repetida);
-    assert.equal((await local(titular, inv.obtenerInsumos))[0].stock_actual, -1);
+    assert.equal((await local(titular, inv.obtenerInsumos))[0].stock_actual, 7);
     assert.equal((await local(sur, inv.obtenerInsumos))[0].stock_actual, 0);
     assert.deepEqual((await pools.a.query('SELECT apertura_origen, apertura_registro FROM operacion.cobros')).rows,
-        [{ apertura_origen: 0, apertura_registro: 1 }]);
-    await local(titular, () => ventas.anularMovimientoConPermiso(1, r1.movimientoId, 'Devolver pendiente'));
+        [{ apertura_origen: 1, apertura_registro: 1 }]);
+    await local(titular, () => ventas.anularMovimientoConPermiso(1, r1.movimientoId, 'Anular cobro'));
     assert.equal((await local(titular, inv.obtenerInsumos))[0].stock_actual, 8);
     await local(titular, () => cerrarCaja(1, 110, 1, 20));
     assert.equal((await cobrar(centro)).movimientoId, r1.movimientoId);

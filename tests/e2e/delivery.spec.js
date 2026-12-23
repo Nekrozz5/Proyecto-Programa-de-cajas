@@ -31,26 +31,6 @@ async function prepararCobro(page, titulo) {
   return cobro;
 }
 
-function leerColaOffline(page) {
-  return page.evaluate(() => new Promise((resolve, reject) => {
-    const abrir = indexedDB.open('pos-offline-v1');
-    abrir.onerror = () => reject(abrir.error);
-    abrir.onsuccess = () => {
-      const db = abrir.result;
-      const tx = db.transaction('ventas_pendientes', 'readonly');
-      const registros = tx.objectStore('ventas_pendientes').getAll();
-      tx.oncomplete = () => {
-        db.close();
-        resolve(registros.result);
-      };
-      tx.onerror = () => {
-        db.close();
-        reject(tx.error || registros.error);
-      };
-    };
-  }));
-}
-
 test.describe('Despacho por mototaxi', () => {
   test.use({ escenario: 'J' });
 
@@ -118,53 +98,21 @@ test.describe('Despacho por mototaxi', () => {
   });
 });
 
-test.describe.skip('Despacho sin conexión', () => {
+test.describe('Despacho que pierde la conexión', () => {
   test.use({ escenario: 'K' });
 
-  test('IndexedDB conserva los datos y la sincronización los registra en PostgreSQL', async ({ page, context, paginaAdmin, turno, consultar }) => {
+  test('el cliente y el pedido quedan en el formulario hasta confirmar en línea', async ({ page, context, paginaAdmin, turno, consultar }) => {
     await habilitarDelivery(paginaAdmin, page, consultar);
     const cobro = await prepararCobro(page, 'Efectivo');
     await prepararMototaxi(cobro);
     await context.setOffline(true);
     await expect(page.getByText('Sin conexión', { exact: true })).toBeVisible();
-    await expect(cobro.getByLabel('Cliente (Opcional):')).toHaveValue(entrega.cliente);
-    await cobro.getByRole('button', { name: 'Confirmar Cobro (EFECTIVO)' }).click();
-    await expect(cobro).toBeHidden();
-    await expect(page.getByText(/Guardada localmente/)).toBeVisible();
-
-    const cobroLocal = await prepararCobro(page, 'QR');
-    await expect(cobroLocal.getByRole('checkbox', { name: nombreEnvio })).not.toBeChecked();
-    await cobroLocal.getByRole('button', { name: 'Confirmar Cobro (QR)' }).click();
-    await expect(cobroLocal).toBeHidden();
-    const cola = await leerColaOffline(page);
-    expect(cola).toHaveLength(2);
-    const envio = cola.find(({ payload }) => payload.canalVenta === 'mototaxi');
-    const local = cola.find(({ payload }) => payload.canalVenta === 'local');
-    expect(envio).toMatchObject({
-      estado: 'pendiente',
-      payload: { datosEntrega: entrega, referenciaExterna: null, origen_offline: true, metodoPago: 'efectivo' },
-    });
-    expect(local).toMatchObject({
-      estado: 'pendiente',
-      payload: { datosEntrega: null, referenciaExterna: null, origen_offline: true, metodoPago: 'qr' },
-    });
-    expect(await consultar('SELECT id FROM movimientos WHERE caja_id = $1', [turno.id])).toEqual([]);
-
+    expect(await consultar('SELECT id FROM movimientos')).toEqual([]);
     await context.setOffline(false);
-    await expect.poll(async () => (await leerColaOffline(page)).map(({ estado }) => estado)).toEqual([
-      'sincronizada', 'sincronizada',
-    ]);
-    const movimientos = await consultar(`
-      SELECT m.clave_venta, m.canal_venta, m.datos_entrega::jsonb, m.referencia_externa,
-        m.origen_offline, m.sincronizado_en, m.fecha_hora, u.nombre AS operador
-      FROM movimientos m JOIN usuarios u ON u.id = m.usuario_id WHERE m.caja_id = $1 ORDER BY m.id
-    `, [turno.id]);
-    expect(movimientos).toHaveLength(2);
-    for (const { claveVenta, payload, timestamp } of [envio, local]) {
-      expect(movimientos.find(({ clave_venta }) => clave_venta === claveVenta)).toMatchObject({
-        canal_venta: payload.canalVenta, datos_entrega: payload.datosEntrega, referencia_externa: null,
-        origen_offline: true, sincronizado_en: expect.any(Date), fecha_hora: new Date(timestamp), operador: turno.operador,
-      });
-    }
+    await expect(cobro.getByLabel('Cliente (Opcional):')).toHaveValue(entrega.cliente);
+    expect(await consultar('SELECT id FROM movimientos')).toEqual([]);
+    const id = await confirmarVenta(page, cobro, 'efectivo', producto.precio);
+    expect(await consultar('SELECT id, canal_venta, datos_entrega::jsonb, origen_offline FROM movimientos'))
+      .toEqual([{ id, canal_venta: 'mototaxi', datos_entrega: entrega, origen_offline: false }]);
   });
 });

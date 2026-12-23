@@ -40,7 +40,13 @@ async function accionDenegada(res) {
 test('15.04 · titular, directorio, ficha, auditoría, revocación y recuperación', async ({ page, context, request }) => {
     test.setTimeout(210000);
     const prohibidas = [];
+    let sondeos = 0;
     page.on('request', req => {
+        // La comprobación de conexión del panel no usa ninguna API de negocio.
+        if (req.url() === panel + '/api/health' && req.method() === 'GET' && req.postData() === null) {
+            sondeos++;
+            return;
+        }
         if (/\/(api\/|manifest\.json|icons\/)/.test(req.url())) prohibidas.push(new URL(req.url()).pathname);
     });
     page.on('response', res => {
@@ -49,22 +55,25 @@ test('15.04 · titular, directorio, ficha, auditoría, revocación y recuperaci�
     const titular = await inscribirTitular(page);
     await expect(ingreso(page)).toBeVisible();
     await ingresarPlataforma(page, titular);
+    // La navegación entre filtros puede conservar temporalmente la vista anterior oculta.
+    const vista = page.getByRole('main');
     const total = Object.keys(JSON.parse(process.env.TENANT_DATABASE_URLS_JSON)).length;
-    await expect(page.locator('dd').first()).toHaveText(String(total));
+    await expect(vista.locator('dd').first()).toHaveText(String(total));
     await enlace(page, 'Negocios').focus();
     await page.keyboard.press('Enter');
-    await expect(page.getByText('Página 1')).toBeVisible();
+    await expect(vista.getByText('Página 1')).toBeVisible();
     await boton(page, 'Siguiente').click();
-    await expect(page.getByText('Página 2')).toBeVisible();
-    await expect(page.locator('dd').first()).toHaveText(String(total));
+    await expect(vista.getByText('Página 2')).toBeVisible();
+    await expect(vista.locator('dd').first()).toHaveText(String(total));
     await boton(page, 'Anterior').click();
-    await page.getByLabel('Estado').selectOption('suspendido');
+    await expect(vista.getByText('Página 1')).toBeVisible();
+    await vista.getByLabel('Estado').selectOption('suspendido');
     await boton(page, 'Filtrar').click();
-    await expect(page.getByText('Sin negocios para estos filtros.')).toBeVisible();
-    await page.getByLabel('Estado').selectOption('activo');
-    await page.getByLabel('Buscar negocio').fill('cafeteria');
+    await expect(vista.getByText('Sin negocios para estos filtros.')).toBeVisible();
+    await vista.getByLabel('Estado').selectOption('activo');
+    await vista.getByLabel('Buscar negocio').fill('cafeteria');
     await boton(page, 'Filtrar').click();
-    await expect(page.locator('dd').first()).toHaveText('2');
+    await expect(vista.locator('dd').first()).toHaveText('2');
     const consulta = page.waitForResponse(r => r.request().method() === 'POST' && r.url().includes('vista=ficha'));
     await enlace(page, 'Ver ficha de ' + marca).click();
     await expect(page.getByRole('heading', { name: marca })).toBeVisible();
@@ -88,17 +97,17 @@ test('15.04 · titular, directorio, ficha, auditoría, revocación y recuperaci�
     await sinDatos(cruzada);
     expect((await repetir(request, accion, comercio, cookie, comercio)).status()).toBe(404);
     await enlace(page, 'Ver auditoría del negocio').click();
-    await expect(page.getByText('negocios.leer', { exact: true }).first()).toBeVisible();
-    await page.locator('summary').first().click();
-    await expect(page.locator('details[open]').getByText(new URL(profunda).searchParams.get('id'), { exact: true })).toBeVisible();
-    await page.getByLabel('Destino (UUID)').fill('invalido');
+    await expect(vista.getByText('negocios.leer', { exact: true }).first()).toBeVisible();
+    await vista.locator('summary').first().click();
+    await expect(vista.locator('details[open]').getByText(new URL(profunda).searchParams.get('id'), { exact: true })).toBeVisible();
+    await vista.getByLabel('Destino (UUID)').fill('invalido');
     await boton(page, 'Filtrar').click();
-    await expect(page.locator('main [role="alert"]')).toContainText('Parámetros');
+    await expect(vista.getByRole('alert')).toContainText('Parámetros');
     await boton(page, 'Reintentar').click();
-    await expect(page.locator('main [role="alert"]')).toBeVisible();
+    await expect(vista.getByRole('alert')).toBeVisible();
     await enlace(page, 'Limpiar').click();
     await boton(page, 'Siguiente').click();
-    await expect(page.getByText('Página 2')).toBeVisible();
+    await expect(vista.getByText('Página 2')).toBeVisible();
 
     const otra = await context.newPage();
     await otra.goto(profunda);
@@ -130,7 +139,7 @@ test('15.04 · titular, directorio, ficha, auditoría, revocación y recuperaci�
     await page.setViewportSize({ width: 375, height: 812 });
     await credenciales(page, titular);
     await boton(page, 'Usar código de recuperación').click();
-    await page.getByLabel('Código de recuperación').fill(titular.reserva);
+    await vista.getByLabel('Código de recuperación').fill(titular.reserva);
     await boton(page, 'Reemplazar el factor').click();
     await confirmarInscripcion(page, titular);
     await expect(ingreso(page)).toBeVisible();
@@ -142,7 +151,7 @@ test('15.04 · titular, directorio, ficha, auditoría, revocación y recuperaci�
     const nuevaCookie = await lectura.headerValue('cookie');
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await enlace(page, 'Ver auditoría del negocio').click();
-    await expect(page.getByText('negocios.leer', { exact: true }).first()).toBeVisible();
+    await expect(vista.getByText('negocios.leer', { exact: true }).first()).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await boton(page, 'Salir').click();
     await expect(ingreso(page)).toBeVisible();
@@ -151,6 +160,7 @@ test('15.04 · titular, directorio, ficha, auditoría, revocación y recuperaci�
     await expect(ingreso(page)).toBeVisible();
     await expect(page.getByText(marca)).toHaveCount(0);
     await sinDatos(await page.goto(profunda));
+    expect(sondeos).toBeGreaterThan(0);
     expect(prohibidas).toEqual([]);
 
     for (const slug of ['cafeteria', marca]) {

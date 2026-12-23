@@ -423,8 +423,7 @@ test('16.03 · POS aislado, cortes, recuperación del cobro, conciliación y fal
         const ticket = {
             cajaId, claveVenta: randomUUID(), tenantId: ids.a, usuarioId: 7,
             items: [{ productoId: 1, cantidad: 1, precio: 25, nombre: 'Producto' }],
-            metodoPago: 'efectivo', montoRecibido: 25, cambioEntregado: 0,
-            origen_offline: true, created_at: new Date().toISOString()
+            metodoPago: 'efectivo', montoRecibido: 25, cambioEntregado: 0
         };
         reloj('2024-03-04T03:59Z');
         assert.equal(resultado(await acceso()).consultar, true);
@@ -436,9 +435,11 @@ test('16.03 · POS aislado, cortes, recuperación del cobro, conciliación y fal
         assert.equal((await comparar()).status, 403);
         local('a', tokens.cajero);
         assert.equal((await abrir(2)).status, 403);
-        assert.equal((await pos.registrarVentaAction(ticket)).status, 403);
+        assert.equal((await pos.registrarVentaAction({ ...ticket, origen_offline: true })).status, 422);
         assert.equal((await pos.reabrirTurnoAction({ cajaId })).status, 403);
         local('a', tokens.a);
+        assert.equal((await pos.registrarVentaAction({ ...ticket, origen_offline: true, created_at: new Date().toISOString() })).status, 422);
+        assert.equal((await pools.a.query('SELECT id FROM movimientos')).rowCount, 0);
         const primera = resultado(await pos.registrarVentaAction(ticket)).venta;
         assert.equal(primera.claveVenta, ticket.claveVenta);
         await control.query('ALTER TABLE plataforma_suscripciones RENAME COLUMN vence_el TO corte_ilegible');

@@ -66,17 +66,28 @@ function fichaNegocio(fila) {
 
 // Las columnas de texto del historial también admiten eventos anteriores o
 // externos al escritor de la aplicación. Nunca devolver texto libre de esas filas.
-const OPERACIONES = new Set([
+// Catálogo de lectura. Incluye inserciones directas sin ampliar los permisos de los escritores.
+const OPERACIONES_PUBLICAS = new Set([
     'alta', 'renovar_alta', 'preparar', 'inscribir', 'ingreso', 'factor', 'confirmar',
     'recuperar', 'sesion', 'cerrar', 'cerrar_todas', 'cambiar_password', 'bloquear',
-    'negocios.leer', 'auditoria.leer'
+    'negocios.leer', 'auditoria.leer',
+    'planes.leer', 'planes.versionar', 'planes.asignar',
+    'suscripciones.leer', 'suscripciones.resumen', 'suscripciones.gestionar', 'cupos.leer',
+    'cobros.registrar', 'cobros.consultar', 'cobros.resumen',
+    'altas.opciones', 'altas.revisar', 'altas.confirmar', 'altas.consultar', 'altas.reanudar',
+    'altas.procesar', 'altas.propietario', 'altas.vigencia',
+    'invitaciones.consultar', 'invitaciones.emitir', 'invitaciones.reenviar', 'invitaciones.revocar',
+    'soporte.local.listar', 'soporte.local.detalle', 'soporte.local.crear', 'soporte.local.comentar',
+    'soporte.local.cerrar', 'soporte.local.reabrir',
+    'soporte.panel.listar', 'soporte.panel.detalle', 'soporte.panel.internos', 'soporte.panel.asignar',
+    'soporte.panel.nota', 'soporte.panel.responder', 'soporte.panel.cerrar', 'soporte.panel.reabrir'
 ]);
 const MOTIVOS = new Set(['ok', 'entrada', 'prueba', 'credencial', 'permiso', 'limite', 'vigencia', 'servicio', 'custodia']);
 
 function resumenEvento(fila) {
     return {
         id: fila.id, instante: fila.instante.toISOString(), actor: fila.actor, destino: fila.destino,
-        operacion: OPERACIONES.has(fila.operacion) ? fila.operacion : 'otra',
+        operacion: OPERACIONES_PUBLICAS.has(fila.operacion) ? fila.operacion : 'otra',
         resultado: fila.resultado, motivo: MOTIVOS.has(fila.motivo) ? fila.motivo : 'otro',
         correlacion: fila.correlacion
     };

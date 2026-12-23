@@ -184,6 +184,7 @@ test('cierres heredados, fecha boliviana y ausencia de actor histórico', opcion
         assert.equal(historico.cierres[0].cerradoPorId, null);
         assert.equal(historico.cierres[0].sustituidoPorId, '1');
         assert.equal(historico.totales.turnos, 0);
+        assert.deepEqual(historico.porOperador, []);
     });
 });
 

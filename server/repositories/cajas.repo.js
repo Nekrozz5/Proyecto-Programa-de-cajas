@@ -447,17 +447,8 @@ async function obtenerTotalesTurno(cajaId, fondo, { respaldoCabecera = false } =
               AND ($2 OR p.movimiento_id IS NOT NULL)
             GROUP BY m.id, m.monto, m.descuento_total, m.metodo_pago, m.tipo, m.categoria_contable,
                      m.descripcion, m.canal_venta, m.monto_efectivo, m.monto_qr
-        ), custodia AS (
-            SELECT t.importe, t.medio
-            FROM por_movimiento m JOIN propinas t ON t.venta_id = m.id
-            JOIN cajas c ON c.id = $1
-            WHERE (SELECT o.tipo FROM operaciones_propina o
-                   WHERE o.venta_id = t.venta_id AND o.desde_apertura <= COALESCE(c.veces_reabierta, 0)
-                   ORDER BY o.version DESC LIMIT 1) IS DISTINCT FROM 'liquidar'
         )
         SELECT COALESCE(SUM(efectivo) FILTER (WHERE clase IN ('local', 'mototaxi')), 0)::text AS ventas_efectivo,
-               (SELECT COALESCE(SUM(importe), 0)::text FROM custodia WHERE medio = 'efectivo') AS propinas_efectivo,
-               (SELECT COALESCE(SUM(importe), 0)::text FROM custodia WHERE medio = 'qr') AS propinas_qr,
                COALESCE(SUM(qr) FILTER (WHERE clase IN ('local', 'mototaxi')), 0)::text AS ventas_qr,
                COALESCE(SUM(monto) FILTER (WHERE clase = 'local'), 0)::text AS ventas_locales,
                COALESCE(SUM(monto) FILTER (WHERE clase = 'mototaxi'), 0)::text AS ventas_mototaxi,
@@ -486,15 +477,12 @@ async function obtenerTotalesTurno(cajaId, fondo, { respaldoCabecera = false } =
     const ingresosEfectivo = sumarCentavos(ventasEfectivo, aportes);
     const egresosEfectivo = bolivianosACentavos(fila.egresos_efectivo);
     const egresosQr = bolivianosACentavos(fila.egresos_qr);
-    const propinasEfectivo = bolivianosACentavos(fila.propinas_efectivo);
-    const propinasQr = bolivianosACentavos(fila.propinas_qr);
 
     return {
         fondoInicial, ventasEfectivo, ventasQr, pedidosYa, yango, ventasApps,
         aportes, ingresosEfectivo, egresosEfectivo, egresosQr,
-        propinasEfectivo, propinasQr,
-        efectivoEsperado: sumarCentavos(restarCentavos(sumarCentavos(fondoInicial, ingresosEfectivo), egresosEfectivo), propinasEfectivo),
-        qrEsperado: sumarCentavos(restarCentavos(ventasQr, egresosQr), propinasQr),
+        efectivoEsperado: restarCentavos(sumarCentavos(fondoInicial, ingresosEfectivo), egresosEfectivo),
+        qrEsperado: restarCentavos(ventasQr, egresosQr),
         totalVentas: sumarCentavos(sumarCentavos(ventasEfectivo, ventasQr), ventasApps),
         ventasLocales: bolivianosACentavos(fila.ventas_locales),
         ventasMototaxi: bolivianosACentavos(fila.ventas_mototaxi),
@@ -597,8 +585,6 @@ async function cerrarCaja(
             ventasEfectivo: centavosABolivianos(totales.ventasEfectivo),
             reposicionesEfectivo: centavosABolivianos(totales.aportes),
             ingresosEfectivo: centavosABolivianos(totales.ingresosEfectivo),
-            propinasEfectivo: centavosABolivianos(totales.propinasEfectivo),
-            propinasQr: centavosABolivianos(totales.propinasQr),
             egresosEfectivo: centavosABolivianos(totales.egresosEfectivo),
             efectivoEsperado,
             efectivoReal: efectivoRealValidado,
@@ -652,15 +638,14 @@ async function obtenerResumenCaja(cajaId) {
         ventas_mototaxi: centavosABolivianos(totales.ventasMototaxi),
         reposiciones_efectivo: centavosABolivianos(totales.aportes),
         ingresos_efectivo: centavosABolivianos(totales.ingresosEfectivo),
-        propinas_efectivo: centavosABolivianos(totales.propinasEfectivo),
-        propinas_qr: centavosABolivianos(totales.propinasQr),
         egresos_efectivo: centavosABolivianos(totales.egresosEfectivo),
         egresos_qr: centavosABolivianos(totales.egresosQr),
         total_egresos: centavosABolivianos(totales.totalEgresos),
-        efectivo_esperado: centavosABolivianos(totales.efectivoEsperado),
+        // Una lectura de un cierre anterior debe conservar los importes registrados.
+        efectivo_esperado: caja.estado === 'cerrada' ? caja.efectivo_esperado : centavosABolivianos(totales.efectivoEsperado),
         efectivo_real: caja.efectivo_real,
         diferencia_efectivo: caja.diferencia_efectivo,
-        qr_esperado: centavosABolivianos(totales.qrEsperado),
+        qr_esperado: caja.estado === 'cerrada' ? caja.qr_esperado : centavosABolivianos(totales.qrEsperado),
         qr_real: caja.qr_real,
         diferencia_qr: caja.diferencia_qr,
         total_ventas: centavosABolivianos(totales.totalVentas),
@@ -701,8 +686,6 @@ async function obtenerDatosCierreParaNotificacion(cajaId) {
             totalVentas: centavosABolivianos(totales.totalVentas),
             totalVentasEfectivo: centavosABolivianos(totales.ventasEfectivo),
             totalVentasQR: centavosABolivianos(totales.ventasQr),
-            propinasEfectivo: centavosABolivianos(totales.propinasEfectivo),
-            propinasQr: centavosABolivianos(totales.propinasQr),
             ventas_pedidos_ya: centavosABolivianos(totales.pedidosYa),
             ventas_yango: centavosABolivianos(totales.yango),
             ventas_apps_total: centavosABolivianos(totales.ventasApps),

@@ -114,18 +114,18 @@ done
 npm run test:e2e -- --retries=0
 ```
 
-### Ventas offline
+### Interrupciones de conexión
 
-Usa el entorno de pruebas aislado descrito arriba. El fixture aplica el historial del código hasta v14, incluidas v13 para el origen de la venta y v14 para la traza del conflicto. Esta prueba no acredita el estado de otras bases.
+Usa la copia aislada descrita arriba. El servidor y las bases se preparan con datos de prueba. Los recorridos interrumpen la conexión de Chromium y simulan una respuesta perdida.
 
 ```bash
 npm run test:unit
 npm run test:postgres
-npm run test:e2e -- --retries=0 offline.spec.js delivery.spec.js
+npm run test:e2e -- --retries=0 conexion.spec.js delivery.spec.js tickets-termicos.spec.js ventas-en-espera.spec.js
 npm run build
 ```
 
-Las [pruebas de la cola](VENTAS_OFFLINE.md#pruebas) cubren recarga, pérdida de respuesta, reintento, sesión, aislamiento, concurrencia, stock negativo, reportes y anulación. Chromium trabaja con datos generados, dos pestañas y un reloj controlado para los reintentos. Se usan recibos internos en el navegador. La prueba fiscal de concurrencia se detiene en la solicitud registrada en PostgreSQL.
+Las [pruebas de conexión](VENTAS_OFFLINE.md#pruebas) comprueban el bloqueo, la recuperación sin envío automático, la conservación de datos anteriores y el rechazo de importaciones. La prueba fiscal de concurrencia se detiene en la solicitud registrada en PostgreSQL.
 
 ### Conciliación de importes y costos
 
@@ -142,12 +142,63 @@ Las [pruebas de la cola](VENTAS_OFFLINE.md#pruebas) cubren recarga, pérdida de 
   costos congelados, CMV por ticket, cambios de CPP y anulaciones.
 - [Cobros en Chromium](../tests/e2e/cobros.spec.js) usa líneas de cantidad
   entera para comparar el carrito con cabecera, detalle y pagos. La prueba de
-  [ventas offline](../tests/e2e/offline.spec.js) coteja el ticket con IndexedDB
-  y PostgreSQL, incluida la revisión por cambio de precio y el reintento.
+  [interrupciones](../tests/e2e/conexion.spec.js) comprueba la ausencia de ventas
+  sin red y el cobro único tras perder la respuesta.
   El fixture `consultar` usa transacciones de solo lectura para aserciones.
   `fijarPrecio` escribe solo el precio de un producto en la base temporal
   del escenario con una transacción explícita de escritura.
   Un cobro con descuento exige completar el motivo antes de enviar el formulario.
+
+### Códigos de barras en el catálogo
+
+En una copia aislada con el clúster de prueba, el primer comando comprueba
+el formato, la migración v29 a v30, la instalación desde cero, el conflicto
+entre dos escrituras y la consulta autenticada en dos negocios. El segundo
+recorre el alta, la búsqueda exacta, el conflicto y la edición en Chromium
+a 360 px. El teclado simula el sufijo Enter. El ensayo con equipo físico
+figura en [M12](calidad/PRUEBAS_MANUALES.md#m12).
+
+```bash
+NODE_ENV=test node --test --test-concurrency=1 tests/unit/barras.test.js tests/integration/postgres-{migrations,barras}.test.js
+npm run test:e2e -- --retries=0 catalogo-barras.spec.js
+```
+
+### Lector de códigos en la caja
+
+En otra copia aislada con PostgreSQL temporal, ejecuta las pruebas de la cola
+y el recorrido de caja con el teclado de Chromium. El filtro exige el nombre
+completo del archivo para separar estas lecturas del alta en administración.
+
+```bash
+NODE_ENV=test node --test tests/unit/captura-barras.test.js
+npm run test:e2e -- --retries=0 '[/]barras.spec.js'
+```
+
+Los dos negocios usan el mismo ID local y el mismo código. En el primero,
+dos cafés, un jugo y un sándwich grande deben producir un movimiento por
+Bs 101,50 y saldos de 8, 0 y 9. En el segundo se retienen respuestas del
+servidor para comprobar el foco, el cobro, el corte y la reapertura. Registra
+el ensayo USB por separado según [M12](calidad/PRUEBAS_MANUALES.md#m12).
+
+### Lotes de etiquetas
+
+En una copia aislada con PostgreSQL desechable, [INV-019](calidad/MATRIZ_COBERTURA.md#inventario-catálogo-y-costos)
+comprueba dos copias de `000123` y un código interno, los formatos comerciales,
+las bajas, las sesiones de dos negocios y la reversión ante competencia.
+En Chromium a 360 px se cambia un precio, se pierde la respuesta de asignación,
+se reintenta y se leen los códigos en caja tras recargar. Para la impresión,
+Chromium guarda el documento del POS con sus estilos de impresión. PDFium lo
+rasteriza y ZXing lee las barras a 203 y 300 dpi. Se usan los textos recuperados
+para la captura en caja. Las pruebas comparan también las versiones de las
+filas y el estado comercial tras cancelar, imprimir y reimprimir. El ensayo
+físico se registra en [M12](calidad/PRUEBAS_MANUALES.md#m12), que distingue
+la impresión en tinta y lectura óptica con cámara de la captura automática
+con lector USB y sufijo Enter.
+
+```bash
+NODE_ENV=test node --test --test-concurrency=1 tests/unit/{etiquetas,impresion-etiquetas}.test.js tests/integration/postgres-{etiquetas,barras}.test.js
+npm run test:e2e -- --retries=0 etiquetas.spec.js
+```
 
 ### Migraciones y aprovisionamiento
 
@@ -170,19 +221,28 @@ aplicando las migraciones originales en orden. La preparación histórica solo
 se habilita con `POSTGRES_TEST_URL` fuera de producción y exige una base
 temporal vacía. Tras insertar datos sintéticos,
 el ejecutor habitual aplica todas las pendientes. Se comprueban las versiones
-consecutivas y las fechas de aplicación anteriores.
+consecutivas y las fechas de aplicación anteriores. El destino común es v30,
+según [`VERSION_VIGENTE`](../tests/fixtures/migrations/index.js#L6). En
+la aplicación local 3.13.3, el catálogo de plataforma usa control v3 con
+extensiones de laboratorio para el alta. El registro
+`control_tenants.schema_version` debe coincidir con la operativa.
 
-| Origen | Comprobaciones al llegar a v14 |
+| Origen | Comprobaciones al aplicar el historial vigente |
 | --- | --- |
 | Vacía | Rollback, concurrencia, tablas y restricciones iniciales. |
 | v7 | Lotes y stock directo originales, archivo de productos y combos, compra de insumo conservada. |
 | v11 | Solicitudes históricas emitidas y pendientes, sin solicitudes para recibos ni negocios sin facturación. |
 | v12 | Venta previa con valores offline predeterminados, solicitud e intento fiscal conservados. |
 | v13 | Venta offline y fecha de sincronización intactas, restricciones del Kardex, rollback y reintento. |
-| v14 | Reaplicación sin cambiar el historial, importes ni fechas. |
+| v28 | [Servicios](../tests/integration/postgres-servicios.test.js#L22) parte del esquema de cupos y aplica las pendientes. Costos de servicios se introdujo en v29. |
+| v29 | Productos activos y bajas con código nulo y datos fiscales intactos. Fallo tras el DDL, reversión, reintento, validación y unicidad. |
+| v30 | Reaplicación sin cambiar el historial, códigos, importes ni fechas. |
 
 El aprovisionamiento contrasta `control_tenants.schema_version` con el
-historial de dos negocios. Las pruebas contables y de confirmación fiscal
+historial de dos negocios. [Alta](../tests/integration/postgres-alta.test.js#L389)
+comprueba la recuperación y la versión registrada. [M53](calidad/PRUEBAS_MANUALES.md#m53)
+comprueba el alta en Chromium y [M58](calidad/PRUEBAS_MANUALES.md#m58) repite el
+recorrido hasta la apertura en un lote separado. Las pruebas contables y de confirmación fiscal
 también se ejecutan en dos bases operativas distintas. El CLI de producción
 siempre aplica todas las migraciones pendientes.
 

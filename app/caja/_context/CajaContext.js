@@ -2,11 +2,9 @@
 
 import { createContext, useContext, useState, useEffect, useCallback, useLayoutEffect, useRef, useMemo } from 'react';
 import { useCarrito } from '../_hooks/useCarrito';
-import { identidadEspera, useVentasEnEspera } from '../_hooks/useVentasEnEspera';
+import { identidadEspera, sedeLocal, useVentasEnEspera } from '../_hooks/useVentasEnEspera';
 import { useInactividad } from '../_hooks/useInactividad';
-import { useConectividad } from '../_hooks/useConectividad';
-import { useOfflineSync } from '../_hooks/useOfflineSync';
-import { guardarCatalogoCache, obtenerCatalogoCache, sedeLocal, vincularCaja } from '../_lib/offline-db';
+import { useConectividad } from '@/components/ConexionServidor';
 import { claveFavoritosPos } from '../_lib/favoritos';
 import { cambiarPasswordAction } from '@/server/actions/admin.actions';
 
@@ -14,6 +12,11 @@ const CajaContext = createContext(null);
 
 function esIdMovimiento(id) {
     return /^[1-9]\d*$/.test(String(id));
+}
+
+function clavePedido(usuario, caja) {
+    return JSON.stringify([usuario?.tenantId, sedeLocal(usuario), usuario?.id, caja?.id,
+        caja?.caja_fisica_id, caja?.veces_reabierta, usuario?.deviceId, usuario?.rol]);
 }
 
 function avisarSalida(tenantId) {
@@ -46,6 +49,7 @@ export function CajaProvider({ children }) {
     const retiroAbierto = useRef(false);
     const [origenFocoCobro, setOrigenFocoCobro] = useState(null);
     const origenFocoModificadores = useRef(null);
+    const lecturaModificadores = useRef(null);
     const enviandoCobro = useRef(false);
     const bloqueoEspera = useRef(false);
     const [productoParaPersonalizar, setProductoParaPersonalizar] = useState(null);
@@ -98,13 +102,19 @@ export function CajaProvider({ children }) {
     });
 
     const cargaActual = useRef(0);
+    const cerrarModificadores = useCallback(() => {
+        lecturaModificadores.current?.resolver({ cancelado: true });
+        lecturaModificadores.current = null;
+        setProductoParaPersonalizar(null);
+    }, []);
+
     const reiniciarModalesPedido = useCallback(() => {
         modalCobroAbierto.current = false;
         enviandoCobro.current = false;
         setMostrarModalCobro(false);
         setMostrarModalArqueo(false);
-        setProductoParaPersonalizar(null);
-    }, []);
+        cerrarModificadores();
+    }, [cerrarModificadores]);
 
     // Hook de Cierre por Inactividad para roles de alta seguridad (15 minutos)
     useInactividad(usuarioActual, (mensajeInactividad) => {
@@ -117,27 +127,15 @@ export function CajaProvider({ children }) {
         setError(mensajeInactividad);
     });
 
-    // Conectividad y sincronización offline
-    const { estaOffline, ultimaVerificacion } = useConectividad();
+    const { estaOffline, conectado, comprobar } = useConectividad();
     const tenantId = usuarioActual?.tenantId ?? null;
     const operadorId = usuarioActual?.id;
     const cajaId = cajaAbierta?.id;
     const rol = usuarioActual?.rol;
-    const conectado = Boolean(ultimaVerificacion) && !estaOffline;
     const sedeId = sedeLocal(usuarioActual);
     const deviceId = usuarioActual?.deviceId ?? null;
-    const cajaFisicaId = cajaAbierta?.caja_fisica_id;
-    const apertura = cajaAbierta?.veces_reabierta;
-    const verificado = !cerrandoSesion && usuarioActual && usuarioActual === catalogoServidor?.sesion;
-    const origenLocal = useMemo(() => verificado ? {
-        tenantId, sedeId, deviceId, rol, usuarioId: operadorId, cajaId, cajaFisicaId, apertura
-    } : null, [verificado, tenantId, sedeId, deviceId, rol, operadorId, cajaId, cajaFisicaId, apertura]);
-    useLayoutEffect(() => vincularCaja(origenLocal), [origenLocal]);
-    const sincronizacion = useOfflineSync(origenLocal, conectado);
-    const sinConfirmar = useRef(new Set());
     const secuenciaTicket = useRef(0);
-    const ambitoPedido = JSON.stringify([tenantId, sedeId, operadorId, cajaId, cajaAbierta?.caja_fisica_id,
-        cajaAbierta?.veces_reabierta, usuarioActual?.deviceId, rol]);
+    const ambitoPedido = clavePedido(usuarioActual, cajaAbierta);
     const ambitoTicket = useMemo(() => {
         if (cerrandoSesion || !tenantId || !operadorId || !cajaId) return null;
         return { clave: ambitoPedido };
@@ -147,7 +145,6 @@ export function CajaProvider({ children }) {
     useLayoutEffect(() => {
         setConfirmacionCierreCiego(null);
         setRegistroTicket(null);
-        sinConfirmar.current.clear();
     }, [sesionLocal]);
     const ambitoPedidoPrevio = useRef(ambitoPedido);
     const { vaciarCarrito } = carritoHook;
@@ -209,15 +206,19 @@ export function CajaProvider({ children }) {
         return () => window.removeEventListener('storage', alSalir);
     }, [tenantId, invalidarSesion]);
 
-    const verificarCatalogo = useCallback(async origen => {
+    const verificarCatalogo = useCallback(async (origen, lectura) => {
+        const vigente = () => identidadVigente.current === origen && (!lectura || lectura.vigente());
         const respuesta = await fetch('/api/caja', { cache: 'no-store' });
-        if (identidadVigente.current !== origen) throw new Error('La sesión o el turno cambió.');
+        if (!vigente()) throw new Error('La sesión o el turno cambió.');
         if ([401, 403].includes(respuesta.status)) invalidarSesion();
         if (!respuesta.ok) throw new Error('No se pudo verificar el catálogo y el turno.');
         const datos = await respuesta.json();
-        if (identidadVigente.current !== origen) throw new Error('La sesión o el turno cambió.');
+        if (!vigente()) throw new Error('La sesión o el turno cambió.');
         const clave = JSON.stringify(identidadEspera(datos.usuarioSesion, datos.cajaAbierta));
-        if (clave !== JSON.stringify(origen)) {
+        if (clave !== JSON.stringify(origen) || (lectura && (
+            datos.cajaAbierta?.estado !== 'abierta' ||
+            clavePedido(datos.usuarioSesion, datos.cajaAbierta) !== lectura.ambitoPedido
+        ))) {
             cargaActual.current++;
             identidadVigente.current = null;
             ambitoVigente.current = null;
@@ -274,77 +275,22 @@ export function CajaProvider({ children }) {
         setRegistroTicket(actual => actual?.ambito === ambitoTicket ? actual : null);
     }, [ambitoTicket]);
 
-    const ultimoRegistro = registroTicket?.ambito === ambitoTicket ? registroTicket : null;
-    const ticketCola = ultimoRegistro?.local && sincronizacion.tickets.find(v =>
-        v.claveVenta === ultimoRegistro.claveVenta && String(v.cajaId) === String(cajaId)
-    );
-    const movimientoConfirmado = ticketCola?.estado === 'sincronizada'
-        ? ticketCola.movimientoId
-        : null;
-    const movimientoEnHistorial = ticketCola?.estado === 'sincronizada' && !esIdMovimiento(movimientoConfirmado)
-        ? movimientos.find(m => m.clave_venta === ultimoRegistro.claveVenta &&
-            String(m.usuario_id) === String(operadorId) && String(m.caja_id) === String(cajaId) &&
-            m.tipo === 'ingreso' && m.categoria_contable === 'venta' && m.estado === 'completado')
-        : null;
-    const idRecuperado = esIdMovimiento(movimientoConfirmado) ? movimientoConfirmado : movimientoEnHistorial?.id;
-    const movimientoId = ultimoRegistro?.movimientoId ?? idRecuperado;
-    const ultimoTicket = ultimoRegistro && {
-        ...ultimoRegistro,
-        movimientoId,
-        estadoLocal: ticketCola?.estado ?? (sincronizacion.error ? 'sin_verificar' : 'pendiente')
-    };
-
-    // Una vez asociado el movimiento, conservarlo aunque falle una lectura posterior de IndexedDB.
-    useEffect(() => {
-        if (!esIdMovimiento(idRecuperado)) return;
-        setRegistroTicket(actual => actual === ultimoRegistro && !actual.movimientoId
-            ? { ...actual, movimientoId: idRecuperado }
-            : actual);
-    }, [idRecuperado, ultimoRegistro]);
+    const ultimoTicket = registroTicket?.ambito === ambitoTicket ? registroTicket : null;
 
     const cargarDatos = useCallback(async ({ enSegundoPlano = false } = {}) => {
         const carga = ++cargaActual.current;
         try {
-            // Si no hay conexión, intentar cargar catálogo desde cache local
-            if (estaOffline) {
-                const tid = usuarioActual?.tenantId;
-                if (tid) {
-                    const cache = await obtenerCatalogoCache(tid, sedeId).catch(() => null);
-                    if (carga !== cargaActual.current) return;
-                    if (cache) {
-                        setConfiguracionNegocio(cache.configuracionNegocio);
-                        setProductos(cache.productos || []);
-                        setCategorias(cache.categorias || []);
-                        // cajaAbierta, movimientos y usuarios no se actualizan offline
-                        return;
-                    }
-                }
-                // Sin cache y sin conexión — no hay nada que cargar
-                setError('Sin conexión. Esperando reconexión para cargar datos.');
-                return;
-            }
+            if (estaOffline) return;
 
             // La reconexión no debe desmontar un cobro que conserva su clave de recuperación.
             if (!enSegundoPlano && !mesasAbiertas.current && !retiroAbierto.current && !modalCobroAbierto.current) setCargando(true);
-            const res = await fetch('/api/caja');
+            const res = await fetch('/api/caja', { cache: 'no-store' });
             const data = await res.json();
             if (carga !== cargaActual.current) return;
             if ([401, 403].includes(res.status)) invalidarSesion();
             if (!res.ok) throw new Error(data.error || 'Error al cargar datos de caja');
 
             aplicarDatosCaja(data);
-
-            // Guardar catálogo en cache para uso offline
-            const tid = data.usuarioSesion?.tenantId;
-            if (tid) {
-                guardarCatalogoCache(tid, {
-                    configuracionNegocio: data.configuracionNegocio,
-                    productos: data.productos || [],
-                    categorias: data.categorias || []
-                }, sedeLocal(data.usuarioSesion)).catch(() => {
-                    // Fallo silencioso — el cache es un complemento, no bloquea
-                });
-            }
         } catch (err) {
             if (carga === cargaActual.current) setError(err.message);
         } finally {
@@ -355,16 +301,6 @@ export function CajaProvider({ children }) {
     useEffect(() => {
         cargarDatos();
     }, [cargarDatos]);
-
-    // La consulta de reconexión puede terminar antes del commit del lote.
-    useEffect(() => {
-        const nuevas = sincronizacion.tickets.some(v =>
-            v.estado === 'sincronizada' && sinConfirmar.current.has(v.claveVenta)
-        );
-        sinConfirmar.current = new Set(sincronizacion.tickets
-            .filter(v => v.estado !== 'sincronizada').map(v => v.claveVenta));
-        if (nuevas && !estaOffline) void cargarDatos({ enSegundoPlano: true });
-    }, [sincronizacion.tickets, estaOffline, cargarDatos]);
 
     async function cerrarSesion() {
         if (enviandoCobro.current) return;
@@ -411,35 +347,41 @@ export function CajaProvider({ children }) {
     }
 
     // Manejo de selección de productos desde el Catálogo
-    function handleSeleccionarProducto(prod) {
-        if (bloqueoEspera.current || modalCobroAbierto.current) return;
+    function handleSeleccionarProducto(prod, lectura) {
+        if (bloqueoEspera.current || posOcupado()) return { error: 'El pedido está bloqueado.' };
         limpiarAlertas();
         if (prod.grupos_modificadores && prod.grupos_modificadores.length > 0) {
+            const errorStock = carritoHook.errorStockAlAgregar(prod);
+            if (errorStock) {
+                setError(errorStock);
+                return { error: errorStock };
+            }
             origenFocoModificadores.current = document.activeElement;
+            lecturaModificadores.current = lectura ?? null;
             setProductoParaPersonalizar(prod);
-        } else {
-            carritoHook.agregarAlCarrito(prod, []);
+            return { opciones: true };
         }
+        return carritoHook.agregarAlCarrito(prod, []);
     }
 
     function handleConfirmarModificadores(prod, opcionesElegidas) {
-        carritoHook.agregarAlCarrito(prod, opcionesElegidas);
+        const lectura = lecturaModificadores.current;
+        if (lectura && (!lectura.vigente() || !conectado || !navigator.onLine)) return;
+        const resultado = carritoHook.agregarAlCarrito(prod, opcionesElegidas);
+        lectura?.resolver(resultado);
+        lecturaModificadores.current = null;
     }
 
     // Callbacks de éxito
     function registrarTicket(datosVenta) {
-        const local = Boolean(datosVenta.offline);
-        const idConfirmado = !local && esIdMovimiento(datosVenta.movimientoId) ? datosVenta.movimientoId : null;
+        const idConfirmado = esIdMovimiento(datosVenta.movimientoId) ? datosVenta.movimientoId : null;
         setRegistroTicket({
             ambito: ambitoTicket,
             secuencia: ++secuenciaTicket.current,
             claveVenta: datosVenta.claveVenta,
             movimientoId: idConfirmado,
-            local,
-            ejemplar: local || datosVenta.repetida ? 'copia' : 'original',
+            ejemplar: datosVenta.repetida ? 'copia' : 'original',
             montoTotal: datosVenta.montoTotal ?? datosVenta.monto,
-            propina: datosVenta.propina,
-            totalConPropina: datosVenta.totalConPropina,
             repetida: datosVenta.repetida,
             descuentoTotal: datosVenta.descuentoTotal ?? datosVenta.descuento,
             metodoPago: datosVenta.metodoPago,
@@ -462,11 +404,6 @@ export function CajaProvider({ children }) {
         enviandoCobro.current = false;
         registrarTicket(datosVenta);
         carritoHook.vaciarCarrito();
-        if (datosVenta.offline) {
-            setMensaje('Venta guardada localmente. Se enviará al servidor cuando vuelva la conexión.');
-            // No recargamos datos del servidor — estamos offline
-            return;
-        }
         const avisoFiscal = datosVenta.tipoComprobante === 'factura'
             ? ` Estado fiscal: ${datosVenta.estadoFiscal?.estado || 'pendiente'}. ${datosVenta.estadoFiscal?.motivo || ''}`
             : '';
@@ -512,7 +449,7 @@ export function CajaProvider({ children }) {
 
     // Funciones de control de modales
     const abrirModalCobro = () => {
-        if (bloqueoEspera.current || posOcupado()) return;
+        if (!conectado || !navigator.onLine || bloqueoEspera.current || posOcupado()) return;
         limpiarAlertas();
         const origenFoco = document.activeElement;
         const abrir = () => {
@@ -566,7 +503,6 @@ export function CajaProvider({ children }) {
         cajasFisicas,
         setCajasFisicas,
         productos,
-        // Una copia offline puede mostrar productos, pero no confirma sus bajas.
         catalogoConfirmado: productos === catalogoServidor?.productos,
         claveFavoritos,
         setProductos,
@@ -588,11 +524,9 @@ export function CajaProvider({ children }) {
         error: error || (!mostrarModalArqueo && !mostrarModalCobro && ventasEnEspera.aviso) || null,
         setError: mostrarErrorVista,
         limpiarAlertas: limpiarAlertasVista,
-        // Offline
         estaOffline,
         conectado,
-        sincronizacion,
-        ultimaVerificacion,
+        comprobarConexion: comprobar,
         // Modales y sus configuraciones
         mostrarModalCobro,
         origenFocoCobro,
@@ -601,6 +535,8 @@ export function CajaProvider({ children }) {
         cerrarModalCobro,
         productoParaPersonalizar,
         setProductoParaPersonalizar,
+        cerrarModificadores,
+        opcionesDeLectura: Boolean(productoParaPersonalizar && lecturaModificadores.current),
         mostrarModalArqueo,
         setMostrarModalArqueo,
         abrirModalArqueo,
@@ -625,6 +561,7 @@ export function CajaProvider({ children }) {
         handleCambiarMiPin,
         // Handlers de negocio y catálogo
         handleSeleccionarProducto,
+        verificarCatalogoLectura: vigente => verificarCatalogo(identidad, { vigente, ambitoPedido }),
         handleConfirmarModificadores,
         handleVentaExitosa,
         handleMesaCobrada: handleCobroPersistente,

@@ -173,6 +173,26 @@ async function obtenerEstadoDispositivoParaSesion(tenantId, deviceId, pool = nul
     return Boolean(dispositivo && dispositivo.estado === 'activo');
 }
 
+// Cada reactivación confirma un único comprobante inmutable (v28) en la
+// transacción que devuelve la plaza. Leerlo junto con el usuario evita
+// mezclar su estado y su revisión, incluso si dos cambios coinciden en hora.
+const REVISION_CAJERO_SQL = `CASE WHEN usuarios.rol = 'user' THEN (
+    SELECT count(*)::int FROM cupos_operaciones o
+    WHERE o.tenant_id = usuarios.tenant_id AND o.usuario_id = usuarios.id AND o.tipo = 'reactivacion'
+) END AS revision_cajero`;
+
+function usuarioDeSesion(fila) {
+    return {
+        id: fila.id,
+        tenantId: fila.tenant_id,
+        nombre: fila.nombre_visible,
+        nombreUsuario: fila.nombre_usuario,
+        rol: fila.rol,
+        ...(fila.rol === 'user' ? { revisionCajero: fila.revision_cajero } : {}),
+        puedeRegistrarRespaldoFiscal: fila.puede_registrar_respaldo_fiscal
+    };
+}
+
 /**
  * Variante PostgreSQL. El tenantId y el pool deben provenir del contexto
  * autenticado del servidor; no deben construirse desde el body del request.
@@ -195,7 +215,7 @@ async function verificarUsuarioPostgres(consultar, tenant, nombreUsuario, pin, i
 
     const candidato = await consultar(`
         SELECT id, tenant_id, nombre AS nombre_visible, nombre_usuario, rol,
-               pin_o_password, puede_registrar_respaldo_fiscal
+               pin_o_password, puede_registrar_respaldo_fiscal, ${REVISION_CAJERO_SQL}
         FROM usuarios
         WHERE tenant_id = $1
           AND LOWER(nombre_usuario) = LOWER($2)
@@ -214,14 +234,7 @@ async function verificarUsuarioPostgres(consultar, tenant, nombreUsuario, pin, i
     }
 
     await limpiarIntentosPersistentes(consultar, claveCuenta, claveRL);
-    return {
-        id: candidato.id,
-        tenantId: candidato.tenant_id,
-        nombre: candidato.nombre_visible,
-        nombreUsuario: candidato.nombre_usuario,
-        rol: candidato.rol,
-        puedeRegistrarRespaldoFiscal: candidato.puede_registrar_respaldo_fiscal
-    };
+    return usuarioDeSesion(candidato);
 }
 
 async function crearUsuarioEnTenant(pool, tenantId, nombreVisible, nombreUsuario, pin, rol, operacionId) {
@@ -282,21 +295,12 @@ async function obtenerUsuarioPorIdEnTenant(pool, tenantId, usuarioId) {
     const tenant = exigirTenantId(tenantId);
     const resultado = await consultarConPoolTenant(pool, tenant, `
         SELECT id, tenant_id, nombre AS nombre_visible, nombre_usuario, rol,
-               puede_registrar_respaldo_fiscal
+               puede_registrar_respaldo_fiscal, ${REVISION_CAJERO_SQL}
         FROM usuarios
         WHERE tenant_id = $1 AND id = $2 AND activo = 1
         LIMIT 1
     `, [tenant, usuarioId]);
-    const usuario = resultado.rows[0];
-    if (!usuario) return null;
-    return {
-        id: usuario.id,
-        tenantId: usuario.tenant_id,
-        nombre: usuario.nombre_visible,
-        nombreUsuario: usuario.nombre_usuario,
-        rol: usuario.rol,
-        puedeRegistrarRespaldoFiscal: usuario.puede_registrar_respaldo_fiscal
-    };
+    return resultado.rows.length ? usuarioDeSesion(resultado.rows[0]) : null;
 }
 
 function obtenerClaveRateLimitLogin(identificadorUsuario, ip = 'local') {

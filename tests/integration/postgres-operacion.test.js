@@ -586,8 +586,7 @@ async function comprobarPausaPedidosYa(venta) {
         { metodoPago: 'pedidos_ya' },
         { metodoPago: 'pedidos_ya', canalVenta: 'local' },
         { metodoPago: 'qr', canalVenta: 'pedidos_ya' },
-        { metodoPago: 'efectivo', canal_venta: 'pedidos_ya', origen_offline: true,
-            claveVenta: randomUUID(), created_at: new Date().toISOString() }
+        { metodoPago: 'efectivo', canal_venta: 'pedidos_ya', claveVenta: randomUUID() }
     ]) {
         await assert.rejects(ventas.registrarVentaCompleta({ ...venta, ...datos }),
             { status: 422, message: /PedidosYa.*desactivadas/ });

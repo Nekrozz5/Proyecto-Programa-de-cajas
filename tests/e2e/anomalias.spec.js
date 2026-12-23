@@ -1,6 +1,9 @@
 const { test, expect, iniciarAdmin, conBaseComercial, prepararEnBaseComercial } = require('./helpers/ciclo-comercial');
 const { escenarios } = require('./helpers/datos-comerciales');
 const { ejecutarConContextoTenant } = require('../../server/repositories/db');
+const { cerrarPoolsPostgres } = require('../../database/postgres');
+const { obtenerTenantPorSlug } = require('../../server/tenancy/tenant-registry');
+const { procesarAnomaliasPendientes } = require('../../server/lib/procesador-anomalias');
 const { recalcularAnomalias } = require('../../server/repositories/anomalias.repo');
 const { contarAvisos, resolverAvisoAnomalia } = require('../../server/repositories/avisos.repo');
 
@@ -21,7 +24,7 @@ async function escenarioEnServidor(escenario, tarea) {
   }));
 }
 
-async function venta(cliente, { cajaId, vendedor, descuento = '0', fecha = durante, anuladaPor }) {
+async function venta(cliente, { cajaId, vendedor, descuento = '0', fecha = durante, anuladaPor, fechaAnulacion = durante }) {
   const { rows: [{ id }] } = await cliente.query(`
     INSERT INTO movimientos (caja_id, usuario_id, tipo, categoria_contable, subtotal_bruto, descuento_total,
         monto, metodo_pago, fecha_hora, estado)
@@ -29,7 +32,7 @@ async function venta(cliente, { cajaId, vendedor, descuento = '0', fecha = duran
     RETURNING id`, [cajaId, vendedor, descuento, fecha]);
   if (anuladaPor) {
     await cliente.query(`UPDATE movimientos SET estado = 'anulado', fecha_anulacion = $1, anulado_por = $2,
-      motivo_anulacion = 'Anulación sintética de aceptación' WHERE id = $3`, [durante, anuladaPor, id]);
+      motivo_anulacion = 'Anulación sintética de aceptación' WHERE id = $3`, [fechaAnulacion, anuladaPor, id]);
   }
   return id;
 }
@@ -87,6 +90,105 @@ function detalle(centro) {
 
 const anulacion = /Ver detalle de Frecuencia de anulaciones/;
 const descuento = /Ver detalle de Descuentos sobre el umbral/;
+
+test.describe('Activación de las reglas horarias', () => {
+  test.use({ escenario: 'anomaliasAutomaticas' });
+
+  test('el servidor emite con el panel cerrado y conserva el motivo y el historial', async ({
+    paginaAdmin, page, consultar, escenario
+  }) => {
+    await paginaAdmin.setViewportSize({ width: 360, height: 740 });
+    await iniciarAdmin(paginaAdmin);
+    await indicador(paginaAdmin).press('Enter');
+    const panel = bandeja(paginaAdmin);
+    await expect(panel.getByText('No hay avisos para estos filtros.')).toBeVisible();
+    await panel.getByRole('button', { name: 'Reglas de avisos horarios' }).press('Enter');
+    const ajustes = panel.getByRole('region', { name: 'Reglas de avisos horarios' });
+    const anular = ajustes.getByLabel('Avisar por anulaciones');
+    const descontar = ajustes.getByLabel('Avisar por descuentos');
+    await expect(anular).not.toBeChecked();
+    await expect(descontar).not.toBeChecked();
+    await expect(ajustes.getByLabel('Anulaciones mínimas por hora')).toHaveValue('3');
+    await expect(ajustes.getByLabel('Descuento mínimo (%)')).toHaveValue('20');
+    await expect(ajustes.getByLabel('Ventas comparables mínimas')).toHaveValue('4');
+    await anular.press('Space');
+    await descontar.press('Space');
+    await expect.poll(() => panel.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+    const guardar = ajustes.getByRole('button', { name: 'Guardar reglas' });
+    const corteRed = route => route.request().headers()['next-action'] ? route.abort() : route.continue();
+    await paginaAdmin.route('**/admin/arqueos', corteRed);
+    await guardar.press('Enter');
+    await expect(ajustes.getByRole('alert')).toContainText('reintentar');
+    await expect(anular).toBeChecked();
+    await expect(descontar).toBeChecked();
+    await paginaAdmin.unroute('**/admin/arqueos', corteRed);
+    const antesDeGuardar = Date.now();
+    await guardar.press('Enter');
+    await expect(ajustes.getByText('Reglas guardadas.')).toBeVisible();
+    await paginaAdmin.close();
+
+    // La acción usa la hora del servidor. Congelar el ciclo en el límite que
+    // acaba de cerrar permite repetir el recorrido incluso al cruzar de hora.
+    const [{ inicios }] = await consultar(`
+      SELECT despues->'inicios' AS inicios FROM eventos_auditoria
+      WHERE entidad = 'reglas_anomalias' ORDER BY id DESC LIMIT 1`);
+    expect(inicios.anulacion).toBe(inicios.descuento);
+    const cierre = Date.parse(inicios.anulacion) + 3_600_000;
+    expect(cierre).toBeGreaterThanOrEqual(Math.floor(antesDeGuardar / 3_600_000) * 3_600_000);
+    expect(cierre).toBeLessThanOrEqual(Date.now());
+    const fecha = new Date(cierre - 60_000).toISOString();
+    const muestra = await escenarioEnServidor(escenario, async ({ cliente, admin, cajero }) => {
+      const { rows: [{ id: cajaId }] } = await cliente.query(
+        'INSERT INTO cajas (usuario_id, caja_fisica_id, monto_inicial) VALUES ($1, NULL, 0) RETURNING id', [cajero.id]
+      );
+      const datos = { cajaId, vendedor: cajero.id, fecha, fechaAnulacion: fecha, anuladaPor: admin.id };
+      const primera = await venta(cliente, datos);
+      await venta(cliente, datos);
+      await venta(cliente, datos);
+      const rebaja = await venta(cliente, { cajaId, vendedor: cajero.id, fecha, descuento: '2.00' });
+      return { primera, rebaja, tenantId: admin.tenantId, revisor: admin.id };
+    });
+    expect(await consultar('SELECT id FROM avisos')).toEqual([]);
+    try {
+      const tenant = await obtenerTenantPorSlug(escenarios[escenario]);
+      expect(tenant.tenant_id).toBe(muestra.tenantId);
+      const ejecutar = () => procesarAnomaliasPendientes({ reloj: () => new Date(cierre), listar: async () => [tenant] });
+      expect(await ejecutar()).toEqual({ horas: 1, creados: 2, fallidos: 0 });
+      expect(await ejecutar()).toEqual({ horas: 0, creados: 0, fallidos: 0 });
+    } finally {
+      await cerrarPoolsPostgres();
+    }
+    expect(await consultar('SELECT origen FROM avisos ORDER BY id')).toEqual([{ origen: 'anulacion' }, { origen: 'descuento' }]);
+
+    await page.setViewportSize({ width: 360, height: 740 });
+    await iniciarAdmin(page);
+    await expect(indicador(page)).toHaveAccessibleName('Avisos · 2 pendientes');
+    await indicador(page).press('Enter');
+    const centro = bandeja(page);
+    const evidencia = detalle(centro);
+    await centro.getByRole('button', { name: descuento }).press('Enter');
+    await expect(evidencia).toContainText('Aviso generado automáticamente');
+    await expect(evidencia).toContainText('4 ventas comparables en la muestra');
+    await evidencia.getByText('Operaciones observadas (1)').press('Enter');
+    await expect(evidencia.getByRole('listitem')).toContainText(`Venta #${muestra.rebaja} ·`);
+    await centro.getByRole('button', { name: anulacion }).press('Enter');
+    await expect(evidencia).toContainText('Aviso generado automáticamente');
+    await expect(evidencia.locator(`time[datetime="${inicios.anulacion}"]`)).toBeVisible();
+    await evidencia.getByText('Operaciones observadas (3)').press('Enter');
+    await expect(evidencia.getByRole('listitem')).toHaveCount(3);
+    await evidencia.getByLabel('Motivo de revisión').fill('Verificado contra el turno');
+    await evidencia.getByRole('button', { name: 'Resolver aviso' }).press('Enter');
+    await expect(centro.getByRole('status')).toHaveText('1 pendiente · 1 activo');
+    await centro.getByLabel('Estado', { exact: true }).selectOption('resueltos');
+    await centro.getByRole('button', { name: anulacion }).press('Enter');
+    await expect(evidencia).toContainText('Verificado contra el turno');
+    await expect(evidencia).toContainText(`Revisado porUsuario #${muestra.revisor}`);
+    await expect(evidencia).toContainText('3 anulaciones');
+    await expect(evidencia.getByRole('button', { name: 'Resolver aviso' })).toHaveCount(0);
+    await evidencia.getByRole('link', { name: 'Consultar historial en Arqueos' }).press('Enter');
+    await expect(page.getByRole('list', { name: 'Acciones confirmadas' })).toContainText(`Movimiento #${muestra.primera}`);
+  });
+});
 
 test.describe('Señales horarias de dos negocios', () => {
   test.use({ escenario: 'BO' });

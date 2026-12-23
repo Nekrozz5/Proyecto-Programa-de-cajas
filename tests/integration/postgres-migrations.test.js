@@ -277,6 +277,7 @@ prueba(`base vacía a v${VERSION_VIGENTE} concurrente con rollback completo ante
     ]);
     assert.equal((await pool.query('SELECT COUNT(*)::int AS total FROM configuracion_negocio')).rows[0].total, 0);
     assert.deepEqual(await inventario(pool), inventarioVigente);
+    assert.ok((await columnas(pool, 'productos')).includes('codigo_barras'));
     const movimientos = await columnas(pool, 'movimientos');
     assert.ok(movimientos.includes('origen_offline') && movimientos.includes('sincronizado_en'));
     await pool.query("INSERT INTO categorias (nombre) VALUES ('Papelería')");
@@ -295,6 +296,37 @@ prueba(`base vacía a v${VERSION_VIGENTE} concurrente con rollback completo ante
     await assert.rejects(pool.query('DELETE FROM cajas WHERE usuario_id = $1', [usuario.id]), /registros históricos/);
     await assert.rejects(pool.query('UPDATE cajas SET monto_inicial = 10 WHERE usuario_id = $1', [usuario.id]), /datos originales/);
     assert.equal((await pool.query('SELECT creado_por FROM notificacion_destinatarios')).rows[0].creado_por, usuario.id);
+});
+
+prueba('v29 a v30 conserva productos y datos fiscales, revierte el DDL y admite reaplicación', async (pool) => {
+    const historial = await prepararVersion(pool, 29);
+    const { rows: antes } = await pool.query(`
+        INSERT INTO productos (nombre, precio, activo, codigo_producto_fiscal, codigo_sin, unidad_medida_sin)
+        VALUES ('Taza', 10, 1, '001', 12, 3), ('Anterior', 5, 0, '002', 13, 4) RETURNING *
+    `);
+    const productos = async () => (await pool.query('SELECT * FROM productos ORDER BY id')).rows;
+    await assert.rejects(ejecutarMigracionesEnPool(pool, async client => {
+        await client.query("UPDATE productos SET codigo_barras = 'fallo' WHERE activo = 1");
+        throw new Error('Fallo antes de confirmar v30');
+    }), /antes de confirmar v30/);
+    assert.deepEqual(await verificarHistorial(pool, 29), historial);
+    assert.deepEqual(await productos(), antes);
+
+    await actualizar(pool, historial);
+    assert.deepEqual(await productos(), antes.map(p => ({ ...p, codigo_barras: null })));
+    const asignar = codigo => pool.query('UPDATE productos SET codigo_barras = $1 WHERE activo = 1', [codigo]);
+    for (const codigo of ['', ' A', 'A B', 'a\n', 'á', 'x'.repeat(129)]) {
+        await assert.rejects(asignar(codigo), { code: '23514', constraint: 'productos_codigo_barras_ck' });
+    }
+    await asignar('!'.repeat(128));
+    await asignar('000123');
+    await assert.rejects(pool.query("UPDATE productos SET codigo_barras = '000123' WHERE activo = 0"),
+        { code: '23505', constraint: 'productos_codigo_barras_uq' });
+    const completo = await verificarHistorial(pool);
+    await actualizar(pool, completo);
+    assert.deepEqual(await productos(), [
+        { ...antes[0], codigo_barras: '000123' }, { ...antes[1], codigo_barras: null }
+    ]);
 });
 
 prueba('v27 a v28 conserva plazas y desafíos anteriores sin inventar operaciones', async (pool) => {

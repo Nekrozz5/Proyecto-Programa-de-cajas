@@ -1,5 +1,4 @@
 const { test, expect } = require('@playwright/test');
-const { randomInt } = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
 const { Pool } = require('pg');
@@ -14,8 +13,8 @@ const enlace = (page, name) => page.getByRole('link', { name, exact: true });
 const sinDesborde = async page => expect(await page.evaluate(() =>
     document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 
-// El fixture general ya migró todas sus bases. El procesador exige una
-// hermana vacía y exclusiva del lote, nunca un negocio del inventario.
+// El fixture es dueño de la base hasta que termine la suite. Solo se admite
+// la reserva de este lote, distinta del control y de los negocios del POS.
 async function conBaseVacia(control, ejecutar) {
     const mantenimiento = urlPruebas();
     const { rows: [{ nombre }] } = await control.query('SELECT current_database() AS nombre');
@@ -23,25 +22,26 @@ async function conBaseVacia(control, ejecutar) {
     const url = new URL(mantenimiento);
     url.pathname = '/' + nombre;
     expect(url.href === process.env.CONTROL_DATABASE_URL).toBe(true);
-    const base = nombre.slice(0, -1) + randomInt(100000, 999999);
+
+    const base = process.env.POS_E2E_BASE_ALTA;
+    expect(base).toMatch(/^pos_f3_[a-f0-9]{20}_[1-9]\d*$/);
+    expect(base.startsWith(nombre.slice(0, -1))).toBe(true);
+    const negocios = Object.values(JSON.parse(process.env.TENANT_DATABASE_URLS_JSON));
+    expect(negocios.some(destino => new URL(destino).pathname === '/' + base)).toBe(false);
+
     const admin = new Pool({ connectionString: mantenimiento.href, max: 1 });
     try {
-        await admin.query('CREATE DATABASE ' + base + ' TEMPLATE template0');
-        try {
-            // Sin esquema de destino, la primera migración falla después de
-            // confirmar las marcas de base y de custodia en ensayo_alta.
-            await admin.query('ALTER DATABASE ' + base + ' SET search_path = sin_destino');
-            const procesar = async operacion => {
-                const hijo = spawn(process.execPath, ['scripts/procesar-altas.js', nombre, operacion, base], {
-                    stdio: 'ignore', env: { NODE_ENV: 'test', POSTGRES_TEST_URL: mantenimiento.href }
-                });
-                const [codigo] = await once(hijo, 'close');
-                return codigo;
-            };
-            await ejecutar(procesar, () => admin.query('ALTER DATABASE ' + base + ' RESET search_path'));
-        } finally {
-            await admin.query('DROP DATABASE ' + base);
-        }
+        // Sin esquema de destino, la primera migración falla después de
+        // confirmar las marcas de base y de custodia en ensayo_alta.
+        await admin.query('ALTER DATABASE ' + base + ' SET search_path = sin_destino');
+        const procesar = async operacion => {
+            const hijo = spawn(process.execPath, ['scripts/procesar-altas.js', nombre, operacion, base], {
+                stdio: 'ignore', env: { NODE_ENV: 'test', POSTGRES_TEST_URL: mantenimiento.href }
+            });
+            const [codigo] = await once(hijo, 'close');
+            return codigo;
+        };
+        await ejecutar(procesar, () => admin.query('ALTER DATABASE ' + base + ' RESET search_path'));
     } finally {
         await admin.end();
     }
@@ -165,7 +165,10 @@ test('17.02 · alta única a 360 px, corte tras confirmar y recuperación de la 
             await page.reload();
             await expect(page.getByText(/No se pudieron completar las migraciones/)).toBeVisible();
             await expect(page.getByText('Listo para operar')).toHaveCount(0);
-            await expect(page.locator('main')).not.toContainText(/pos_f3_|sin_destino|password|developer|verificador|secreto_id/i);
+            // Durante la transición Next puede mantener la vista anterior oculta.
+            await expect(page.getByRole('main')).toHaveCount(1);
+            await expect.poll(async () => (await page.locator('main').allTextContents()).join(' '))
+                .not.toMatch(/pos_f3_|sin_destino|password|developer|verificador|secreto_id/i);
             await sinDesborde(page);
             await reparar();
             await boton(page, 'Reanudar preparación').press('Enter');
@@ -178,7 +181,7 @@ test('17.02 · alta única a 360 px, corte tras confirmar y recuperación de la 
             await expect(page.getByText(operacion)).toBeVisible();
             await expect(page.getByText('Pendiente de primer propietario')).toBeVisible();
             expect(await filas()).toEqual([{ operacion_id: operacion, etapa: 'incorporacion', error: null,
-                intentos: 2, estado: 'suspendido', inicio: null, schema_version: 29 }]);
+                intentos: 2, estado: 'suspendido', inicio: null, schema_version: 30 }]);
             expect((await control.query('SELECT FROM plataforma_asignaciones WHERE operacion_id = $1', [operacion])).rowCount).toBe(1);
         });
     });

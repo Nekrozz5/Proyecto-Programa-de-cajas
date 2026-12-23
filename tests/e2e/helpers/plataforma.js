@@ -33,15 +33,17 @@ async function prepararTitular() {
 }
 
 async function credenciales(page, titular, alta = false) {
-    await expect(page.getByRole('heading', { name: 'Ingreso privado' })).toBeVisible();
+    // Al volver del panel puede seguir montado un formulario oculto.
+    const vista = page.getByRole('main');
+    await expect(vista.getByRole('heading', { name: 'Ingreso privado' })).toBeVisible();
     if (alta) await boton(page, 'Tengo una invitación').click();
-    await page.getByLabel('Usuario', { exact: true }).fill(titular.usuario);
+    await vista.getByLabel('Usuario', { exact: true }).fill(titular.usuario);
     await page.keyboard.press('Tab');
-    await expect(page.getByLabel('Contraseña', { exact: true })).toBeFocused();
+    await expect(vista.getByLabel('Contraseña', { exact: true })).toBeFocused();
     await page.keyboard.insertText(titular.password);
-    if (alta) await page.getByLabel('Invitación privada').fill(titular.invitacion);
+    if (alta) await vista.getByLabel('Invitación privada').fill(titular.invitacion);
     await page.keyboard.press('Enter');
-    await expect(page.getByLabel('Código del autenticador')).toBeVisible();
+    await expect(vista.getByLabel('Código del autenticador')).toBeVisible();
 }
 
 async function factor(page, titular) {

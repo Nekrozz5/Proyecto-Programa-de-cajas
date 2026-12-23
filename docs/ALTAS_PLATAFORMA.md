@@ -7,12 +7,18 @@ autoriza por separado la invitación. El primer propietario completa el asistent
 
 ## Qué se ensaya
 
+La revisión local usa la aplicación 3.13.3, el catálogo de plataforma en
+control v3 con sus extensiones de laboratorio y el esquema operativo v30.
+`control_tenants.schema_version` registra la versión operativa del negocio.
+El [fixture](../tests/fixtures/migrations/index.js#L6) fija el destino del
+historial común en `VERSION_VIGENTE = 30`.
+
 | Paso | Efecto comprobable | Límite |
 | --- | --- | --- |
 | Reserva | Las [acciones del panel](../server/actions/alta.actions.js) revisan, confirman, consultan y permiten reanudar. El registro, la solicitud y la auditoría se confirman juntos. | La web no elige base, rol, secreto ni comando. |
 | Base | El [adaptador de ensayo](../scripts/lib/recursos-alta.js) reclama una base vacía del fixture con una marca exclusiva en `ensayo_alta.base`. | Simula creación y propiedad. El procesador no crea bases ni roles. |
 | Custodia | `ensayo_alta.secreto` conserva una sola referencia y un verificador bcrypt por reserva. | Doble local. La clave generada se descarta. No se lee la clave del piloto ni se obtiene una conexión de cliente. |
-| Migración | La prueba unitaria usa un doble. La integración aplica las migraciones PostgreSQL en la base temporal, comprueba el historial desde v1 hasta v28 e instala la extensión de invitaciones. | Se usa solo la rama de alta de [provisionarTenant](../database/provisionar-tenant.js). Falta verificar el migrador y el rol de aplicación en destino real. |
+| Migración | La prueba unitaria usa un doble. La [integración](../tests/integration/postgres-alta.test.js#L286) aplica el historial de v1 a v30 en la base temporal e instala la extensión de invitaciones. La [recuperación de alta en Chromium](../tests/e2e/alta.spec.js#L102) y el [recorrido M58](calidad/PRUEBAS_MANUALES.md#m58) comprueban v30 en el registro de control. | Se usa solo la rama de alta de [provisionarTenant](../database/provisionar-tenant.js). Falta verificar el migrador y el rol de aplicación en destino real. |
 | Entrega técnica | El perfil local `developer` recibe el verificador. Se cotejan negocio, referencia, perfil único activo, verificador y configuración inicial. | La fila sirve de recibo del doble. Nadie recibe la contraseña. Queda pendiente una custodia técnica recuperable y auditada. |
 | Incorporación | Control confirma juntos la versión, el avance auditado y la primera asignación de plan. | El procesador carece de paso de activación. |
 | Invitación | Tras la decisión del titular, [invitaciones](../server/repositories/invitaciones.repo.js) entrega el mensaje a un buzón privado de ensayo. La integración inyecta un receptor en memoria y pierde el acuse. | El código de un solo uso es distinto de la credencial técnica. La entrega al destinatario real sigue pendiente. |

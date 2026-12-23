@@ -2,6 +2,7 @@
 
 import { revalidatePath } from 'next/cache';
 import { ejecutarAction } from './_wrapper';
+import { exigirCobroComercial } from '../domain/cobro-comercial';
 import {
     registrarVentaCompleta,
     solicitarAutorizacionDescuento,
@@ -31,9 +32,9 @@ export async function anularFacturaFiscalAction(datos) {
 }
 
 function opcionesVenta(datos) {
+    exigirCobroComercial(datos);
     return {
         pagos: datos.pagos || null,
-        propina: datos.propina,
         montoEfectivo: datos.montoEfectivo,
         montoQr: datos.montoQr,
         referenciaQr: datos.referenciaQr || null,
@@ -52,9 +53,7 @@ function opcionesVenta(datos) {
         canalVenta: datos.canalVenta ?? datos.canal_venta,
         datosEntrega: datos.datosEntrega,
         referenciaExterna: datos.referenciaExterna,
-        claveVenta: datos.claveVenta || null,
-        origen_offline: datos.origen_offline === true,
-        created_at: datos.created_at || null
+        claveVenta: datos.claveVenta || null
     };
 }
 
@@ -86,10 +85,6 @@ export async function solicitarAutorizacionDescuentoAction(datos) {
  */
 export async function registrarVentaAction(datos) {
     return ejecutarAction(ROLES_OPERADORES, async (usuario) => {
-        if (datos.origen_offline === true &&
-            (datos.tenantId !== usuario.tenantId || String(datos.usuarioId) !== String(usuario.id))) {
-            throw Object.assign(new Error('Inicia sesión con el operador y negocio originales.'), { status: 403 });
-        }
         const opcionesExtra = {
             ...opcionesVenta(datos), autorizacionId: datos.autorizacionId, deviceId: usuario.deviceId
         };
@@ -103,21 +98,7 @@ export async function registrarVentaAction(datos) {
             usuario.id,
             datos.cambioEntregado,
             opcionesExtra
-        ).catch(error => {
-            if (opcionesExtra.propina != null && !error.status && error.code) {
-                throw new Error('No se pudo confirmar la venta. Recupera el resultado con la misma clave.');
-            }
-            if (opcionesExtra.propina != null && !error.status && !error.code &&
-                (error.constructor === Error || error instanceof RangeError)) {
-                error.status = 422;
-            }
-            // Conservar los códigos de infraestructura y sesión.
-            if (opcionesExtra.origen_offline &&
-                (error.constructor === Error || error instanceof RangeError) && !error.code && !error.status) {
-                error.status = 422;
-            }
-            throw error;
-        });
+        );
 
         if (!resultado.repetida && resultado.tipoComprobante === 'factura') {
             try {

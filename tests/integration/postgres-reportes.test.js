@@ -11,6 +11,9 @@ const inventario = require('../../server/repositories/inventario.repo');
 const ventas = require('../../server/repositories/ventas.repo');
 const reportes = require('../../server/repositories/reportes.repo');
 const analiticas = require('../../server/repositories/analiticas.repo');
+const { consultarDiario } = require('../../server/repositories/diario.repo');
+const { consultarDiferencias } = require('../../server/repositories/diferencias.repo');
+const { previsualizarDevolucion, registrarDevolucion } = require('../../server/repositories/devoluciones.repo');
 
 const DIA_MS = 86_400_000;
 const inicioHoyBolivia = (ahora) => Math.floor((ahora - 4 * 3_600_000) / DIA_MS) * DIA_MS + 4 * 3_600_000;
@@ -495,5 +498,212 @@ test('CMV por ticket y margen histórico tras cambiar el CPP y anular un combo',
             assert.deepEqual(fila.slice(20, 22), ['0.01', '2.34']);
             assert.equal((await reportes.obtenerEstadisticasCaja(caja)).costoTotalVentas, 2.03);
         });
+    });
+});
+
+test('CAJA-005/006 · conciliar el mismo turno con aplicaciones, anulación y devolución parcial', async () => {
+    await conBasesPostgres(['turno'], async ({ turno }) => {
+        await ejecutarMigracionesEnPool(turno);
+        const contexto = contextoOperativo(turno);
+        await ejecutarConContextoTenant(contexto, async () => {
+            const admin = await crearUsuario(contexto.tenantId, 'Responsable', 'admin');
+            const cajero = await crearUsuario(contexto.tenantId, 'Cajero', 'user');
+            const estacion = await cajas.crearCajaFisica('Principal', admin);
+            const cajaId = await cajas.abrirCaja(cajero, '100.00', estacion);
+            const insumo = await inventario.crearInsumo('Unidad', 'unidades', 10, 1.25);
+            const producto = await catalogo.crearProductoConInsumos({
+                nombre: 'Artículo', precio: 5, tipoComposicion: 'unitario', insumoUnitarioId: insumo
+            });
+            const venta = { cajaId, usuarioId: cajero, items: [{ productoId: producto.id, cantidad: 3 }] };
+            const mixta = await ventas.registrarVentaCompleta({
+                ...venta, metodoPago: 'mixto', montoEfectivo: '10.05', montoQr: '4.90',
+                descuentoTotal: '0.05', motivoDescuento: 'Promoción'
+            });
+            await ventas.registrarIngresoEfectivo(cajaId, '5.00', 'Sencillo', cajero);
+            await ventas.registrarEgreso(cajaId, '2.15', 'Insumos de oficina', 'efectivo', cajero);
+            await ventas.registrarEgreso(cajaId, '0.90', 'Telefonía', 'qr', admin);
+            const efectivo = 10000 + 1005 + 500 - 215;
+            const qr = 490 - 90;
+            const resumen = () => cajas.obtenerResumenCaja(cajaId);
+            assert.partialDeepStrictEqual(await resumen(), {
+                efectivo_esperado: efectivo / 100, qr_esperado: qr / 100, total_ventas: 14.95
+            });
+            const estado = async () => (await turno.query(`
+                SELECT to_jsonb(c) AS caja, (SELECT count(*) FROM eventos_auditoria) AS eventos,
+                    (SELECT count(*) FROM correos_cierre) AS correos FROM cajas c WHERE id = $1`, [cajaId])).rows;
+            const inicial = await estado();
+            for (const [contado, banco, error] of [
+                ['', null, /decimal/], [null, null, /decimal/], ['112.90000000000000001', null, /centavo/],
+                ['112.90', '4.004', /centavo/], ['70368744177664.01', null, /pierde centavos/],
+                ['112.90', '90071992547409.92', /rango seguro/], ['112.90', '0', /motivo/]
+            ]) {
+                await assert.rejects(cajas.cerrarCaja(cajaId, contado, cajero, banco, ' ', { notificarCierre: true }), error);
+                assert.deepEqual(await estado(), inicial);
+            }
+            const excel = () => reportes.generarReporteExcel(cajaId).then(leerHojas);
+            const omitido = await cajas.cerrarCaja(cajaId, '112.900', cajero);
+            assert.deepEqual([omitido.qrEsperado, omitido.qrReal, omitido.diferenciaQr], [4, null, null]);
+            const arqueo = (await excel())['Arqueos de Caja'][1];
+            assert.deepEqual([arqueo[10], arqueo[11] ?? null, arqueo[12] ?? null], [4, null, null]);
+            await cajas.reabrirCajaConPermiso(admin, cajaId, 'Comprobar el extracto');
+            const cero = await cajas.cerrarCaja(cajaId, '112.90', admin, '0', 'Sin abono bancario');
+            assert.deepEqual([cero.qrReal, cero.diferenciaQr], [0, -4]);
+            assert.deepEqual((await excel())['Arqueos de Caja'][1].slice(10, 13), [4, 0, -4]);
+            await cajas.reabrirCajaConPermiso(admin, cajaId, 'Registrar devolución');
+
+            // Cobros de plataforma históricos, sin habilitar canales reservados.
+            await turno.query(`INSERT INTO productos (nombre, precio)
+                VALUES ('App', 4.10), ('A', .02), ('B', .02), ('C', .02), ('D', .01)`);
+            await turno.query(`
+                WITH tickets AS (
+                    INSERT INTO movimientos (caja_id, usuario_id, tipo, subtotal_bruto, descuento_total, monto, metodo_pago, canal_venta)
+                    VALUES ($1, $2, 'ingreso', 4.10, 0, 4.10, 'qr', 'pedidos_ya'), ($1, $2, 'ingreso', .07, .02, .05, 'qr', 'yango')
+                    RETURNING id, canal_venta, monto
+                ), pagos AS (
+                    INSERT INTO movimientos_pagos (movimiento_id, metodo_pago, monto) SELECT id, canal_venta, monto FROM tickets
+                )
+                INSERT INTO detalle_movimientos (movimiento_id, producto_id, cantidad, precio_unitario, costo_unitario, subtotal)
+                SELECT m.id, p.id, 1, p.precio, CASE WHEN p.nombre = 'App' THEN .90 ELSE 0 END, p.precio
+                FROM tickets m JOIN productos p ON (m.canal_venta = 'pedidos_ya' AND p.nombre = 'App')
+                    OR (m.canal_venta = 'yango' AND p.nombre IN ('A','B','C','D')) ORDER BY p.id
+            `, [cajaId, cajero]);
+            const anulada = await ventas.registrarVentaCompleta({ ...venta, metodoPago: 'efectivo' });
+            await ventas.anularMovimientoConPermiso(admin, anulada.movimientoId, 'Venta duplicada');
+            const actor = { tenantId: contexto.tenantId, id: admin, rol: 'admin' };
+            const [detalle] = await allQuery('SELECT id FROM detalle_movimientos WHERE movimiento_id = $1', [mixta.movimientoId]);
+            const solicitud = { ventaId: mixta.movimientoId, lineas: [{ detalleId: detalle.id, cantidad: 1, reponer: true }] };
+            const { revision } = await previsualizarDevolucion(actor, solicitud);
+            await registrarDevolucion(actor, { ...solicitud, revision, motivo: 'Una unidad', clave: randomUUID() });
+            // Una de tres unidades devuelve 498 centavos, 335 en efectivo y 163 por QR.
+            const cobros = 1495 + 410 + 5;
+            const neto = cobros - 498;
+            const cmv = 3 * 125 + 90 - 125;
+            const ganancia = neto - cmv;
+            const gastos = 215 + 90;
+            const cierre = await cajas.cerrarCaja(cajaId, '109.55', admin, '2.37');
+            assert.partialDeepStrictEqual(cierre, {
+                efectivoEsperado: (efectivo - 335) / 100, qrEsperado: (qr - 163) / 100,
+                diferenciaEfectivo: 0, diferenciaQr: 0, ventasTotalesTurno: cobros / 100
+            });
+            assert.partialDeepStrictEqual(await resumen(), {
+                fondo_inicial: 100, ventas_efectivo: 10.05, ventas_qr: 4.90, ventas_apps_total: 4.15,
+                reposiciones_efectivo: 5, egresos_efectivo: 5.50, egresos_qr: 2.53, total_ventas: 19.10
+            });
+            const medios = await reportes.obtenerDesgloseMetodosPago(cajaId);
+            assert.deepEqual(Object.fromEntries(medios.map(p => [p.metodoPago, [p.montoTotal, p.montoDevuelto ?? 0]])), {
+                efectivo: [10.05, 3.35], qr: [4.90, 1.63], pedidos_ya: [4.10, 0], yango: [0.05, 0]
+            });
+            const kpi = await reportes.obtenerEstadisticasCaja(cajaId);
+            assert.equal(kpi.cantidadTickets, 3);
+            assert.deepEqual([kpi.subtotalBrutoVentas, kpi.descuentosTotales, kpi.ventasTotales, kpi.totalDevoluciones,
+                kpi.ventasNetas, kpi.costoTotalVentas, kpi.gananciaBruta, kpi.flujoNeto, kpi.flujoNetoCaja],
+            [1917, 7, cobros, 498, neto, cmv, ganancia, ganancia - gastos, neto + 500 - gastos].map(c => c / 100));
+            const diferencias = await consultarDiferencias(actor, { operadorId: cajero });
+            assert.deepEqual(diferencias.cierres.map(c => [c.version, c.vigente, c.diferenciaQr]).sort(),
+                [[0, false, null], [1, false, -4], [2, true, 0]]);
+            assert.partialDeepStrictEqual(diferencias.cierres.find(c => c.vigente), {
+                operadorId: String(cajero), cerradoPorId: String(admin)
+            });
+            assert.partialDeepStrictEqual(diferencias.porOperador, [{ turnos: 1, turnosConDiferencia: 0, qr: { neto: 0, declarados: 1 } }]);
+            const libro = await excel();
+            assert.deepEqual(libro['Arqueos de Caja'][1].slice(6, 14), [100, 109.55, 109.55, 0, 2.37, 2.37, 0, 2]);
+            const lineas = libro['Detalle Ventas (CMV)'].filter(f => f[18] === 'completado');
+            assert.deepEqual(lineas.filter(f => ['A','B','C','D'].includes(f[5])).sort((a, b) => a[0] - b[0])
+                .map(f => centavos(f[12])), [1, 1, 0, 0]);
+            assert.deepEqual([12, 13, 15, 16].map(i => lineas.reduce((s, f) => s + centavos(f[i]), 0)), [5, neto, cmv, ganancia]);
+            const indicadores = Object.fromEntries(libro['Resumen Contable']);
+            assert.equal(indicadores['Cobros originales'], cobros / 100);
+            assert.equal(indicadores['(=) Ventas Netas Cobradas'], neto / 100);
+            assert.equal(indicadores['Flujo Neto de Caja (ventas netas + aportes - otros egresos)'], (neto + 500 - gastos) / 100);
+            assert.equal(indicadores['Flujo neto (ganancia bruta - otros egresos)'], (ganancia - gastos) / 100);
+            assert.equal(indicadores['Tickets con pagos sin conciliar'], undefined);
+        });
+    });
+});
+
+async function prepararHistorico(pool, slug) {
+    await ejecutarMigracionesEnPool(pool);
+    const contexto = contextoOperativo(pool, slug);
+    await ejecutarConContextoTenant(contexto, () => crearUsuario(contexto.tenantId, 'Titular', 'propietario'));
+    // Mismos identificadores en ambos negocios. Los dos tickets caen en días distintos del mismo turno.
+    await pool.query(`
+        INSERT INTO cajas_fisicas (nombre) VALUES ('Principal');
+        INSERT INTO cajas (usuario_id, monto_inicial, fecha_apertura) VALUES (1, 0, '2026-01-01 23:00-04');
+        INSERT INTO productos (nombre, precio) VALUES ('Primero', 80), ('Segundo', 20);
+        INSERT INTO movimientos (caja_id, usuario_id, tipo, subtotal_bruto, monto, metodo_pago, monto_efectivo, fecha_hora)
+        VALUES (1, 1, 'ingreso', 80, 80, 'efectivo', 80, '2026-01-02 03:59:59.999999Z'),
+               (1, 1, 'ingreso', 20, 20, 'efectivo', 20, '2026-01-02 04:00Z');
+        INSERT INTO movimientos_pagos (movimiento_id, metodo_pago, monto) VALUES (1, 'efectivo', 80);
+    `);
+    if (slug === 'detalle') {
+        await pool.query("INSERT INTO movimientos_pagos (movimiento_id, metodo_pago, monto) VALUES (2, 'efectivo', 20)");
+    }
+    await pool.query(`INSERT INTO detalle_movimientos (movimiento_id, producto_id, cantidad, precio_unitario, costo_unitario, subtotal)
+        VALUES (1, 1, 1, 80, 8, 80), (2, 2, 1, $1, 7, $1)`, [slug === 'detalle' ? '19.99' : '20']);
+    return contexto;
+}
+
+test('REP-001/002 · pagos ausentes y detalle inconciliable tienen coberturas independientes', async () => {
+    await conBasesPostgres(['pagos', 'detalle'], async pools => {
+        const pagos = await prepararHistorico(pools.pagos, 'pagos');
+        const detalle = await prepararHistorico(pools.detalle, 'detalle');
+        const leer = (contexto, pagado, desglosado) => ejecutarConContextoTenant(contexto, async () => {
+            const originales = () => Promise.all(['movimientos', 'movimientos_pagos', 'detalle_movimientos']
+                .map(tabla => allQuery(`SELECT * FROM ${tabla} ORDER BY id`)));
+            const antes = await originales();
+            const titular = { id: 1, tenantId: contexto.tenantId, rol: 'propietario' };
+            const diario = async fecha => (await consultarDiario(titular, fecha, new Date('2026-01-03T04:00Z'))).resumen;
+            const primero = await diario('2026-01-01');
+            const segundo = await diario('2026-01-02');
+            assert.deepEqual([primero.tickets, primero.cobradas, primero.sinConciliar], [1, 8000, 0]);
+            assert.deepEqual([segundo.tickets, segundo.cobradas, segundo.sinConciliar, segundo.medios.efectivo.cobradas],
+                [1, 2000, pagado < 100 ? 1 : 0, (pagado - 80) * 100]);
+            const [medio] = await reportes.obtenerDesgloseMetodosPago(1);
+            assert.deepEqual([medio.montoTotal, medio.transacciones, medio.porcentaje], [pagado, pagado < 100 ? 1 : 2, 100]);
+            const kpi = await reportes.obtenerEstadisticasCaja(1);
+            assert.deepEqual([kpi.cantidadTickets, kpi.ventasTotales, kpi.costoTotalVentas, kpi.gananciaBruta], [2, 100, 15, 85]);
+            assert.equal(kpi.productosMasVendidos.reduce((s, p) => s + p.ingresos_generados, 0), desglosado);
+            assert.equal((await cajas.obtenerResumenCaja(1)).efectivo_esperado, 100);
+            const cierre = await cajas.cerrarCaja(1, pagado, 1);
+            assert.deepEqual([cierre.ventasTotalesTurno, cierre.efectivoEsperado, cierre.diferenciaEfectivo], [pagado, pagado, 0]);
+            const general = await leerHojas(await reportes.generarReporteExcel(1));
+            const dia = await leerHojas(await reportes.generarReporteExcel(null, { desde: '2026-01-02', hasta: '2026-01-02' }));
+            assert.equal(dia['Arqueos de Caja'].length, 1, 'el turno abrió el día anterior');
+            assert.equal(Object.fromEntries(dia['Resumen Contable'])['(=) Ventas Netas Cobradas'], 20);
+            const mensual = await leerHojas(await reportes.generarPaqueteMensualExcel({ mes: '2026-01' }));
+            const mes = Object.fromEntries(mensual['Resumen Mensual']);
+            assert.deepEqual([mes['Ventas completadas'], mes['Pagos registrados'], mes['Diferencia ventas - pagos'], mes.CMV],
+                [100, pagado, 100 - pagado, 15]);
+            assert.equal(general['Arqueos de Caja'][1][7], pagado);
+            const lineas = general['Detalle Ventas (CMV)'].filter(f => f[18] === 'completado');
+            const productos = general['Rentabilidad por Producto'].filter(f => typeof f[0] === 'number');
+            assert.deepEqual([lineas.reduce((s, f) => s + f[13], 0), productos.reduce((s, f) => s + f[7], 0),
+                productos.reduce((s, f) => s + f[8], 0)], [desglosado, desglosado, desglosado < 100 ? 8 : 15]);
+            assert.deepEqual(general['Rentabilidad por Producto'].at(-1).slice(7, 10), [100, 15, 85]);
+            assert.deepEqual(await originales(), antes);
+            return { resumen: Object.fromEntries(general['Resumen Contable']), dia: Object.fromEntries(dia['Resumen Contable']) };
+        });
+        const { resumen: a, dia: diaA } = await leer(pagos, 80, 100);
+        const { resumen: b, dia: diaB } = await leer(detalle, 100, 80);
+        for (const dia of [diaA, diaB]) {
+            assert.equal(dia['Ventas antes de devoluciones (Bs)'], 20);
+            assert.equal(dia['Tickets de venta completados'], 1);
+        }
+        assert.equal(diaA['Pagos registrados de esas ventas (Bs)'], 0);
+        assert.equal(diaB['Ventas excluidas del detalle (Bs)'], 20);
+        for (const resumen of [a, b]) {
+            assert.equal(resumen['(=) Ventas Netas Cobradas'], 100);
+            assert.equal(resumen['Ventas antes de devoluciones (Bs)'], 100);
+            assert.equal(resumen['Tickets de venta completados'], 2);
+        }
+        assert.equal(a['Pagos registrados de esas ventas (Bs)'], 80);
+        assert.equal(a['Tickets con pagos sin conciliar'], 1);
+        assert.equal(a['Diferencia ventas menos pagos (Bs)'], 20);
+        assert.equal(a['Tickets excluidos del detalle por producto'], undefined);
+        assert.equal(b['Pagos registrados de esas ventas (Bs)'], 100);
+        assert.equal(b['Tickets con pagos sin conciliar'], 0);
+        assert.equal(b['Tickets excluidos del detalle por producto'], 1);
+        assert.equal(b['Ventas excluidas del detalle (Bs)'], 20);
+        assert.equal(b['CMV excluido del detalle (Bs)'], 7);
     });
 });

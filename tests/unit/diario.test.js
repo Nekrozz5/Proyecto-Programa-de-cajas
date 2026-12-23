@@ -1,5 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { iniciarProcesadorReporteDiario } = require('../../server/lib/procesador-reporte-diario');
 const {
     calendarioDiario, fechaCerrada, validarProgramacion, resumirDia, esBuzonIndividual,
     resultadoEntrega, textoResumen
@@ -27,6 +28,53 @@ test('solo se admite una hora civil y activación explícita', () => {
     for (const extra of [{ activo: 1 }, { tenantId: 'otro' }, { email: 'otro@example.test' }]) {
         assert.throws(() => validarProgramacion({ activo: true, hora: '00:00', ...extra }), { status: 400 });
     }
+});
+
+test('solo el modo interno arranca una vez y vuelve al siguiente corte aun si falla el registro', async t => {
+    const pendientes = [];
+    const errores = t.mock.method(console, 'error', () => {});
+    let ahora = new Date('2026-02-01T10:59:00Z');
+    let consultas = 0;
+    const opciones = {
+        reloj: () => ahora,
+        programar(ciclo, demora) {
+            pendientes.push({ ciclo, demora });
+            return { unref() {} };
+        },
+        async listar() {
+            assert.equal(pendientes.length, 0);
+            if (++consultas === 1) throw new Error('dato privado');
+            return [];
+        }
+    };
+    for (const modo of ['', 'externo', 'desactivado', 'desconocido']) {
+        iniciarProcesadorReporteDiario({ ...opciones, modo });
+    }
+    const fase = process.env.NEXT_PHASE;
+    try {
+        process.env.NEXT_PHASE = 'phase-production-build';
+        iniciarProcesadorReporteDiario({ ...opciones, modo: 'interno' });
+    } finally {
+        if (fase === undefined) delete process.env.NEXT_PHASE;
+        else process.env.NEXT_PHASE = fase;
+    }
+    assert.deepEqual(pendientes, []);
+    iniciarProcesadorReporteDiario({ ...opciones, modo: 'interno' });
+    iniciarProcesadorReporteDiario({ ...opciones, modo: 'interno' });
+    assert.deepEqual(pendientes.map(p => p.demora), [0]);
+    await pendientes.shift().ciclo();
+    assert.deepEqual(pendientes.map(p => p.demora), [60_000]);
+    ahora = new Date('2026-02-01T11:00:00Z');
+    await pendientes.shift().ciclo();
+    assert.deepEqual(pendientes.map(p => p.demora), [300_000]);
+    ahora = new Date('2026-03-01T03:55:00Z');
+    await pendientes.shift().ciclo();
+    assert.deepEqual(pendientes.map(p => p.demora), [240_000]);
+    ahora = new Date('2026-03-01T03:59:00Z');
+    await pendientes.shift().ciclo();
+    assert.deepEqual(pendientes.map(p => p.demora), [60_000]);
+    assert.equal(consultas, 4);
+    assert.deepEqual(errores.mock.calls.map(c => c.arguments), [['[Diario] No se pudieron consultar los negocios activos.']]);
 });
 
 test('resumen comercial en centavos, egreso de otro día y cobertura del desglose', () => {

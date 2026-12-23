@@ -1,4 +1,7 @@
-import { useId } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
+import {
+    consultarReglasAnomaliasAction, guardarReglasAnomaliasAction
+} from '../../../server/actions/anomalias.actions';
 
 const fechaBolivia = new Intl.DateTimeFormat('es-BO', {
     dateStyle: 'short', timeStyle: 'short', timeZone: 'America/La_Paz'
@@ -23,6 +26,119 @@ function bolivianos(centavos) {
     return `Bs ${digitos.slice(0, -2)},${digitos.slice(-2)}`;
 }
 
+const campo = 'mt-1 block min-h-11 w-full min-w-0 rounded-md border border-slate-400 bg-white px-2 focus-visible:outline-2 focus-visible:outline-sky-700';
+
+export function ReglasAnomalias({ vista, boton }) {
+    const [config, setConfig] = useState(null);
+    const [intento, setIntento] = useState(0);
+    const [guardando, setGuardando] = useState(false);
+    const [error, setError] = useState(null);
+    const [confirmado, setConfirmado] = useState(false);
+    const peticion = useRef(null);
+
+    useEffect(() => {
+        const control = new AbortController();
+        peticion.current = control;
+        async function cargar() {
+            try {
+                const respuesta = await consultarReglasAnomaliasAction({ vista });
+                if (control.signal.aborted) return;
+                if (!respuesta.ok || respuesta.data.vista !== vista) {
+                    setError('No se pudieron consultar las reglas. Comprueba tu sesión y vuelve a intentarlo.');
+                    return;
+                }
+                setConfig(respuesta.data);
+            } catch {
+                if (!control.signal.aborted) setError('No se pudieron consultar las reglas.');
+            }
+        }
+        cargar();
+        return () => control.abort();
+    }, [vista, intento]);
+
+    async function guardar(evento) {
+        evento.preventDefault();
+        if (guardando) return;
+        const formulario = new FormData(evento.currentTarget);
+        const { signal } = peticion.current;
+        setGuardando(true);
+        setConfirmado(false);
+        setError(null);
+        try {
+            const respuesta = await guardarReglasAnomaliasAction({
+                vista, version: config.version,
+                activas: { anulacion: formulario.has('anulacion'), descuento: formulario.has('descuento') },
+                reglas: {
+                    anulacionesMinimas: Number(formulario.get('anulaciones')),
+                    descuentoMinimoPuntosBase: Math.round(Number(formulario.get('porcentaje')) * 100),
+                    ventasMinimasDescuento: Number(formulario.get('ventas'))
+                }
+            });
+            if (signal.aborted) return;
+            if ([401, 403, 409].includes(respuesta.status) || (respuesta.ok && respuesta.data.vista !== vista)) {
+                setConfig(null);
+                setError('Cambió la sesión o la configuración. Consulta de nuevo las reglas antes de guardar.');
+            } else if (!respuesta.ok) {
+                setError(respuesta.error);
+            } else {
+                setConfig(respuesta.data);
+                setConfirmado(true);
+            }
+        } catch {
+            if (!signal.aborted) setError('No se confirmó el cambio. Vuelve a pulsar Guardar reglas para reintentar.');
+        } finally {
+            if (!signal.aborted) setGuardando(false);
+        }
+    }
+
+    return (
+        <section id="reglas-anomalias" aria-label="Reglas de avisos horarios"
+            className="space-y-3 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm">
+            <p>Al activar una regla se revisa la última hora cerrada y las siguientes, incluso con el panel cerrado.
+                Los avisos no cambian los permisos de caja.</p>
+            {error && <p role="alert" className="text-red-800">{error}</p>}
+            {!config && (error ? (
+                <button type="button" className={boton} onClick={() => {
+                    setError(null);
+                    setIntento(valor => valor + 1);
+                }}>Volver a consultar reglas</button>
+            ) : <p role="status">Cargando reglas…</p>)}
+            {config && (
+                <form onSubmit={guardar} onChange={() => setConfirmado(false)}>
+                    {config.version === '0' && <p>Valores sugeridos. Elige las reglas que quieras activar y guarda los cambios.</p>}
+                    <fieldset disabled={guardando} className="min-w-0 space-y-2">
+                        <label className="flex min-h-11 items-center gap-2 font-medium">
+                            <input type="checkbox" name="anulacion" defaultChecked={config.activas.anulacion} />
+                            Avisar por anulaciones
+                        </label>
+                        <label className="block">Anulaciones mínimas por hora
+                            <input name="anulaciones" type="number" min="1" max="2147483647" required
+                                defaultValue={config.reglas.anulacionesMinimas} className={campo} />
+                        </label>
+                        <label className="flex min-h-11 items-center gap-2 border-t border-slate-200 font-medium">
+                            <input type="checkbox" name="descuento" defaultChecked={config.activas.descuento} />
+                            Avisar por descuentos
+                        </label>
+                        <p>Basta una venta que alcance el porcentaje si se cumple la muestra mínima de la hora.</p>
+                        <div className="grid gap-2 sm:grid-cols-2">
+                            <label className="min-w-0">Descuento mínimo (%)
+                                <input name="porcentaje" type="number" min="0.01" step="0.01" max="100" required
+                                    defaultValue={config.reglas.descuentoMinimoPuntosBase / 100} className={campo} />
+                            </label>
+                            <label className="min-w-0">Ventas comparables mínimas
+                                <input name="ventas" type="number" min="1" max="2147483647" required
+                                    defaultValue={config.reglas.ventasMinimasDescuento} className={campo} />
+                            </label>
+                        </div>
+                        <button type="submit" className={boton}>{guardando ? 'Guardando reglas…' : 'Guardar reglas'}</button>
+                    </fieldset>
+                    <p aria-live="polite">{confirmado && 'Reglas guardadas.'}</p>
+                </form>
+            )}
+        </section>
+    );
+}
+
 export default function Anomalias({ aviso, puedeResolver, ocupado, guardando, error, alResolver, alAbrirHistorial, boton }) {
     const idMotivo = useId();
     const { periodo, valorObservado, umbral, base, casos, casosOmitidos, revision } = aviso.anomalia;
@@ -30,6 +146,7 @@ export default function Anomalias({ aviso, puedeResolver, ocupado, guardando, er
 
     return (
         <div className="space-y-3 [overflow-wrap:anywhere]">
+            {aviso.anomalia.generacion === 'automatica' && <p className="font-medium">Aviso generado automáticamente</p>}
             <p className="text-slate-600">
                 Periodo en hora de Bolivia · Desde <Fecha valor={periodo.desde} /> hasta antes de <Fecha valor={periodo.hasta} />
             </p>

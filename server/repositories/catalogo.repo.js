@@ -17,6 +17,7 @@ const { obtenerUsuarioPorId, esRolAdministrativo } = require('./auth.repo');
 const { exigirContextoTenant } = require('../tenancy/tenant-context');
 const { crearInsumoEnTransaccion } = require('./crear-insumo');
 const { validarCantidadBase } = require('../domain/costos');
+const { codigoBarrasParaGuardar } = require('../domain/barras');
 const { bolivianosACentavos, centavosABolivianos } = require('../../lib/dinero');
 
 const INSERTAR_CATEGORIA = 'INSERT INTO categorias (nombre, activo) VALUES ($1, 1) ON CONFLICT DO NOTHING';
@@ -171,9 +172,21 @@ async function crearCategoria(nombre) {
     });
 }
 
+async function enTransaccionProducto(guardar) {
+    try {
+        return await enTransaccion(guardar);
+    } catch (error) {
+        if (error.code === '23505' && error.constraint === 'productos_codigo_barras_uq') {
+            throw Object.assign(new Error('Ese código de barras ya está asignado. Las bajas también reservan su código.'), { status: 409 });
+        }
+        throw error;
+    }
+}
+
 async function crearProductoConInsumos({
     nombre,
     precio,
+    codigoBarras,
     categoria = '',
     categorias = [],
     tipoComposicion = 'unitario',
@@ -186,6 +199,7 @@ async function crearProductoConInsumos({
         throw new Error('El nombre del producto es obligatorio.');
     }
     const precioValidado = redondear2(numeroNoNegativo(precio, 'El precio del producto'));
+    const codigo = codigoBarrasParaGuardar(codigoBarras);
 
     // Normalizar categorías múltiples: puede venir como array o string separado por comas
     let listaCategorias = [];
@@ -214,7 +228,7 @@ async function crearProductoConInsumos({
 
     const catFinal = catsUnicas.join(', ');
 
-    return await enTransaccion(async () => {
+    return enTransaccionProducto(async () => {
         // Asegurar que cada categoría seleccionada exista en la tabla categorias
         for (const c of catsUnicas) {
             await runQuery(INSERTAR_CATEGORIA, [c]);
@@ -237,9 +251,9 @@ async function crearProductoConInsumos({
             const costoInicial = Number(insumo.costo_por_unidad || 0);
 
             const resProd = await runQuery(
-                `INSERT INTO productos (nombre, precio, costo, categoria, unidad_medida, tipo_inventario)
-                 VALUES ($1, $2, $3, $4, 'unidades', 'receta') RETURNING id`,
-                [nombre.trim(), precioValidado, costoInicial, catFinal]
+                `INSERT INTO productos (nombre, precio, costo, categoria, unidad_medida, tipo_inventario, codigo_barras)
+                 VALUES ($1, $2, $3, $4, 'unidades', 'receta', $5) RETURNING id`,
+                [nombre.trim(), precioValidado, costoInicial, catFinal, codigo]
             );
             const productoId = resProd.lastID;
 
@@ -261,9 +275,9 @@ async function crearProductoConInsumos({
             }
 
             const resProd = await runQuery(
-                `INSERT INTO productos (nombre, precio, costo, categoria, unidad_medida, tipo_inventario)
-                 VALUES ($1, $2, 0, $3, 'unidades', 'receta') RETURNING id`,
-                [nombre.trim(), precioValidado, catFinal]
+                `INSERT INTO productos (nombre, precio, costo, categoria, unidad_medida, tipo_inventario, codigo_barras)
+                 VALUES ($1, $2, 0, $3, 'unidades', 'receta', $4) RETURNING id`,
+                [nombre.trim(), precioValidado, catFinal, codigo]
             );
             const productoId = resProd.lastID;
 
@@ -326,8 +340,8 @@ async function crearProductoConInsumos({
                 `INSERT INTO productos (
                     nombre, precio, costo, categoria, unidad_medida, tipo_inventario,
                     limite_maximo_activo, limite_unidades_total, limite_unidades_restante,
-                    fecha_inicio_vigencia, fecha_fin_vigencia
-                ) VALUES ($1, $2, 0, $3, 'unidades', 'combo', $4, $5, $6, $7, $8) RETURNING id`,
+                    fecha_inicio_vigencia, fecha_fin_vigencia, codigo_barras
+                ) VALUES ($1, $2, 0, $3, 'unidades', 'combo', $4, $5, $6, $7, $8, $9) RETURNING id`,
                 [
                     nombre.trim(),
                     precioValidado,
@@ -336,7 +350,8 @@ async function crearProductoConInsumos({
                     limiteTotal,
                     limiteRestante,
                     fechaInicio,
-                    fechaFin
+                    fechaFin,
+                    codigo
                 ]
             );
             const comboId = resProd.lastID;
@@ -381,9 +396,9 @@ async function crearProductoConInsumos({
         } else if (tipoComposicion === 'libre') {
             // Venta libre / servicio sin insumo
             const resProd = await runQuery(
-                `INSERT INTO productos (nombre, precio, costo, categoria, unidad_medida, tipo_inventario)
-                 VALUES ($1, $2, 0, $3, 'unidades', 'libre') RETURNING id`,
-                [nombre.trim(), precioValidado, catFinal]
+                `INSERT INTO productos (nombre, precio, costo, categoria, unidad_medida, tipo_inventario, codigo_barras)
+                 VALUES ($1, $2, 0, $3, 'unidades', 'libre', $4) RETURNING id`,
+                [nombre.trim(), precioValidado, catFinal, codigo]
             );
             return { id: resProd.lastID, nombre: nombre.trim(), precio: precioValidado, costo: 0, categoria: catFinal };
         }
@@ -787,18 +802,18 @@ async function obtenerProductos() {
 /**
  * Actualiza los datos comerciales de un producto, sus recetas y sus componentes de combo.
  */
-async function actualizarProducto(productoId, datos = {}, usuarioId = null) {
-    const prodId = Number(productoId);
-    if (!Number.isFinite(prodId) || prodId <= 0) {
+async function actualizarProducto(prodId, datos = {}, usuarioId = null) {
+    if (!['string', 'number'].includes(typeof prodId) || !/^[1-9]\d*$/.test(prodId)) {
         throw new Error('ID de producto inválido.');
     }
 
-    return await enTransaccion(async () => {
+    return enTransaccionProducto(async () => {
         const prod = await getQuery(`SELECT * FROM productos WHERE id = $1 AND activo = 1 FOR NO KEY UPDATE`, [prodId]);
         if (!prod) {
             throw new Error('Producto no encontrado o inactivo.');
         }
 
+        const codigo = codigoBarrasParaGuardar(datos.codigoBarras, prod.codigo_barras);
         const nombreFinal = datos.nombre !== undefined ? String(datos.nombre).trim() : prod.nombre;
         if (!nombreFinal) {
             throw new Error('El nombre del producto no puede estar vacío.');
@@ -841,9 +856,9 @@ async function actualizarProducto(productoId, datos = {}, usuarioId = null) {
 
         await runQuery(
             `UPDATE productos
-             SET nombre = $1, precio = $2, categoria = $3
+             SET nombre = $1, precio = $2, categoria = $3, codigo_barras = $5
              WHERE id = $4`,
-            [nombreFinal, precioFinal, catFinal, prodId]
+            [nombreFinal, precioFinal, catFinal, prodId, codigo]
         );
 
         // Si es receta y se envían insumosReceta, reemplazar atómicamente y recalcular costos
@@ -914,7 +929,7 @@ async function actualizarProducto(productoId, datos = {}, usuarioId = null) {
 
                 for (const comp of componentesLimpios) {
                     const compProdId = Number(comp.productoId || comp.componente_producto_id);
-                    if (compProdId === prodId) {
+                    if (String(compProdId) === String(prodId)) {
                         throw new Error('Un combo no puede contenerse a sí mismo.');
                     }
                     if (componentesUnicos.has(compProdId)) {

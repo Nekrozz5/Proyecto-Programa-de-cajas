@@ -73,8 +73,8 @@ test.describe('Descuento excepcional', () => {
       await expect(cobrar).toBeDisabled();
       await expect(cobro.getByText('Gestionar mi PIN de aprobación')).toHaveCount(0);
       await page.context().setOffline(true);
-      await expect(cobro.getByText('Se necesita conexión para aprobar y cobrar.')).toBeVisible();
-      await expect(pedir).toBeDisabled();
+      await expect(page.getByRole('dialog', { name: 'Sin conexión' })).toBeVisible();
+      await expect(page.locator('[data-pos-cobro-dialogo] button[type="submit"][form="venta-pos"]')).toBeDisabled();
       await page.context().setOffline(false);
       await expect(supervisor).toBeVisible();
       await motivo.fill('Atención comercial');

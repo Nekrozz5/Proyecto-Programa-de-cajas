@@ -164,27 +164,16 @@ export function evidenciaRespuesta(claveVenta, respuesta) {
 }
 
 // La ausencia de una fila nunca demuestra que no se cobró.
-export async function buscarEvidencia(fila, movimientos, tickets) {
-    const { claveVenta, via, huella } = fila.intento;
-    const { tenantId, usuarioId, cajaId } = fila.ambito;
-    const mismoOrigen = (usuario, caja) => String(usuario) === String(usuarioId) && String(caja) === String(cajaId);
-    if (via === 'linea') {
-        const venta = movimientos.find(m => m.clave_venta === claveVenta);
-        if (!venta || !mismoOrigen(venta.usuario_id, venta.caja_id) || venta.tipo !== 'ingreso' ||
-            venta.categoria_contable !== 'venta' || !['completado', 'anulado'].includes(venta.estado) ||
-            venta.origen_offline || !esMovimiento(venta.id)) return null;
-        return { claveVenta, movimientoId: venta.id };
-    }
-    const ticket = tickets.find(t => t.claveVenta === claveVenta);
-    const payload = ticket?.payload;
-    if (!ticket || ticket.tenantId !== tenantId || !mismoOrigen(ticket.usuarioId, ticket.cajaId) ||
-        !Number.isFinite(Date.parse(ticket.timestamp)) || payload?.claveVenta !== claveVenta ||
-        !mismoOrigen(payload.usuarioId, payload.cajaId) || payload.origen_offline !== true ||
-        (payload.tenantId != null && payload.tenantId !== tenantId) || await huellaVenta(payload) !== huella) return null;
-    if (ticket.estado === 'sincronizada' && esMovimiento(ticket.movimientoId)) {
-        return { claveVenta, movimientoId: ticket.movimientoId };
-    }
-    return ['pendiente', 'con_error'].includes(ticket.estado) ? { claveVenta, movimientoId: null } : null;
+export function buscarEvidencia(fila, movimientos) {
+    const { claveVenta, via } = fila.intento;
+    const { usuarioId, cajaId } = fila.ambito;
+    const venta = movimientos.find(m => m.clave_venta === claveVenta);
+    if (!venta || String(venta.usuario_id) !== String(usuarioId) || String(venta.caja_id) !== String(cajaId) ||
+        venta.tipo !== 'ingreso' || venta.categoria_contable !== 'venta' ||
+        !['completado', 'anulado'].includes(venta.estado) || !esMovimiento(venta.id)) return null;
+    // Los intentos antiguos también necesitan un movimiento confirmado del mismo origen.
+    if (Boolean(venta.origen_offline) !== (via === 'cola')) return null;
+    return { claveVenta, movimientoId: venta.id };
 }
 
 // Solo el dueño de la apertura puede ver las referencias. Para el arqueo
@@ -243,14 +232,14 @@ export function resolverCambio(actual, identidad, operacion, ahora, activos) {
     if (tipo === 'resolver') {
         const { claveVenta, movimientoId } = operacion;
         exigir(actual.intento && actual.intento.claveVenta === claveVenta &&
-            (esMovimiento(movimientoId) || (movimientoId === null && actual.intento.via === 'cola')),
+            esMovimiento(movimientoId),
             'Falta la confirmación del cobro original.');
-        if (['transferido', 'confirmado'].includes(actual.estado) && actual.revision === revision + 1) return actual;
+        if (actual.estado === 'confirmado' && actual.revision === revision + 1) return actual;
         exigir(actual.estado === 'en_revision' && actual.revision === revision && esId(revision + 1),
             'Cambió la revisión del cobro.');
         return {
             ...actual, revision: revision + 1, modificadoEn: Math.max(ahora, actual.modificadoEn),
-            estado: movimientoId === null ? 'transferido' : 'confirmado', movimientoId, contenido: null
+            estado: 'confirmado', movimientoId, contenido: null
         };
     }
     exigir(esEditable(actual), 'El borrador ya no admite cambios.');
@@ -272,7 +261,7 @@ export function resolverCambio(actual, identidad, operacion, ahora, activos) {
         case 'iniciar_cobro': {
             const { claveVenta, via, huella } = operacion;
             const intento = { claveVenta, via, huella };
-            exigir(estado === 'reanudado' && intentoValido(intento, id), 'Intento de cobro inválido.');
+            exigir(via === 'linea' && estado === 'reanudado' && intentoValido(intento, id), 'Intento de cobro inválido.');
             return {
                 ...siguiente, estado: 'en_revision', control: null, intento,
                 contenido: contenidoEspera(carrito, descuentoVenta), editadoEn: ahora

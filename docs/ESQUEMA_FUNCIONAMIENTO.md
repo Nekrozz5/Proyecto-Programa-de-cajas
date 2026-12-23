@@ -23,10 +23,10 @@ flowchart LR
 
 ```mermaid
 flowchart TD
-    P[POS: carrito y cobro] --> V[registrarVentaAction]
-    P -->|Sin conexión| I[(IndexedDB por negocio y operador)]
-    I -->|Misma clave, turno y fecha| V
-    V -->|Fallo o respuesta incompleta| I
+    P[POS: carrito y cobro] -->|Servidor disponible| V[registrarVentaAction]
+    P -->|Sin conexión| I[Pausa hasta recuperar conexión]
+    V -->|Respuesta perdida| D[Comprobar el cobro]
+    D -->|Reintento manual con la misma clave| V
     V --> R[registrarVentaCompleta]
     R --> TX[Transacción PostgreSQL del negocio]
     TX --> M[movimientos y movimientos_pagos]
@@ -49,8 +49,8 @@ flowchart TD
     E -- Error o respuesta incierta --> INC[incierta o rechazada; conciliación]
 ```
 
-Consulta [Ventas sin conexión](VENTAS_OFFLINE.md) para la recuperación de
-tickets y [Contabilidad D v12](CONTABILIDAD_D_V12.md) para la conciliación
+Consulta [Cortes y recuperación](VENTAS_OFFLINE.md) para revisar un cobro
+incierto y [Contabilidad D v12](CONTABILIDAD_D_V12.md) para la conciliación
 fiscal y su estado de activación.
 
 ## Esquema de datos y operación

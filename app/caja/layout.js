@@ -16,8 +16,6 @@ import { Badge } from '@/components/ui/badge';
 import { PasswordInput } from '@/components/ui/password-input';
 import { LogoMarca } from '@/app/admin/_components/Marca';
 import { estiloMarca } from '@/app/admin/_lib/marca';
-import { consultarSedeAction, recuperarPendienteAction } from '@/server/actions/sucursales.actions';
-import { esId, guardarResultado, listarAcreditadas } from './_lib/offline-db';
 import { 
     ShoppingCart, 
     ArrowDownCircle, 
@@ -39,72 +37,10 @@ const ATAJOS_POS = new Map([
     ['Digit3', '[data-pos-abrir-cobro]']
 ]);
 
-// Entrada independiente para una sesión de laboratorio. Las rutas generales
-// del POS siguen cerradas en el paso 2, incluso con una sola sede.
-function ConciliacionSede() {
-    const [consulta, mostrar] = useState(null);
-    const [aviso, avisar] = useState('');
-    const [ocupado, bloquear] = useState(false);
-    const lectura = useRef(0);
-    useEffect(() => {
-        const ocultar = () => { ++lectura.current; mostrar(null); avisar(''); bloquear(false); };
-        window.addEventListener('blur', ocultar);
-        window.addEventListener('storage', ocultar);
-        return () => {
-            ++lectura.current;
-            window.removeEventListener('blur', ocultar);
-            window.removeEventListener('storage', ocultar);
-        };
-    }, []);
-
-    async function consultar(ticket) {
-        const id = ++lectura.current;
-        bloquear(true);
-        mostrar(null);
-        avisar('');
-        try {
-            if (ticket) {
-                const res = await recuperarPendienteAction(ticket);
-                if (!res.ok || res.data?.claveVenta !== ticket.claveVenta || !esId(res.data.movimientoId)) {
-                    throw new Error();
-                }
-                await guardarResultado(ticket, { estado: 'sincronizada', movimientoId: res.data.movimientoId,
-                    errorMensaje: null, tipoError: null, proximoIntento: null });
-                if (id === lectura.current) avisar('Movimiento confirmado. Se conservó la clave original.');
-                return;
-            }
-            const res = await consultarSedeAction();
-            if (!res.ok) throw new Error();
-            const filas = await listarAcreditadas(res.data);
-            if (id === lectura.current) mostrar({ ...res.data, filas });
-        } catch {
-            if (id === lectura.current) avisar('Verifica el acceso y el origen con Administración. Conserva el perfil y evita repetir el cobro.');
-        } finally {
-            if (id === lectura.current) bloquear(false);
-        }
-    }
-
-    return <section className="mx-auto max-w-xl space-y-2 break-words p-3 text-sm text-slate-900">
-        <button type="button" disabled={ocupado} className="min-h-11 font-semibold underline"
-            onClick={() => consultar()}>Consultar pendientes acreditados por sede</button>
-        {aviso && <p role="status">{aviso}</p>}
-        {consulta && <>
-            <h2 className="font-bold">Sede activa · {consulta.nombre} · {consulta.usuario.nombre}</h2>
-            {consulta.estaciones.map(e => <p key={e.id}>{e.nombre} · {e.turno_abierto_id
-                ? `Turno #${e.turno_abierto_id}` : 'Sin turno propio abierto'}</p>)}
-            <p>Solo se muestran tickets del censo de esta terminal. Conserva los demás para conciliación.</p>
-            {consulta.filas.map(v => <button key={v.claveVenta} type="button" disabled={ocupado}
-                className="block min-h-11 rounded-lg bg-slate-900 p-2 text-white"
-                onClick={() => consultar(v)}>Reintentar ticket {v.claveVenta.slice(0, 8)} · Turno #{v.cajaId}</button>)}
-        </>}
-    </section>;
-}
-
 function CajaShell({ children }) {
     const pathname = usePathname();
     const {
         cargando,
-        sincronizacion,
         cajaAbierta,
         cajasFisicas,
         usuarios,
@@ -123,7 +59,8 @@ function CajaShell({ children }) {
         cerrarModalCobro,
         siguienteNumeroFactura,
         productoParaPersonalizar,
-        setProductoParaPersonalizar,
+        cerrarModificadores,
+        opcionesDeLectura,
         mostrarModalArqueo,
         abrirModalArqueo,
         cerrarModalArqueo,
@@ -165,6 +102,10 @@ function CajaShell({ children }) {
     // Referencias y Estado para el Botón de Menú Secundario Semicircular Flotante
     const botonMenuPrincipalRef = useRef(null);
     const mainContenedorRef = useRef(null);
+    const dialogoOpciones = useRef(null);
+    useEffect(() => {
+        if (opcionesDeLectura) dialogoOpciones.current?.focus();
+    }, [opcionesDeLectura, productoParaPersonalizar]);
     const [mostrarBotonFlotante, setMostrarBotonFlotante] = useState(false);
 
     const reiniciarTimerCierreAuto = () => {
@@ -242,7 +183,8 @@ function CajaShell({ children }) {
                 dialogosVisibles.every((dialogo) => dialogo.closest('[data-pos-modificadores]'))) {
                 evento.preventDefault();
                 const origen = origenFocoModificadores.current;
-                setProductoParaPersonalizar(null);
+                cerrarModificadores();
+                if (opcionesDeLectura) return;
                 requestAnimationFrame(() => {
                     if (!pos.isConnected || document.querySelector('dialog:modal')) return;
                     if (origen instanceof HTMLElement && origen !== document.body && origen.isConnected) origen.focus();
@@ -324,8 +266,6 @@ function CajaShell({ children }) {
     // 1. Pantalla de inicio de sesión si no hay operador autenticado
     if (!usuarioActual) {
         return (
-            <>
-            {process.env.NODE_ENV !== 'production' && <ConciliacionSede />}
             <LoginCaja
                 usuarios={usuarios}
                 onLoginExitoso={async (usr, msg) => {
@@ -336,7 +276,6 @@ function CajaShell({ children }) {
                 onError={setError}
                 onLimpiarAlertas={limpiarAlertas}
             />
-            </>
         );
     }
 
@@ -655,9 +594,6 @@ function CajaShell({ children }) {
 
                 {/* CONTENIDO PRINCIPAL */}
                 <div className="p-4 sm:p-6 flex-1">
-                    {sincronizacion.conciliar && <p role="alert" className="mb-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-950">
-                        Hay tickets sin origen verificado. Conserva los datos del sitio y solicita conciliación. Evita volver a cobrar.
-                    </p>}
                     {pathname === '/caja/pos' && cajaAbierta && (
                         <div className="mb-4 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700">
                             <label className="inline-flex min-h-8 items-center gap-2 font-semibold">
@@ -750,10 +686,13 @@ function CajaShell({ children }) {
                         onLimpiarAlertas={limpiarAlertas}
                     />
 
-                    <div data-pos-modificadores>
+                    <div data-pos-modificadores ref={dialogoOpciones} tabIndex={-1}
+                        className={productoParaPersonalizar ? 'fixed inset-0 z-50' : undefined}
+                        role={productoParaPersonalizar ? 'dialog' : undefined}
+                        aria-label={productoParaPersonalizar ? 'Personalizar producto' : undefined}>
                         <ModalModificadores
                             producto={productoParaPersonalizar}
-                            onClose={() => setProductoParaPersonalizar(null)}
+                            onClose={cerrarModificadores}
                             onConfirmar={handleConfirmarModificadores}
                             onError={setError}
                             onLimpiarAlertas={limpiarAlertas}

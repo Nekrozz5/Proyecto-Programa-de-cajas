@@ -52,13 +52,33 @@ function proponerCodigoInterno(productoId, reservados) {
     return codigo;
 }
 
-// El catálogo debe ser una instantánea del servidor del negocio, incluidas las bajas.
-// Las asignaciones pendientes son solo propuestas. Hasta confirmarlas no hay etiquetas imprimibles.
-function planificarEtiquetas(solicitud, catalogo) {
+function normalizarSolicitud(solicitud) {
     const { productos, incluirPrecio = false } = solicitud || {};
     if (!Array.isArray(productos) || !productos.length || productos.length > MAX_COPIAS || typeof incluirPrecio !== 'boolean') {
         throw errorEtiqueta(400, 'Selecciona productos y una opción de precio válida.');
     }
+    const seleccionados = new Set();
+    let totalCopias = 0;
+    const items = Array.from(productos, item => {
+        const { productoId, copias, simbologia = 'CODE128', generarCodigo = false } = item || {};
+        const id = idProducto(productoId);
+        if (seleccionados.has(id)) throw errorEtiqueta(400, 'Producto repetido en la selección.');
+        seleccionados.add(id);
+        if (!Number.isInteger(copias) || copias < 1 || copias > MAX_COPIAS || typeof generarCodigo !== 'boolean') {
+            throw errorEtiqueta(400, 'La cantidad de copias o la opción de generación es inválida.');
+        }
+        totalCopias += copias;
+        if (totalCopias > MAX_COPIAS) throw errorEtiqueta(400, `El lote admite hasta ${MAX_COPIAS} copias.`);
+        validarSimbologia(simbologia);
+        return { productoId: id, copias, simbologia, generarCodigo };
+    });
+    return { productos: items, incluirPrecio, totalCopias };
+}
+
+// El catálogo debe ser una instantánea del servidor del negocio, incluidas las bajas.
+// Las asignaciones pendientes son solo propuestas. Hasta confirmarlas no hay etiquetas imprimibles.
+function planificarEtiquetas(solicitud, catalogo) {
+    const { productos, incluirPrecio, totalCopias } = normalizarSolicitud(solicitud);
     if (!Array.isArray(catalogo)) throw errorEtiqueta(503, 'Catálogo de códigos no disponible.');
 
     const porId = new Map();
@@ -80,25 +100,14 @@ function planificarEtiquetas(solicitud, catalogo) {
 
     const etiquetas = [];
     const asignacionesPendientes = [];
-    const seleccionados = new Set();
-    let totalCopias = 0;
-
-    for (const item of productos) {
-        const { productoId, copias, simbologia = 'CODE128', generarCodigo = false } = item || {};
-        const id = idProducto(productoId);
-        if (seleccionados.has(id)) throw errorEtiqueta(400, 'Producto repetido en la selección.');
-        seleccionados.add(id);
-        if (!Number.isInteger(copias) || copias < 1 || copias > MAX_COPIAS || typeof generarCodigo !== 'boolean') {
-            throw errorEtiqueta(400, 'La cantidad de copias o la opción de generación es inválida.');
-        }
-        totalCopias += copias;
-        if (totalCopias > MAX_COPIAS) throw errorEtiqueta(400, `El lote admite hasta ${MAX_COPIAS} copias.`);
-        validarSimbologia(simbologia);
-
+    for (const { productoId: id, copias, simbologia, generarCodigo } of productos) {
         const producto = porId.get(id);
         if (!producto) throw errorEtiqueta(404, 'Producto no encontrado.');
         if (producto.activo !== 1 || producto.esta_vigente === false) {
-            throw errorEtiqueta(409, 'Producto inactivo o fuera de vigencia.');
+            throw errorEtiqueta(409, `El producto #${id} está inactivo o fuera de vigencia.`);
+        }
+        if (producto.disponible === false) {
+            throw errorEtiqueta(409, `El producto #${id} no está disponible para la lectura en caja.`);
         }
         if (producto.esta_vigente !== true || typeof producto.tiene_modificadores !== 'boolean' ||
             typeof producto.nombre !== 'string' || !producto.nombre.trim()) {
@@ -115,7 +124,7 @@ function planificarEtiquetas(solicitud, catalogo) {
 
         const codigo = producto.codigo_barras;
         if (codigo === null) {
-            if (!generarCodigo) throw errorEtiqueta(409, 'El producto no tiene código asignado.');
+            if (!generarCodigo) throw errorEtiqueta(409, `El producto #${id} no tiene código asignado. Actualiza el catálogo y vuelve a seleccionarlo.`);
             if (simbologia !== 'CODE128') throw errorEtiqueta(400, 'La generación interna requiere CODE128.');
             const candidato = proponerCodigoInterno(id, reservados);
             reservados.add(candidato);
@@ -138,4 +147,4 @@ function planificarEtiquetas(solicitud, catalogo) {
     return { estado: 'listas', totalCopias, etiquetas, asignacionesPendientes: [] };
 }
 
-module.exports = { validarCodigoEtiqueta, planificarEtiquetas };
+module.exports = { validarCodigoEtiqueta, normalizarSolicitud, planificarEtiquetas };

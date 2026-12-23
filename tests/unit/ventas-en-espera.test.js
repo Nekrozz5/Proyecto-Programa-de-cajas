@@ -222,21 +222,16 @@ test('una transición fuera de orden o un reloj atrasado no modifican el pedido'
     assert.throws(() => cambiar(reanudado, 'actualizar', pedido, inicio - 1), /reloj/);
 });
 
-async function intentar(via = 'linea') {
+async function intentar() {
     const caso = await escenario();
     const claveVenta = randomUUID();
     const payload = {
         claveVenta, cajaId: 4, items: [{ productoId: 9, cantidad: 2, modificadores: [7, 2] }],
-        descuento: 2.5, montoEfectivo: 49.5, motivoDescuento: 'Promoción sintética',
-        ...(via === 'cola' ? { usuarioId: 3, origen_offline: true } : {})
+        descuento: 2.5, montoEfectivo: 49.5, motivoDescuento: 'Promoción sintética'
     };
-    const inicioCobro = { ...pedido, claveVenta, via, huella: await caso.huellaVenta(payload) };
+    const inicioCobro = { ...pedido, claveVenta, via: 'linea', huella: await caso.huellaVenta(payload) };
     const fila = caso.cambiar(caso.reanudado, 'iniciar_cobro', inicioCobro);
-    const ticket = {
-        claveVenta, tenantId: identidad.tenantId, usuarioId: 3, cajaId: 4,
-        payload, timestamp: new Date(inicio).toISOString(), estado: 'pendiente'
-    };
-    return { ...caso, inicioCobro, fila, claveVenta, ticket };
+    return { ...caso, inicioCobro, fila, claveVenta };
 }
 
 test('el intento es exclusivo antes del envío y no caduca ni admite una segunda clave', async () => {
@@ -282,42 +277,30 @@ test('respuesta incompleta o contradictoria conserva la revisión, la confirmaci
 });
 
 test('tras perder la respuesta solo el movimiento de venta del origen y clave exactos concilia el intento', async () => {
-    const { buscarEvidencia, fila, claveVenta, ticket } = await intentar();
+    const { buscarEvidencia, fila, claveVenta } = await intentar();
     const venta = {
         clave_venta: claveVenta, id: '22', usuario_id: '3', caja_id: '4',
         tipo: 'ingreso', categoria_contable: 'venta', estado: 'completado', origen_offline: false
     };
-    assert.equal(await buscarEvidencia(fila, [], [ticket]), null);
+    assert.equal(buscarEvidencia(fila, []), null);
     for (const cambios of [
         { clave_venta: randomUUID() }, { usuario_id: 8 }, { caja_id: 5 }, { id: '0' },
         { categoria_contable: 'otro' }, { tipo: 'egreso' }, { estado: 'incierto' }, { origen_offline: true }
-    ]) assert.equal(await buscarEvidencia(fila, [{ ...venta, ...cambios }], []), null);
+    ]) assert.equal(buscarEvidencia(fila, [{ ...venta, ...cambios }]), null);
     for (const estado of ['completado', 'anulado']) {
-        assert.deepEqual(await buscarEvidencia(fila, [{ ...venta, estado }], []), { claveVenta, movimientoId: '22' });
+        assert.deepEqual(buscarEvidencia(fila, [{ ...venta, estado }]), { claveVenta, movimientoId: '22' });
     }
 });
 
-test('un corte tras encolar conserva el ticket exacto incluso con error o ya sincronizado', async () => {
-    const { buscarEvidencia, fila, ticket, cambiar, claveVenta, consultarBorrador } = await intentar('cola');
-    for (const estado of ['pendiente', 'con_error', 'sincronizada']) {
-        const local = { ...ticket, estado, ...(estado === 'sincronizada' ? { movimientoId: '87' } : {}) };
-        const copia = structuredClone(local);
-        const evidencia = await buscarEvidencia(fila, [], [local]);
-        assert.deepEqual(evidencia, { claveVenta, movimientoId: local.movimientoId ?? null });
-        const fin = cambiar(fila, 'resolver', evidencia);
-        assert.equal(fin.estado, estado === 'sincronizada' ? 'confirmado' : 'transferido');
-        assert.equal(consultarBorrador(fin, identidad, id), fin);
-        assert.equal(fin.contenido, null);
-        assert.deepEqual(local, copia);
-        assert.throws(() => cambiar(fin, 'descartar', { confirmado: true }));
-    }
-    assert.equal(await buscarEvidencia(fila, [], []), null);
-    for (const cambio of [
-        { estado: 'sincronizada' }, { estado: 'desconocido' }, { tenantId: randomUUID() },
-        { usuarioId: 2 }, { cajaId: 2 }, { timestamp: null }, { claveVenta: randomUUID() },
-        { payload: { ...ticket.payload, montoEfectivo: 50 } }, { payload: { ...ticket.payload, usuarioId: 2 } },
-        { payload: { ...ticket.payload, claveVenta: randomUUID() } }
-    ]) assert.equal(await buscarEvidencia(fila, [], [{ ...ticket, ...cambio }]), null);
+test('un borrador no puede convertirse en ticket local ni confirmarse sin movimiento', async () => {
+    const { inicioCobro, fila, cambiar, reanudado, claveVenta, buscarEvidencia } = await intentar();
+    assert.throws(() => cambiar(reanudado, 'iniciar_cobro', { ...inicioCobro, via: 'cola' }));
+    assert.throws(() => cambiar(fila, 'resolver', { claveVenta, movimientoId: null }));
+    const anterior = { ...fila, intento: { ...fila.intento, via: 'cola' } };
+    assert.equal(buscarEvidencia(anterior, []), null);
+    const venta = { clave_venta: claveVenta, usuario_id: 3, caja_id: 4, id: 87, tipo: 'ingreso',
+        categoria_contable: 'venta', estado: 'completado', origen_offline: true };
+    assert.deepEqual(buscarEvidencia(anterior, [venta]), { claveVenta, movimientoId: 87 });
 });
 
 test('cierre separa pedidos de la apertura, cobros inciertos del turno y ámbitos ajenos', async () => {

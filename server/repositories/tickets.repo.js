@@ -103,7 +103,10 @@ async function obtenerTicketVenta(movimientoId, usuario, ejemplar = 'copia') {
                m.fecha_hora, m.origen_offline, m.sincronizado_en, m.canal_venta,
                m.subtotal_bruto::text, m.descuento_total::text, m.monto::text,
                m.metodo_pago, m.monto_efectivo::text, m.monto_qr::text,
-               m.monto_recibido::text, m.cambio::text,
+               -- En v19 algunos billetes incluían efectivo personal. Omitir
+               -- el par recibido/vuelto solo si explica exactamente el exceso.
+               CASE WHEN anterior.venta_id IS NULL THEN m.monto_recibido::text END AS monto_recibido,
+               CASE WHEN anterior.venta_id IS NULL THEN m.cambio::text END AS cambio,
                (SELECT json_agg(json_build_object('metodo', p.metodo_pago, 'monto', p.monto::text))
                   FROM movimientos_pagos p WHERE p.movimiento_id = m.id) AS pagos,
                (SELECT json_agg(json_build_object(
@@ -120,6 +123,8 @@ async function obtenerTicketVenta(movimientoId, usuario, ejemplar = 'copia') {
                 ) ORDER BY d.id)
                 FROM detalle_movimientos d WHERE d.movimiento_id = m.id) AS items
         FROM movimientos m
+        LEFT JOIN propinas anterior ON anterior.venta_id = m.id AND anterior.medio = 'efectivo'
+            AND m.monto_recibido - m.cambio = m.monto_efectivo + anterior.importe
         JOIN cajas c ON c.id = m.caja_id AND c.estado = 'abierta'
         JOIN usuarios u ON u.id = $2 AND u.tenant_id = $3 AND u.activo = 1 AND u.rol = $4
         WHERE m.id = $1 AND m.tipo = 'ingreso' AND m.categoria_contable = 'venta'

@@ -113,36 +113,46 @@ export function useCarrito({ onError, onLimpiarAlertas, bloqueado } = {}) {
         if (typeof onLimpiarAlertas === 'function') onLimpiarAlertas();
     }, [onLimpiarAlertas]);
 
+    // La disponibilidad es común a todas las combinaciones de opciones del producto.
+    const errorStockAlAgregar = useCallback(prod => {
+        const maximo = maximoProducto(prod);
+        const cantidad = carritoActual.current
+            .filter(item => item.productoId === prod.id)
+            .reduce((total, item) => total + (Number(item.cantidad) || 0), 0);
+        return cantidad + 1 > maximo
+            ? `Stock máximo alcanzado para "${prod.nombre}" (${maximo} productos disponibles).`
+            : null;
+    }, []);
+
     /**
      * Agrega un producto con sus opciones de modificadores seleccionadas al carrito.
      */
     const agregarAlCarrito = useCallback((prod, opcionesElegidas = []) => {
-        if (bloqueado?.current) return;
+        if (bloqueado?.current) return { error: 'El pedido está bloqueado.' };
         emitLimpiarAlertas();
+
+        function rechazar(error) {
+            emitError(error);
+            return { error };
+        }
 
         let linea;
         try {
             linea = crearLineaCarrito(prod, opcionesElegidas);
         } catch {
-            emitError(`El precio de "${prod.nombre}" no se puede cobrar en centavos.`);
-            return;
+            return rechazar(`El precio de "${prod.nombre}" no se puede cobrar en centavos.`);
         }
 
         const { itemKey, maximoDisponible: maxDisponible } = linea;
+        const errorStock = errorStockAlAgregar(prod);
+        if (errorStock) return rechazar(errorStock);
+
         clearTimeout(typingTimers.current[itemKey]);
         delete typingTimers.current[itemKey];
         setCarrito((prev) => {
             const existe = prev.find((item) => (item.itemKey || String(item.productoId)) === itemKey);
             const cantidadActual = existe ? (Number(existe.cantidad) || 0) : 0;
             const nuevaCantidad = cantidadActual + 1;
-            const totalProdEnCarrito = prev
-                .filter((it) => it.productoId === prod.id)
-                .reduce((sum, it) => sum + (Number(it.cantidad) || 0), 0);
-
-            if (maxDisponible !== Infinity && (totalProdEnCarrito + 1) > maxDisponible) {
-                emitError(`Stock máximo alcanzado para "${prod.nombre}" (${maxDisponible} productos disponibles).`);
-                return prev;
-            }
 
             if (existe) {
                 return prev.map((item) =>
@@ -154,7 +164,8 @@ export function useCarrito({ onError, onLimpiarAlertas, bloqueado } = {}) {
 
             return [...prev, linea];
         });
-    }, [bloqueado, emitError, emitLimpiarAlertas, setCarrito]);
+        return { agregado: true };
+    }, [bloqueado, emitError, emitLimpiarAlertas, errorStockAlAgregar, setCarrito]);
 
     /**
      * Incrementa o decrementa la cantidad de un ítem existente en el pedido.
@@ -372,6 +383,7 @@ export function useCarrito({ onError, onLimpiarAlertas, bloqueado } = {}) {
         descuentoVenta,
         setDescuentoVenta,
         agregarAlCarrito,
+        errorStockAlAgregar,
         cambiarCantidad,
         handleInputCantidad,
         finalizarEdicionCantidad,

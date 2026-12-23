@@ -4,7 +4,6 @@ import {
     ambitoEspera, buscarEvidencia, CAMPOS_AMBITO, comprobarCierre, consultarBorrador,
     resolverCambio, seleccionarBorradores
 } from './ventas-en-espera.js';
-import { listarVentas } from './offline-db.js';
 
 const ALMACEN = 'borradores';
 let pestanaId;
@@ -129,12 +128,11 @@ export async function conciliarEspera(identidad, movimientos) {
     const rango = IDBKeyRange.bound([...prefijo, 0], [...prefijo, ambito.vecesReabierta]);
     const pendientes = await transaccion('readonly', store => store.index('ambito').getAll(rango), filas =>
         filas.filter(f => f.estado === 'en_revision'));
-    const tickets = pendientes.some(f => f.intento.via === 'cola') ? await listarVentas(ambito.tenantId) : [];
     const revisar = [];
     for (const fila of pendientes) {
         const origen = { ...identidad, vecesReabierta: fila.ambito.vecesReabierta };
         if (!consultarBorrador(fila, origen, fila.id)) throw new Error('Hay un cobro en revisión con datos incompletos.');
-        const evidencia = await buscarEvidencia(fila, movimientos, tickets);
+        const evidencia = buscarEvidencia(fila, movimientos);
         if (evidencia) await resolverIntento(origen, fila, evidencia);
         else if (origen.vecesReabierta === ambito.vecesReabierta) revisar.push(fila.intento.claveVenta);
     }

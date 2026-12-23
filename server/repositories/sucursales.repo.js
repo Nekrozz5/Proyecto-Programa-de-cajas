@@ -134,20 +134,6 @@ async function directorioSedes() {
     return { sedes, usuarios, gestiona, operativa: sede.operativa, consolidar: sede.consolidar };
 }
 
-// Solo el censo interno puede completar el origen de un ticket anterior al corte.
-// La clave sigue en el censo tras confirmar para recuperar respuestas perdidas.
-async function pendientesAcreditados(clave = null) {
-    const sede = await sedeOperacion();
-    if (!sede?.operativa) throw denegar();
-    return allQuery(`
-        SELECT p.clave AS "claveVenta", p.turno_id AS "cajaId", p.apertura,
-               t.estacion_id AS "cajaFisicaId", t.sede_id AS "sedeId", p.terminal_id AS "deviceId"
-        FROM operacion.pendientes p JOIN sucursal_turnos t ON t.turno_id=p.turno_id
-        WHERE t.tenant_id=$1 AND t.sede_id=$2 AND p.usuario_id=$3
-          AND p.terminal_id IS NOT DISTINCT FROM $4::bigint AND ($5::uuid IS NULL OR p.clave=$5)`,
-    [sede.tenantId, sede.id, sede.usuarioId, sede.terminalId, clave]);
-}
-
 async function auditar(sede, evento, usuarioId = null) {
     await runQuery(`INSERT INTO eventos_auditoria (entidad, entidad_id, evento, actor_id, despues)
         VALUES ('sucursales', $1, $2, $3, jsonb_build_object('usuarioId', $4::bigint))`,
@@ -210,5 +196,5 @@ async function desactivarSede({ sedeId }) {
 
 module.exports = {
     instalada, resolverAcceso, sedeActual, sedeOperacion, exigirSedeUnica, exigirTurno,
-    crearSede, cambiarAcceso, desactivarSede, directorioSedes, pendientesAcreditados, denegar
+    crearSede, cambiarAcceso, desactivarSede, directorioSedes, denegar
 };

@@ -8,7 +8,8 @@ import { PasswordInput } from '@/components/ui/password-input';
 import Avisos from './_components/Avisos';
 import Asistente from './_components/Asistente';
 import { consultarVigenciaLocalAction } from '@/server/actions/suscripciones.actions';
-import { aviso, cambios, dia, estados, siguiente } from '../plataforma/_lib/suscripciones';
+import { aviso, cambios, dia, esVigenciaDePrueba, estados, siguiente } from '../plataforma/_lib/suscripciones';
+import { DetallePrueba } from '../plataforma/_lib/prueba';
 import { 
     Lock, 
     Landmark, 
@@ -32,7 +33,7 @@ import { LogoMarca } from './_components/Marca';
 import { estiloMarca } from './_lib/marca';
 import packageInfo from '../../package.json';
 
-function VigenciaLocal() {
+function VigenciaLocal({ rol }) {
     const [intento, actualizar] = useState(0);
     const [resultado, mostrar] = useState(null);
     useEffect(() => {
@@ -49,21 +50,26 @@ function VigenciaLocal() {
     }, [intento]);
     const datos = resultado?.data;
     if ((resultado?.ok && !datos) || [401, 403].includes(resultado?.status)) return null;
+    const enPeriodoDePrueba = datos && esVigenciaDePrueba(datos);
     const estilo = datos?.apertura === false || datos?.estado === 'gracia' ?
         'border-amber-300 bg-amber-50 text-amber-950' : 'border-slate-200 bg-white text-slate-800';
     return <section aria-label="Vigencia de mi negocio" className={'mb-4 rounded-xl border p-4 text-sm ' + estilo}>
         {!resultado ? <p role="status">Consultando vigencia…</p> : <>
             {datos ? <div className="space-y-1">
                 <h2 className="font-bold">Mi suscripción · {estados[datos.estado]}</h2>
-                <p>{aviso(datos)} {siguiente(datos)}.</p>
+                <p>{aviso(datos)} {!enPeriodoDePrueba && siguiente(datos) + '.'}</p>
+                {enPeriodoDePrueba && datos.prueba && <DetallePrueba prueba={datos.prueba} resumido />}
+                {enPeriodoDePrueba && datos.estado === 'vencida' && <p>{rol === 'propietario'
+                    ? 'Para continuar, solicita el alta de un plan a AdmiCash.'
+                    : 'El propietario del negocio puede solicitar el alta de un plan a AdmiCash.'}</p>}
                 {datos.programado && datos.programado.efectivaDesde !== datos.proximaFecha &&
                     <p>{cambios[datos.programado.tipo]} programada para el {dia(datos.programado.efectivaDesde)}.</p>}
                 <p>Nuevos turnos · {datos.apertura ? 'Permitidos según tu rol' : 'Bloqueados'}</p>
                 <p>Comparación · {!datos.consultar ? 'Sin acceso' : datos.filtrar ? 'Con filtros' : 'Solo totales generales'}</p>
-                {!datos.apertura && <p>Puedes sincronizar los cobros y conciliar los turnos abiertos con los permisos habituales.</p>}
+                {!datos.apertura && <p>Con conexión, puedes cobrar y conciliar los turnos abiertos con los permisos habituales.</p>}
                 <p className="text-xs">Consulta del {dia(datos.hoy)} · Cortes a las 00:00 de La Paz</p>
             </div> : <p role="alert">No se pudo consultar la vigencia.</p>}
-            <button className="min-h-11 font-semibold underline" onClick={() => { mostrar(null); actualizar(i => i + 1); }}>
+            <button type="button" className="min-h-11 font-semibold underline" onClick={() => { mostrar(null); actualizar(i => i + 1); }}>
                 {datos ? 'Actualizar vigencia' : 'Reintentar consulta de vigencia'}
             </button>
         </>}
@@ -620,7 +626,7 @@ function AdminShell({ children }) {
 
                     {process.env.NODE_ENV !== 'production' && pathname === '/admin/resumen' &&
                         ['propietario', 'admin'].includes(adminAutenticado.rol) &&
-                        <VigenciaLocal key={`${adminAutenticado.tenantId}:${adminAutenticado.id}:${adminAutenticado.rol}`} />}
+                        <VigenciaLocal key={`${adminAutenticado.tenantId}:${adminAutenticado.id}:${adminAutenticado.rol}`} rol={adminAutenticado.rol} />}
                     {children}
                 </div>
             </main>

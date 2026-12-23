@@ -79,6 +79,21 @@ El `Dockerfile` ejecuta la imagen final con `USER node`; `.dockerignore` excluye
 
 Al emitir una sesión de `developer`, `propietario` o `admin`, el servidor añade un `sid` al JWT y registra la sesión en `sesiones_admin` de la base operativa. Para aceptar el token deben coincidir tenant, `sid` y usuario, la fila debe tener `expira_en` futura y `revocada_en` nula. La función de servidor `revocarSesionesAdministrativas` marca las sesiones de un usuario o de todo el tenant. El cierre de sesión en `/api/auth` limpia la cookie. Otro proceso puede verificar la sesión con el mismo `SESSION_SECRET` y acceso a las mismas bases. La vigencia es de 15 minutos para `developer`, 30 para `propietario` y `admin`, y 8 horas para `user`, cuyo acceso también exige un dispositivo POS activo.
 
+Para cajeros, el servidor comprueba el usuario activo, el dispositivo POS
+activo y la revisión de sesión de ese operador en el negocio. La baja
+interrumpe el acceso. La reactivación de laboratorio registra un comprobante
+inmutable de cupos en la misma transacción y cambia la revisión. La sesión
+anterior y las credenciales emitidas sin revisión requieren un ingreso nuevo.
+La [integración de cupos](../tests/integration/postgres-cupos.test.js#L231)
+comprueba el rechazo entre procesos y el aislamiento entre negocios.
+
+Antes de actualizar, verifica el historial hasta v30, incluidos los comprobantes
+de cupos introducidos en v28, y completa el reemplazo de todos los emisores y
+validadores antes de reanudar la operación. Para recuperar el turno abierto,
+usa **Salir** e ingresa de nuevo en la misma terminal vinculada, como se
+comprueba en [M51](calidad/PRUEBAS_MANUALES.md#m51). La reactivación real
+queda sujeta a las [verificaciones de destino](calidad/PRUEBAS_MANUALES.md#matriz-de-preparación-para-publicar).
+
 En producción, la cookie de sesión usa `Secure` cuando la conexión se identifica como HTTPS. El servidor considera `x-forwarded-proto` y, cuando falta, la URL de la petición. Las cookies de los perfiles administrativos y técnicos son de sesión, sin `Max-Age`. El detector de inactividad de la interfaz solicita el cierre de sesión tras 15 minutos.
 
 En producción, `instrumentation.js` comprueba la configuración de arranque mediante `server/lib/secretos.js`. Exige `SESSION_SECRET` de al menos 32 caracteres y valida `DEVELOPER_PASSWORD` si la variable heredada está presente.

@@ -2,12 +2,9 @@ const {
   test, expect, estacion, productos, iniciarCajero, elegirProducto, abrirCobro, confirmarVenta,
   consultarStock, consultarPagos, prepararEnBaseComercial, abrirArqueo, cerrarTurno, consultarArqueo, apiNavegador,
 } = require('./helpers/ciclo-comercial');
-const { escenarios } = require('./helpers/datos-comerciales');
-const { escenariosOffline } = require('../postgres-fixture');
 const { crearUsuarioEnTenant } = require('../../server/repositories/auth.repo');
 
 // El negocio contiene una estación e inventario propios para este recorrido.
-escenarios.esperaPOS = escenariosOffline.Q;
 test.use({ escenario: 'esperaPOS' });
 
 async function prepararPedido(pool, sufijo) {
@@ -53,19 +50,19 @@ async function personalizar(page, producto, opcion) {
   await page.getByRole('button', { name: 'Agregar al Pedido' }).click();
 }
 
-function leerBorradores(page, cola = false) {
-  return page.evaluate(offline => new Promise((resolve, reject) => {
-    const solicitud = indexedDB.open(offline ? 'pos-offline-v1' : 'pos-espera-v1', 1);
+function leerBorradores(page) {
+  return page.evaluate(() => new Promise((resolve, reject) => {
+    const solicitud = indexedDB.open('pos-espera-v1', 1);
     solicitud.onerror = () => reject(solicitud.error);
     solicitud.onsuccess = () => {
       const db = solicitud.result;
-      const almacen = offline ? 'ventas_pendientes' : 'borradores';
+      const almacen = 'borradores';
       const tx = db.transaction(almacen);
       const consulta = tx.objectStore(almacen).getAll();
       tx.oncomplete = () => { db.close(); resolve(consulta.result); };
       tx.onabort = () => { db.close(); reject(tx.error); };
     };
-  }), cola);
+  }));
 }
 
 function escribirFilaSintetica(page, fila) {
@@ -221,7 +218,8 @@ test('pausa A, cobra B, recupera y cobra A, descarta C y cierra con dos ventas',
     try {
       await cobro.getByRole('button', { name: 'Confirmar Cobro (EFECTIVO)' }).click();
       await expect(cobro.getByText('Procesando...')).toBeVisible();
-      await cobro.getByRole('button', { name: 'Cerrar modal' }).click();
+      await expect(cobro.getByRole('button', { name: 'Cerrar modal' })).toBeDisabled();
+      await page.keyboard.press('Escape');
       await expect(cobro).toBeVisible();
       await expect(pausar).toBeDisabled();
     } finally {
@@ -327,7 +325,7 @@ test('pausa A, cobra B, recupera y cobra A, descarta C y cierra con dos ventas',
     expect(await consultarStock(consultar, producto)).toBe(6);
     expect(await consultarStock(consultar, productoB)).toBe(0);
     expect(await consultarStock(consultar, productoC)).toBe(10);
-    expect(await leerBorradores(page, true)).toEqual([]);
+    expect(await page.evaluate(async () => (await indexedDB.databases()).some(d => d.name === 'pos-offline-v1'))).toBe(false);
 
     await cerrarTurno(page, turno, 229);
     expect(await consultarArqueo(consultar, turno)).toEqual({
@@ -458,110 +456,23 @@ for (const registrada of [false, true]) {
   });
 }
 
-test('el ticket durable sobrevive al corte entre escrituras y sincroniza una vez tras reiniciar', async ({
+test('una interrupción no transfiere el borrador a una cola ni registra una venta', async ({
   page, context, playwright, baseURL, poolComercial, consultar,
 }) => {
-  const datos = await abrirEstacion({ page, playwright, baseURL, poolComercial, consultar }, 'cola');
+  const datos = await abrirEstacion({ page, playwright, baseURL, poolComercial, consultar }, 'corte');
   await pausarCafe(page, datos);
   await (await revisarCafe(page)).click();
   const cobro = await abrirCobro(page, 26);
   await context.setOffline(true);
-  await expect.poll(() => page.evaluate(() => navigator.onLine)).toBe(false);
-  await page.evaluate(() => {
-    const agregar = IDBObjectStore.prototype.add;
-    IDBObjectStore.prototype.add = function (venta) {
-      if (this.name !== 'ventas_pendientes') return agregar.apply(this, arguments);
-      IDBObjectStore.prototype.add = agregar;
-      window.solicitudOriginal = venta.payload;
-      throw new DOMException('Sin cuota para el ticket', 'QuotaExceededError');
-    };
-    const poner = IDBObjectStore.prototype.put;
-    IDBObjectStore.prototype.put = function (fila) {
-      if (this.name === 'borradores' && fila.estado === 'en_revision' && !window.claveOriginal) {
-        window.claveOriginal = fila.intento.claveVenta;
-        throw new Error('Vínculo interrumpido');
-      }
-      const solicitud = poner.apply(this, arguments);
-      if (this.name === 'borradores' && fila.estado === 'transferido') {
-        solicitud.addEventListener('success', () => this.transaction.abort());
-      }
-      return solicitud;
-    };
-  });
-  const confirmar = cobro.getByRole('button', { name: 'Confirmar Cobro (EFECTIVO)' });
-  await confirmar.click();
-  await expect(cobro.getByText(/Vínculo interrumpido/)).toBeVisible();
-  expect((await leerBorradores(page))[0].estado).toBe('reanudado');
-  expect(await leerBorradores(page, true)).toEqual([]);
-  expect(await page.evaluate(() => window.solicitudOriginal)).toBeUndefined();
-  await confirmar.click();
-  await expect(cobro.getByText(/Sin cuota para el ticket/)).toBeVisible();
-  await expect(cobro.getByLabel(/Descuento Ticket/)).toBeDisabled();
-  const original = await page.evaluate(() => window.solicitudOriginal);
-  expect(original.claveVenta).toBe(await page.evaluate(() => window.claveOriginal));
-  expect((await leerBorradores(page))[0].intento.claveVenta).toBe(original.claveVenta);
-  expect(await leerBorradores(page, true)).toEqual([]);
-  await page.evaluate(() => {
-    const agregar = IDBObjectStore.prototype.add;
-    IDBObjectStore.prototype.add = function (venta) {
-      if (this.name !== 'ventas_pendientes') return agregar.apply(this, arguments);
-      IDBObjectStore.prototype.add = agregar;
-      agregar.call(this, venta);
-      throw new Error('Confirmación local perdida');
-    };
-  });
-  await cobro.getByRole('button', { name: 'Reintentar guardado local' }).click();
-  await expect(cobro.getByText(/Confirmación local perdida/)).toBeVisible();
-  const [sinRespuesta] = await leerBorradores(page, true);
-  expect(sinRespuesta).toMatchObject({ claveVenta: original.claveVenta, payload: original, estado: 'pendiente' });
+  await expect(page.getByRole('dialog', { name: 'Sin conexión' })).toBeVisible();
   await comprobarEfectos(consultar, datos);
-  await cobro.getByRole('button', { name: 'Reintentar guardado local' }).click();
-  await expect(cobro).toBeHidden();
-  const ticket = sinRespuesta;
-  expect(await leerBorradores(page, true)).toEqual([ticket]);
-  expect(ticket).toMatchObject({ estado: 'pendiente', payload: { montoEfectivo: 26, origen_offline: true } });
-  expect(await leerBorradores(page)).toMatchObject([{
-    estado: 'en_revision', intento: { via: 'cola', claveVenta: ticket.claveVenta },
-  }]);
+  await context.setOffline(false);
+  await expect(cobro).toBeVisible();
   await comprobarEfectos(consultar, datos);
-  const nueva = await context.newPage();
-  await page.close();
-  const barrera = Promise.withResolvers();
-  const envios = [];
-  await nueva.route('**/caja/pos', async ruta => {
-    if (ruta.request().headers()['next-action']) {
-      envios.push(ruta.request());
-      await barrera.promise;
-    }
-    await ruta.continue();
-  });
-  try {
-    await context.setOffline(false);
-    await nueva.goto('/caja/pos');
-    await expect.poll(async () => (await leerBorradores(nueva))[0]).toMatchObject({
-      estado: 'transferido', contenido: null, intento: { claveVenta: ticket.claveVenta },
-    });
-    expect(await leerBorradores(nueva, true)).toEqual([ticket]);
-    await expect(nueva.getByRole('button', { name: 'Ventas en espera (0)', exact: true })).toBeEnabled();
-    await nueva.getByText('Ver tickets locales', { exact: true }).click();
-    await expect(nueva.getByText(`${ticket.claveVenta.slice(0, 8)} · Turno #${datos.turno.id} · Pendiente`,
-      { exact: true })).toBeVisible();
-    const arqueo = await abrirArqueo(nueva, datos.turno);
-    await expect(arqueo.getByText(/ventas locales sin confirmar/)).toBeVisible();
-    await expect(arqueo.getByText(/Cobro en revisión|Pedidos en espera/)).toHaveCount(0);
-    await arqueo.getByLabel(/Efectivo Físico Real Contado/).fill('126');
-    await arqueo.getByRole('button', { name: 'Declarar Efectivo y Cerrar Caja' }).click();
-    await expect(arqueo.getByRole('button', { name: 'Cerrar modal' })).toBeEnabled();
-    expect(await consultar('SELECT estado FROM cajas WHERE id = $1', [datos.turno.id])).toEqual([{ estado: 'abierta' }]);
-    await arqueo.getByRole('button', { name: 'Cerrar modal' }).click();
-  } finally {
-    barrera.resolve();
-  }
-  await expect.poll(async () => (await leerBorradores(nueva, true))[0]).toMatchObject({
-    ...ticket, estado: 'sincronizada', movimientoId: expect.anything(),
-  });
-  expect(envios).toHaveLength(1);
-  await comprobarEfectos(consultar, datos, ticket.claveVenta);
+  await confirmarVenta(page, cobro, 'efectivo', 26);
+  const fila = (await leerBorradores(page)).find(f => f.ambito?.cajaId === Number(datos.turno.id));
+  expect(fila).toMatchObject({ estado: 'confirmado', intento: { via: 'linea' } });
+  await comprobarEfectos(consultar, datos, fila.intento.claveVenta);
 });
 
 test('un pedido bloquea el arqueo ciego hasta su descarte individual, sin efectos de venta', async ({
@@ -589,7 +500,7 @@ test('un pedido bloquea el arqueo ciego hasta su descarte individual, sin efecto
   await expect.poll(async () => (await leerBorradores(page))[0].estado).toBe('descartado');
   await page.getByRole('dialog', { name: 'Ventas en espera' }).getByRole('button', { name: 'Cerrar', exact: true }).click();
   await comprobarEfectos(consultar, datos);
-  expect(await leerBorradores(page, true)).toEqual([]);
+  expect(await page.evaluate(async () => (await indexedDB.databases()).some(d => d.name === 'pos-offline-v1'))).toBe(false);
   const cierre = await abrirArqueo(page, datos.turno);
   await cierre.getByLabel(/Efectivo Físico Real Contado/).fill('100');
   await cierre.getByRole('button', { name: 'Declarar Efectivo y Cerrar Caja' }).click();

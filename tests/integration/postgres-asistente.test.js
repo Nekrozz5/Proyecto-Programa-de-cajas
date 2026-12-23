@@ -238,8 +238,10 @@ test('17.04 · configuración inicial desde 17.03, aislamiento y recuperación d
         });
 
         await t.test('confirma vigencia tras un corte central y abre el POS solo al terminar', async () => {
-            const cajero = { pos_session: await crearTokenSesion({ id: cajeroId, nombre: 'Operador Uno', rol: 'user',
-                deviceId: dispositivoId, tenantId: ids.norte }) };
+            // Norte sigue suspendido. Solo la emisión de la sesión de prueba usa su pool directamente.
+            const cajero = { pos_session: await enNorte(() => crearTokenSesion({
+                id: cajeroId, nombre: 'Operador Uno', rol: 'user', deviceId: dispositivoId, tenantId: ids.norte
+            })) };
             const abrir = async cookies => {
                 actual = peticion('norte', cookies);
                 if (cookies.pos_session) actual.headers.set('cookie', 'pos_session=' + cookies.pos_session);

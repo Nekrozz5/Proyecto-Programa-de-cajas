@@ -13,7 +13,7 @@ PR. Los comandos y el aislamiento están en [Pruebas](../PRUEBAS.md).
 
 | Precondiciones | Acciones | Resultado esperado |
 | --- | --- | --- |
-| Clúster aislado y dos negocios de prueba. Si se ensaya el paso por v9, usar una copia descartable preparada para la eliminación de estructuras antiguas de stock directo y lotes. | Aprovisionar un negocio, iniciar `npm run dev` y abrir su subdominio. Repetir el aprovisionamiento y comparar ambos historiales y el control. | El portal muestra el negocio correcto. Hay una fila por versión, incluida v10, y el máximo de cada historial coincide con `control_tenants.schema_version`. Los marcadores de un negocio aparecen exclusivamente en la base que los creó. |
+| Clúster aislado y dos negocios de prueba. Si se ensaya el paso por v9, usar una copia descartable preparada para la eliminación de estructuras antiguas de stock directo y lotes. | Aprovisionar un negocio, iniciar `npm run dev` y abrir su subdominio. Repetir el aprovisionamiento y comparar ambos historiales y el control. | El portal muestra el negocio correcto. Hay una fila por versión de v1 a v30, incluida la v10 histórica, y el máximo de cada historial coincide con `control_tenants.schema_version`. Los marcadores de un negocio aparecen exclusivamente en la base que los creó. |
 
 <a id="m02"></a>
 ### M02 · Autenticación, sesión y permisos de entrada
@@ -121,9 +121,19 @@ Servicios de REP-001. En un negocio de prueba sin otros gastos registra en enero
 
 | Precondiciones | Acciones | Resultado esperado |
 | --- | --- | --- |
+| Catálogo de prueba con `000123`, un artículo sin código y un EAN8 válido. Impresora de tinta y cámara de celular con una aplicación que lea Code 128 y EAN. | En **Administración → Catálogo → Etiquetas**, pedir dos copias de `000123` y una de cada otro artículo. Confirmar el código interno. Elegir A4 e imprimir en papel común al 100 %, con encabezados y pies desactivados. Medir el tamaño elegido y los márgenes blancos. Leer cada copia con la cámara. Pegar o escribir el texto en **Escanear código** y pulsar Enter para cada etiqueta. Volver a imprimir desde **Reimprimir etiquetas** y repetir. Registrar fecha, impresora, navegador, resolución, tamaño medido y equipo de lectura. | El lote exige confirmar la asignación antes de imprimir. Las barras son nítidas y la cámara devuelve el texto exacto, incluidos los ceros iniciales. Caja agrega dos unidades del primer artículo y una de cada otro antes de cobrar. La reimpresión conserva códigos y stock. |
+| Caja de prueba abierta, lector USB en modo teclado con sufijo Enter. Asignar `000123` a un artículo con dos unidades disponibles, `123` a otro y `OP-1` a uno con opciones. | Anotar fecha, modelo, sufijo y navegador. Ocultar el primero con el buscador. Con Tab enfocar **Escanear código**, leer dos veces la etiqueta `000123` y luego una desconocida. Probar `123`, cancelar `OP-1` y repetirlo confirmando. Cotejar existencias antes y después de cobrar. | El primer artículo pasa de una a dos unidades y no cambia tras el error. El segundo mantiene su código propio. Solo se agrega la opción confirmada. Vuelve el foco al campo. El stock solo baja al cobrar y coincide con el detalle del único movimiento. |
+| Administración en dos negocios sintéticos con v30. Lector en modo teclado con sufijo Enter y pantalla de 360 px. | En A, enfocar el campo de alta y escanear una etiqueta con `000123`. Guardar, recargar y abrir la edición. Pegar `123` en otro producto, buscar ambos y probar asignar el primero al segundo. Retirar el segundo, guardar y reabrir. En B asignar `000123` al mismo ID local. Anotar lector, navegador y fecha. | Enter deja el formulario abierto. El código reaparece íntegro tras guardar. Cada búsqueda localiza el artículo correspondiente. La colisión permite corregir sin perder los datos. Tras retirar, el campo queda vacío. B acepta el mismo texto y A mantiene el original. |
 | Producto con receta de leche entera, insumo sustituto y extras. | Configurar grupo único obligatorio con opción por defecto, leche de almendras +Bs 1,50, y grupo múltiple opcional con extra de café +Bs 3, sirope +Bs 2 y variantes operativas como «Sin azúcar». Asignarlos al producto. Probar selección incompleta y cobrar con reemplazo y extra. | Aparece el modal, se exige completar obligatorios y el precio sube Bs 4,50 con las dos opciones. Se descuentan las cantidades exactas de sustituto y extra. La leche entera queda intacta. El ticket conserva costo y recargo de las opciones. |
 | Ticket anterior y administrador. | Anular el ticket y cotejar movimientos con `detalle_movimientos_modificadores`. | Se reintegran sustituto y extra según el consumo original y la leche entera conserva su saldo. |
 | Catálogo con varias categorías y resultados de búsqueda. | Activar varias categorías, usar el buscador y confirmar una venta. | Listado y contadores se actualizan al filtrar. El [catálogo](../../app/caja/_components/CatalogoProductos.js) mantiene el estado local y ofrece controles explícitos para limpiarlo. |
+
+El [caso de impresión de etiquetas](../../tests/e2e/etiquetas.spec.js#L94)
+se verificó con PDF de Chromium, rasterización y lectura digital. La prueba
+en papel con cámara verifica la lectura óptica y la búsqueda en Caja
+mediante entrada manual. Quedan pendientes ese ensayo y la prueba adicional
+con lector USB en modo teclado y sufijo Enter de la tabla y [M28](#m28).
+Si se incluye UPC-A, coteja que el lector entregue los doce dígitos.
 
 <a id="m27"></a>
 ### M27 · Productos favoritos
@@ -138,13 +148,18 @@ Servicios de REP-001. En un negocio de prueba sin otros gastos registra en enero
 <a id="m28"></a>
 ### M28 · Atajos de teclado del POS
 
+El [caso de atajos](../../tests/e2e/atajos.spec.js#L5) verifica la edición,
+el cobro y la navegación. Los [casos de barras](../../tests/e2e/barras.spec.js#L41)
+verifican el foco y la captura en Chromium. Completa el caso del lector físico
+con el USB de [M12](#m12).
+
 | Precondiciones | Acciones | Resultado esperado |
 | --- | --- | --- |
 | Turno de prueba, ancho de 360 px y carga demorada. | Pulsar Ctrl+Mayús+3 durante la carga y con el carrito vacío. Llegar a «Atajos de venta» con Tab y desactivarlos con Espacio. Probar Ctrl+Mayús+1 y reactivar la opción. | Durante la carga aparece el indicador. El carrito vacío impide abrir el cobro. La ayuda cabe en pantalla y al desactivar la opción los controles ordinarios siguen disponibles. |
 | Un producto de prueba y atajos activos. | Buscar con Ctrl+Mayús+1, escribir, elegir con Enter y enfocar el carrito con Ctrl+Mayús+2 fuera de los campos. Introducir cantidad 0, probar Ctrl+Mayús+3 con el campo enfocado, luego validar con Enter. Corregir a 1 y reintentar. Probar las combinaciones desde el PIN y mientras un IME compone texto. | Los campos conservan el foco y su entrada. La cantidad inválida muestra el aviso y bloquea la apertura. La corrección permite abrir el cobro. |
 | Carrito válido y foco fuera de campos de edición. | Mantener pulsado Ctrl+Mayús+3. Recorrer el cobro con Tab y Shift+Tab. Mantener Escape y comprobar el foco y la cantidad. Abrir otra capa con sus controles y probar Ctrl+Mayús+3. Ir al historial, volver, abrir con el atajo y confirmar una vez desde el botón. | Solo aparece un cobro, Escape devuelve el foco al origen y la cantidad queda intacta. Las otras capas mantienen sus controles. En el historial no se abre el cobro con el atajo. Al volver, el botón se acciona una sola vez y se emite un ticket. |
 | Un producto con opciones. | Abrir el selector desde la tarjeta con Enter, probar Ctrl+Mayús+3 y pulsar Escape. | El selector conserva prioridad hasta cancelar. Escape devuelve el foco a la tarjeta y el carrito mantiene sus cantidades. |
-| Captura de barras integrada en una revisión posterior. | Mantener activa la captura, enviar una etiqueta con ceros iniciales y sufijo Enter. Probar cada combinación con el campo de captura enfocado o con la captura global activa. Repetir con la opción «Atajos de venta» apagada. | La captura recibe toda la secuencia y el terminador. Se agrega una unidad por lectura válida y el menú de cobro permanece cerrado. |
+| Caja abierta con códigos asignados. | Enfocar «Escanear código» con Tab, probar las combinaciones y enviar una etiqueta con ceros iniciales y sufijo Enter. Repetir con «Atajos de venta» apagados. Probar la escritura en el buscador, la cantidad y el PIN. | Solo el campo de lectura interpreta el código. Cada lectura válida agrega una unidad. El cobro permanece cerrado y los otros campos conservan el foco y el texto. |
 
 <a id="m13"></a>
 ### M13 · Combos
@@ -261,7 +276,7 @@ Para verificar servicios, usa una receta de Bs 3,50 a la venta en Bs 10. Registr
 | Precondiciones | Acciones | Resultado esperado |
 | --- | --- | --- |
 | Propietario, cajero, administrador y turno abierto. | Habilitar el servicio en configuración. Hacer cobros locales y mototaxi en efectivo, QR y mixto. Completar datos de un envío, desmarcarlo antes de cobrar y revisar el movimiento local. Anular otro envío y cerrar. Inspeccionar el historial. | Aparece mototaxi y siguen ocultas las apps reservadas. Se conservan canal y desglose. El canal local guarda entrega y referencia en `NULL`. El historial del envío conserva datos tras anular, el stock se repone y sus pagos quedan fuera del cierre. |
-| Mototaxi activo y sesión abierta antes del corte de red. | Cobrar un envío offline, cotejar IndexedDB y reconectar. | La venta confirmada conserva canal, datos de entrega, clave y fecha originales. |
+| Mototaxi activo y sesión abierta antes del corte de red. | Completa el envío y corta la red antes de cobrar. Reconecta, verifica los datos y confirma una vez. | No hay venta durante el corte. El envío confirmado conserva sus datos y un solo pago. |
 
 <a id="m21"></a>
 ### M21 · Jerarquía de roles
@@ -271,16 +286,16 @@ Para verificar servicios, usa una receta de Bs 3,50 a la venta en Bs 10. Registr
 | AUTH-004. Propietario, administrador y perfil técnico del negocio de prueba. | Revisar navegación del propietario y abrir configuración contable, fiscal y de delivery. Revisar el selector de roles, el directorio y los formularios de baja y cambio de clave. | La barra muestra «Propietario(a)» y el propietario dispone de esas opciones. El perfil técnico queda fuera del directorio y de las opciones de alta. La jerarquía protege su cuenta contra la baja y el cambio de clave por roles comerciales. |
 
 <a id="m24"></a>
-### M24 · Recuperación offline
+### M24 · Cortes de conexión en la nube
 
-Usa un perfil de prueba y conserva los datos del sitio. Los [fallos controlados en Chromium](../../tests/e2e/offline.spec.js#L448) se retiran al dispararse. Registra por separado cada ensayo manual, incluido el de dos terminales.
+Usa un perfil y un negocio de prueba. Contrasta con los [casos de Chromium](../../tests/e2e/conexion.spec.js).
 
 | Precondiciones | Acciones | Resultado esperado |
 | --- | --- | --- |
-| OFF-001. Turno abierto sin red, dos cafés de Bs 25 con vainilla de Bs 1 por unidad, un jugo de Bs 20 y descuento de Bs 2,50 con motivo. | Ensayar por separado un fallo de apertura de IndexedDB, cuota agotada y aborto de la transacción después del éxito de la solicitud. Confirmar el cobro, comprobar el carrito, retirar el fallo y repetir en el mismo modal. Reconectar. | Tras el fallo siguen las dos líneas, cantidades, vainilla, descuento y motivo, sin aviso de guardado ni fila nueva. El reintento conserva la clave y vacía el carrito solo tras guardar una fila. Se confirma un movimiento de Bs 69,50, un pago y consumos de dos cafés y un jugo. |
-| OFF-001. Mismo pedido, escritura confirmada en IndexedDB con respuesta perdida para el modal. | Revisar la cola y reintentar primero con otro descuento y luego con el original. Reconectar. | El intento modificado se bloquea. El original recupera la única fila con su clave, fecha y contenido intactos. Se descuenta el stock una sola vez. |
-| OFF-002. Turno abierto con conexión y sin pendientes visibles. | Interrumpir la lectura de pendientes al declarar el arqueo y restaurarla después del intento. | Se informa el error, no se envía el cierre y el turno continúa abierto. |
-| Turno y sesión abiertos, dos terminales y datos de prueba. | Cobrar sin red en una terminal. Intentar cerrar allí, cerrar desde la otra terminal, reconectar la primera y revisar tickets locales. Reabrir el turno original con autorización y reintentar el ticket sin cambiar su contenido. | El guardado local se confirma antes de vaciar el carrito. El arqueo local se bloquea y el cierre remoto deja el ticket en revisión. Tras reabrir se confirma una vez con el movimiento y el turno originales, siguiendo la [guía de recuperación](../VENTAS_OFFLINE.md#uso-y-recuperación). |
+| RED-001. Turno abierto, café de Bs 25 en el cobro. | Corta la red. Prueba Escape, atajos, cobro y arqueo. Reconecta y observa antes de pulsar Confirmar. | La pantalla se bloquea. No se registra, imprime ni reenvía una venta. Al confirmar con conexión aparece un solo pago de Bs 25. |
+| RED-002. Perfil de prueba con un pendiente anterior. | Conserva la referencia y abre la nueva versión. Reconecta y revisa los movimientos del turno. | El pendiente permanece en el perfil. No hay envío, captura ni reintento desde la nueva versión. |
+| RED-003. Interrumpe la respuesta de una venta ya registrada en el servidor de prueba. | Recupera la conexión, comprueba la venta y usa **Reintentar con la misma clave** sin pedir otro pago. | Se recupera el movimiento original. Un pago y un solo descuento de inventario. |
+| RED-004. Abre el mismo catálogo en dos terminales de prueba. | Agota la última unidad en una y trata de cobrarla en la otra. Cambia el precio y prueba otro carrito anterior. | El servidor impide el déficit y rechaza importes que no coinciden con el catálogo. |
 
 <a id="m30"></a>
 ### M30 · Mesas por zona
@@ -310,17 +325,15 @@ Usa un perfil de prueba y conserva los datos del sitio. Los [fallos controlados 
 | Cuenta nueva de un café. Pantalla de 360 px. | Abrir la división con Enter, interrumpir la consulta y reintentar. Elegir reparto por cantidad. Aplicar Bs 0,03 con motivo. Asignar 0,25 y 1. Tras el rechazo corregir a 0,25 y 0,75. Revisar con Tab, cancelar con Escape y completar ambos cobros. | Se distinguen carga, error y ausencia de pagos. Sin desbordamiento horizontal. El exceso no genera venta. Escape devuelve el foco al título. Importes de Bs 6,24 y Bs 18,73, con descuentos de Bs 0,01 y Bs 0,02 y consumo de una unidad. |
 
 <a id="m33"></a>
-### M33 · Propinas voluntarias y custodia por turno
+### M33 · Cobro exclusivo de la venta y privacidad del empleado
 
-Usa un negocio sintético v19 con fondo de Bs 100, recibos internos y tres personas activas. Abre el POS como cajero y Arqueos como administrador en sesiones separadas. Simula las entregas, sin transferencias reales.
+Usa un negocio sintético, fondo de Bs 100 y dos sesiones de prueba, cajero y propietario.
 
 | Precondiciones | Acciones | Resultado esperado |
 | --- | --- | --- |
-| VENTA-010. Turno nuevo, 360 px de ancho. | Con Tab y Enter abre **Ver propinas**. Interrumpe la consulta y reintenta. Prepara una venta de Bs 40. Prueba Bs 0,001 y después Bs 5. Cambia de medio tras confirmar y cancela con Escape. | Se ven carga, error y turno vacío. Los controles son accesibles sin desplazamiento horizontal. Se rechaza la fracción y se exige volver a confirmar. Al abrir de nuevo la propina está en cero. |
-| Mismo carrito. | Confirma Bs 5 de propina en efectivo, recibe Bs 50 y simula pérdida de la respuesta tras el registro. Usa **Recuperar resultado**. Actualiza el turno. | Una venta de Bs 40, una propina de Bs 5 con receptor, total Bs 45 y vuelto Bs 5. Solo Bs 40 en pagos comerciales. |
-| Propina pendiente. | Selecciona a las tres personas en orden inverso. Confirma el pago y pierde la respuesta después de registrar. Pulsa **Reintentar operación**. Intenta anular la venta antes de compensar. Luego compensa con motivo. | Un pago con cuotas de Bs 1,67, 1,67 y 1,66 por ID ascendente. Anulación rechazada. La compensación conserva la liquidación, agrega tres cuotas negativas y restituye Bs 5 a custodia. |
-| Venta compensada vigente. | Cobra Bs 30 en efectivo sin propina y Bs 30 en mixto a medias con Bs 3,25 de propina QR. Cierra con Bs 190 y Bs 18,25 QR. Liquida ambas propinas después del cierre y actualiza. | Tres ventas por Bs 100, dos propinas y diferencias cero. Custodia al cierre de Bs 5 y Bs 3,25 QR. Custodia actual cero. El arqueo guardado se conserva. |
-| Turno reabierto por administración. | Compensa la liquidación de Bs 5 con motivo y anula la primera venta con motivo válido. Actualiza y vuelve a cerrar. | La propina anulada conserva su historial. Quedan Bs 60 de productos, Bs 145 esperados en efectivo y Bs 15 en QR. |
+| VENTA-010. Turno abierto, pantalla de 360 px. | Cobra Bs 40 con un billete de Bs 50. Revisa el original y la copia. | Se devuelven Bs 10. El POS no ofrece campos de propina y el ticket solo contiene los importes comerciales. |
+| Mismo turno. | Cobra Bs 30 en mixto con Bs 15 en efectivo y Bs 15 en QR. Declara Bs 155 en efectivo y Bs 15 en QR. | Ambas diferencias quedan en cero. La vista de Arqueos no muestra propinas, beneficiarios ni controles de reparto. |
+| Historial de prueba con un recibo anterior que incluyó efectivo personal. | Consulta movimientos, recibo, Excel y CSV. Consulta también un cierre guardado antes del cambio. | Se conserva el total de los productos, se omiten el billete y vuelto que revelarían el importe personal y permanece intacto el arqueo cerrado. |
 
 <a id="m34"></a>
 ### M34 · Pedidos para recoger en el local
@@ -340,7 +353,7 @@ Usa un negocio de prueba, un turno con Bs 100 de fondo y un perfil de navegador 
 | --- | --- | --- |
 | ESP-001 · A, B y C | En A agrega tres cafés con canela (Bs 25 más Bs 1 por unidad) y uno sin canela, con descuento de Bs 2. Cierra el modal de cobro y guarda A. Cobra B, un jugo de Bs 20, en efectivo. Recarga. Agrega C, un sándwich de Bs 30. Al recuperar A usa **Guardar actual y continuar** para C. Cambia el café a Bs 27 y simula que solo hay dos cafés disponibles antes de aceptar A. Restablece la disponibilidad a diez, verifica de nuevo y acepta. Completa el motivo del descuento y cobra A en efectivo. Cancela una vez el descarte de C, después confírmalo. Declara Bs 229 al cerrar. | A pasa de Bs 101 estimados a Bs 109 vigentes y queda bloqueado mientras falta stock. El motivo se introduce de nuevo. Los dos pagos son Bs 20 y Bs 109. Solo se consumen un jugo y cuatro cafés. Los saldos desde 1, 10 y 10 unidades son 0 jugos, 6 cafés y 10 sándwiches. C queda sin movimiento, pago ni consumo. El cierre queda sin diferencia. |
 | ESP-002 · Ámbito y corrupción | Guarda un borrador y abre dos pestañas en el mismo perfil. Recupera desde una y comprueba el estado en la otra. Cambia al segundo cajero y abre un turno de prueba. Repite en otro negocio. En un perfil de pruebas dedicado, incluye una fila de espera del turno con cantidad cero junto a una válida. Intenta cerrar tras resolver la válida. | Solo el titular en su apertura puede recuperar el borrador y una sola pestaña lo controla. La fila corrupta queda oculta y preservada. El cierre se detiene con un aviso sobre el almacenamiento. Después de un cierre válido y una reapertura autorizada, los borradores de la apertura anterior quedan fuera de la lista. |
-| ESP-003 · Fallos y cobro incierto | Simula falta de cuota al guardar A y vuelve a intentar. En ventas distintas, pierde la respuesta de cobro en línea antes y después del registro. En otro borrador recuperado, corta la red, induce un fallo de guardado del ticket y usa **Reintentar guardado local**. Repite si se escribió el ticket pero se perdió la confirmación. Reconecta y abre **Ver tickets locales**. | Un fallo al pausar conserva carrito y descuento. El cobro en revisión conserva la clave original. Si se registró, aparece un solo movimiento con su pago y consumo. Sin evidencia, la revisión persiste y el cierre queda bloqueado. El reintento local usa el mismo ticket, la cola bloquea el arqueo hasta confirmar y el cajero nunca pide otro pago. |
+| ESP-003 · Fallos y cobro incierto | Simula falta de cuota al guardar A. En ventas distintas, pierde la respuesta antes y después del registro. En otro borrador corta la red antes de confirmar. | El fallo al pausar conserva carrito y descuento. El corte bloquea el cobro. La revisión conserva la clave original y bloquea el cierre mientras falta evidencia. El movimiento confirmado solo tiene un pago y un consumo. |
 
 **Registro de la fase 05.** Se revisó el recorrido y se añadió cobertura al
 [archivo de regresión](../../tests/e2e/ventas-en-espera.spec.js). Pendientes la corrida
@@ -349,6 +362,11 @@ de la fase 02 se consigna en la [matriz de cobertura](MATRIZ_COBERTURA.md#ventas
 
 <a id="m25"></a>
 ### M25 · Recibos térmicos en navegador y en papel
+
+El [recorrido de tickets](../../tests/e2e/tickets-termicos.spec.js#L33)
+comprueba el original y las copias en Chromium. La aceptación en rollos de
+58 y 80 mm por impresora, navegador y controlador sigue pendiente en TICKET-004.
+Las etiquetas en tinta se ensayan desde el catálogo según [M12](#m12).
 
 Usa un negocio y un turno de prueba, sin servicios fiscales externos. Prepara ventas sintéticas distintas y pon en otra fila del historial una referencia fácil de reconocer. Para comprobar privacidad, usa marcadores diferentes para comprador, documento, teléfono, dirección, costo y motivo del descuento en los datos de prueba que los admitan. Registra el movimiento confirmado de cada venta.
 
@@ -361,7 +379,7 @@ Usa un negocio y un turno de prueba, sin servicios fiscales externos. Prepara ve
 1. En **Papel**, selecciona 58 mm y pulsa **Imprimir ahora**. Elige **Guardar como PDF** en el diálogo. Selecciona el ancho de hoja que corresponda y 100 % de escala, con encabezados y pies desactivados. Registra tamaño y márgenes del diálogo. Para comparar con el ensayo aislado, usa alto de 200 mm y márgenes de página cero si la vista del navegador lo permite. Reabre desde el historial para repetir en 80 mm. Para volver a observar un primer original en el otro perfil, usa una venta sintética nueva del caso A.
 2. Recorre todas las páginas del PDF. Coteja movimiento, fecha, cantidades, subtotales, pagos y total. Verifica que haya contenido en cada página y que la última incluya el final del ticket. Busca los marcadores privados y la referencia de la otra venta. Deben quedar fuera junto con el selector de papel, botones, avisos, navegación y filas del historial. Revisa que cifras y palabras largas quepan en el ancho y que ningún salto pierda líneas ni separe un modificador de su concepto cuando el conjunto cabe en una hoja.
 3. En otra venta A, cancela el primer diálogo. Usa **Preparar copia** y verifica la marca y el mismo movimiento. Si la vista sigue esperando el diálogo, usa **Cerrar vista previa** y recupera **Reimprimir** en el historial. Repite tras elegir otra venta y confirma que solo se prepara la fila seleccionada. Coteja que imprimir, cancelar y reimprimir conservan la cantidad de movimientos, pagos y consumos de cada venta.
-4. Con sesión y turno abiertos, corta la red en el perfil de prueba y guarda una venta. Comprueba el aviso local y la ausencia de un ticket imprimible. Reconecta y, hasta que el servidor confirme, conserva la misma venta en la cola. Después de confirmarse debe ofrecer **COPIA** con el movimiento definitivo. Si queda en revisión, sigue [M24](#m24). Ante una lectura fallida con conexión restablecida, usa **Reintentar consulta** o abre la copia desde el historial.
+4. Con el cobro abierto, corta la red antes de confirmar. Comprueba que no se imprime ni se genera un movimiento. Reconecta y confirma la venta. El original y la copia corresponden al único movimiento confirmado.
 5. Prueba la copia con cajero titular y venta propia, y con administrador o propietario del mismo negocio. Comprueba el rechazo con otro cajero, otro negocio o el perfil técnico. Repite con aporte, egreso, venta anulada y turno cerrado. Para comprobar la segunda lectura, deja una vista abierta, anula la venta de prueba desde otra sesión autorizada y pulsa **Imprimir ahora** en la primera. El diálogo no debe abrirse. Los [casos de integración](../../tests/integration/postgres-tickets.test.js#L157) y [el recorrido E2E](../../tests/e2e/tickets-termicos.spec.js#L156) detallan los límites de acceso y la revalidación.
 
 #### Ficha de piloto por equipo
@@ -411,20 +429,31 @@ Usa un negocio sintético con v26. Las pruebas de [PostgreSQL](../../tests/integ
 <a id="m45"></a>
 ### M45 · Avisos de anulaciones y descuentos inusuales
 
-Usa dos negocios sintéticos con v26. Ejecuta la preparación y el productor del [recorrido de anomalías](../../tests/e2e/anomalias.spec.js) con mínimo de tres anulaciones, descuento mínimo del 20 % y cuatro ventas comparables. La hora de la muestra va de 06:00 a 07:00 de Bolivia.
+Usa negocios sintéticos con el esquema vigente y el [recorrido de anomalías](../../tests/e2e/anomalias.spec.js). BO comprueba umbrales, detalle y separación del negocio BP, mientras que BQ comprueba fallos y revisión. El [caso de activación](../../tests/e2e/anomalias.spec.js#L97) usa un negocio aparte y el procesador con reloj controlado, con el panel cerrado. Los tres casos pasaron en la regresión local. La activación y los umbrales en cada negocio siguen pendientes de decisión.
 
 1. Con dos anulaciones y tres ventas comparables, abre Avisos con Tab y Enter a 320 px. La lista queda vacía. Añade la tercera anulación y la cuarta venta comparable. Actualiza y verifica dos avisos. Agrega la cuarta anulación y recalcula. Los mismos ID y la evidencia de apertura se conservan.
 2. Abre ambos detalles por teclado. Revisa el periodo, el valor observado, el umbral y la base. En la muestra de Bs 10,00, el descuento de Bs 1,99 queda fuera y los de Bs 2,00 y Bs 2,01 aparecen. Despliega las operaciones y comprueba los ID separados de vendedor, ejecutor y aprobador. Consulta el historial en Arqueos desde el enlace y comprueba el movimiento anulado. Escape debe devolver el foco al indicador al cerrar la bandeja.
 3. Retén e interrumpe una consulta del centro. Comprueba carga, error y Reintentar. Envía un motivo de dos caracteres y verifica el rechazo. Interrumpe el guardado de un motivo válido, comprueba que se conserve en el campo y vuelve a pulsar **Resolver aviso**.
 4. Comprueba el descenso del contador activo. En Resueltos deben aparecer la evidencia de apertura, el motivo, el revisor y la fecha de resolución. Recalcula la hora y verifica que no se abra otro aviso. Cambia al segundo negocio y revisa su propia muestra, aunque tenga un ID local de aviso coincidente.
 5. Abre el mismo aviso activo con dos revisores. Resuélvelo con el primero e intenta guardarlo desde el segundo con un motivo distinto. La bandeja debe informar que ya se resolvió. Al abrir Resueltos se conserva el motivo del primer revisor.
+6. En el escenario de activación, abre **Avisos → Reglas de avisos horarios** a 360 px con teclado. Comprueba ambas casillas apagadas y los valores sugeridos de 3, 20 % y 4. Marca ambas, interrumpe la petición de guardado y reintenta. Espera la confirmación y cierra el panel.
+7. Prepara tres anulaciones y cuatro ventas comparables, una al 20 %, en la última hora cerrada. Ejecuta dos ciclos de `procesarAnomaliasPendientes` con el reloj fijo en ese cierre. Antes de iniciar sesión deben existir dos avisos. Abre la bandeja, verifica que ambos indiquen el origen automático y revisa las operaciones. Resuelve la señal de anulaciones con un motivo y comprueba el revisor y la evidencia en Resueltos. Sigue el enlace a Arqueos y localiza el movimiento.
+8. En el [escenario PostgreSQL](../../tests/integration/postgres-anomalias.test.js), compara tres y cuatro ventas y descuentos de Bs 19,99 y Bs 20 sobre Bs 100. Verifica que dos procesos en espera por la misma hora dejen una sola evidencia por origen y negocio. Fuerza un fallo en el avance, comprueba que el otro negocio continúe y que al reintentar se complete la hora pendiente. Reinicia y verifica que el aviso resuelto permanezca cerrado.
 
 <a id="m46"></a>
 ### M46 · Reporte diario con reloj y transporte simulados
 
+El [caso BR](../../tests/e2e/diario.spec.js#L34) verifica el resumen de texto
+del día anterior con el panel cerrado. La [integración](../../tests/integration/postgres-diario.test.js#L98)
+verifica dos procesos, reinicio y arranque tardío. En el transporte local se
+observó aceptación, rechazo y reintento exclusivo del rechazado. Para el
+correo HTML con Excel por turno usa [M10](#m10), [M20](#m20) y [M23](#m23).
+La llegada del diario al buzón y el programador efectivo en destino quedan
+pendientes de comprobación.
+
 1. En el negocio sintético BR, prepara una venta histórica de Bs 30 con Bs 12 en efectivo y Bs 18 por QR en el día cerrado `2026-01-01`. Prepara dos destinatarios activos y verificados y uno pendiente. Abre **Configuración → Servidor SMTP y Notificaciones → Reporte diario por correo** como propietario.
 2. Consulta `2025-12-31` para ver cero y ningún reporte generado. Introduce `2099-12-31` para comprobar el rechazo y vuelve al `2026-01-01`. Comprueba carga y ausencia de datos previos mientras esperas. Interrumpe la consulta y recupera la vista con **Reintentar consulta**. Coteja un ticket, un turno y los tres importes con el cobro. A 360 px usa Tab y Enter para consultar y el teclado para activar el diario. Comprueba que puedas desplazarte dentro de la tabla de importes.
-3. Activa el diario a las `00:01` de Bolivia. Con el reloj simulado, comprueba a las `00:00:59` que aún no genera. A las `00:01:00`, primero comprueba la programación en modo lectura y luego ejecuta el trabajo. Rechaza un buzón en el transporte simulado. El panel debe mostrar un aceptado y un fallo seguro. A los 29 segundos aún no hay reintento. A los 30 segundos solo se repite el buzón rechazado con el mismo `Message-ID`, y tras consultar de nuevo su contador pasa a dos.
+3. Comprueba que se sugiere `07:00` de Bolivia con el diario desactivado. Actívalo a esa hora y sal del panel. En el ensayo aislado, inicia el programador con reloj simulado a las `06:59` y comprueba que aún no genera. A las `07:00` acepta el primer buzón y rechaza el segundo en el transporte local. Vuelve al panel y consulta el `2026-01-01`. Comprueba la vista previa de Bs 30, la versión 1, un aceptado y un fallo seguro. Al invocar el procesador directamente a los 29 segundos aún no hay reintento. A los 30 segundos solo se repite el buzón rechazado con el mismo `Message-ID`, y tras consultar de nuevo su contador pasa a dos.
 4. Agrega una venta histórica de Bs 5 por QR al mismo día. Consulta el día original, abre el resumen generado y coteja Bs 35 en la vista previa y Bs 30 en la versión inicial. Ejecuta la revisión explícita con el mismo reloj de ensayo, vuelve a consultar y verifica **Corrección v2** y el historial de ambas versiones. Desactiva la programación y comprueba que el trabajo queda inactivo.
 
 Reproducción en las bases desechables del fixture y Chromium local.
@@ -440,7 +469,7 @@ node scripts/reporte-diario.js --comprobar
 node scripts/reporte-diario.js --comprobar negocio-prueba 2026-01-01
 ```
 
-En operación, un programador autorizado puede invocar `--ejecutar` cada minuto. El trabajo atiende ayer según la hora de cada negocio y recupera sus reintentos pendientes, incluidos los de días anteriores. Para recuperar un día omitido o revisar una corrección, indica negocio y fecha cerrada con `--revisar`. Ambos modos pueden enviar correo real y requieren un entorno autorizado. En el ensayo automatizado se usa el mismo procesador con reloj y transporte inyectados.
+Antes de operar, [identifica el programador activo](../ARQUITECTURA.md#programación-del-reporte-diario). Con el modo externo autorizado se puede invocar `--ejecutar` cada minuto. El modo interno comprueba al iniciar y cada cinco minutos, con un corte adicional a las 23:59. El trabajo atiende ayer según la hora de cada negocio y recupera sus reintentos pendientes, incluidos los de días anteriores. Para recuperar un día omitido o revisar una corrección, indica negocio y fecha cerrada con `--revisar`. Ambos comandos de escritura pueden enviar correo real y requieren un entorno autorizado. En el ensayo automatizado se usa el mismo procesador con reloj y transporte inyectados.
 
 ```bash
 node scripts/reporte-diario.js --ejecutar
@@ -480,7 +509,7 @@ Usa un control temporal con plataforma v3 y dos negocios de ensayo. El titular n
 | --- | --- |
 | A 360 px abre **Negocios → Ficha → Suscripciones y vencimientos** con Enter. Interrumpe la consulta y reintenta. Registra el alta del 31 de enero de 2024 con reloj de laboratorio. | Hay carga, error, recuperación e historial vacío antes del alta. El primer periodo vence al comenzar el 29 de febrero en La Paz. |
 | Comprueba a las 23:59 del 28 y a las 00:01 del 29. En un negocio suspendido renueva dos veces la misma operación. Programa una cancelación, intenta renovar en esa fecha y después reactiva. | Pasa de vigente a gracia. La renovación única lleva el vencimiento al 31 de marzo y conserva la suspensión. El conflicto exige revisar la ficha. Se indican fecha efectiva, motivo del estado y próxima decisión. No se registra ningún pago. |
-| En el otro negocio abre con Bs 100. Cobra Bs 25 sin red y verifica la clave pendiente. Cruza el fin de gracia del 3 de marzo de 23:59 del día anterior a 00:01. Consulta **Ventas y Resumen** con administrador y propietario. Reconecta al mismo cajero y cierra. | Solo se muestran la vigencia propia y sus límites. Se impide abrir un turno nuevo y consultar Comparación. La cola confirma la clave original, un movimiento y un pago. El cierre espera Bs 125 y concilia sin diferencia. |
+| En el otro negocio abre con Bs 100 y prepara una venta de Bs 25. Corta la red y cruza el fin de gracia. Consulta **Ventas y Resumen** con administrador y propietario. Reconecta, confirma el cobro y cierra. | Solo se muestran la vigencia propia y sus límites. Se impide abrir un turno nuevo y consultar Comparación. Un único cobro confirmado en el turno abierto deja Bs 125 de efectivo esperado. |
 | Revisa el resumen del titular y despliega el listado completo. Compara contra el control, incluyendo un negocio migrando y más de diez fechas. | Los estados comerciales suman el inventario. El total con próximo vencimiento incluye fechas fuera de las diez visibles. La disponibilidad técnica se muestra aparte. |
 
 <a id="m50"></a>
@@ -495,20 +524,33 @@ Usa un control temporal con plataforma v3 y la extensión de pruebas, dos negoci
 | Revisa la conversión y cambia la revisión de asignación antes de confirmarla. Reintenta tras revisar la ficha. | La revisión obsoleta se rechaza. La conversión válida inicia un mes con el plan asignado, conserva los datos y pasa de una prueba a un vigente. |
 | Consulta una prueba vencida y simula el instante exacto del corte y una expiración tardía tras convertir el otro negocio. | La prueba vencida no se prolonga ni convierte. El plan convertido permanece vigente. El historial conserva la fecha de concesión y la conversión. |
 
-El caso de Chromium pasó al repetirlo en 16.08. Para reproducirlo, usa un
-control desechable independiente para M49 y M50 mientras la prueba anterior
-de suscripciones conserve sus totales absolutos sobre un inventario inicial
-sin pruebas.
+Contrasta **Suscripciones y vencimientos** y **Mi suscripción** en Ventas y
+Resumen con la ficha de pruebas. Durante la vigencia deben mostrar «En prueba»,
+el corte a las 00:00 de La Paz y los días restantes. Al vencer deben indicar
+el alta ordinaria, con solicitud reservada al propietario del negocio y sin
+gracia de pago. La prueba vencida conserva el turno abierto. Contrasta los
+[avisos de pago en Chromium](../../tests/e2e/suscripciones.spec.js#L139) y el
+[corte con reloj controlado](../../tests/unit/presentacion-suscripciones.test.js).
+Los casos focalizados de ambos archivos de navegador pasaron en laboratorio.
+Usa controles desechables del fixture para separar los inventarios de M49
+y M50. La activación comercial y la conversión en destino siguen pendientes.
 
 <a id="m51"></a>
 ### M51 · Plazas de usuarios y terminales
 
-Usa dos negocios sintéticos con los mismos IDs locales, bases operativas v28 y control temporal con catálogo v2 o v3. El titular necesita los permisos de consulta y asignación de M48. Ejecuta [el recorrido de Chromium](../../tests/e2e/cupos.spec.js) con `npm run test:e2e -- cupos.spec.js` y contrasta [las carreras del servidor](../../tests/integration/postgres-cupos.test.js) con `npm run test:postgres`. Evita capturas de credenciales o códigos.
+Usa dos negocios sintéticos con los mismos IDs locales y bases operativas v30,
+como en el ensayo vigente. El mínimo histórico de cupos es operativa v28 y
+catálogo de plataforma v2. El laboratorio puede usar control v3. El titular
+necesita los permisos de consulta y asignación de M48. Ejecuta
+[el recorrido de Chromium](../../tests/e2e/cupos.spec.js) con
+`npm run test:e2e -- cupos.spec.js` y contrasta [las carreras del servidor](../../tests/integration/postgres-cupos.test.js)
+con `npm run test:postgres`. Evita capturas de credenciales o códigos.
 
 | Acciones | Resultado esperado |
 | --- | --- |
 | A 360 px abre **Negocios → Ficha → Consultar cupos** con Tab y Enter. Consulta sin asignación. En el control de ensayo marca el negocio como migrando, actualiza, restablece activo y reintenta. | Hay carga, consumo sin límite, fallo sin cifras antiguas y recuperación con fecha de La Paz. La respuesta solo contiene los dos agregados y el instante. La auditoría distingue consulta y rechazo. |
 | Asigna Básico al primero y Premium al segundo. En el primero deja propietario y administrador activos. En dos pestañas de administración crea a la vez dos cajeros distintos. Intenta reactivar otro, da de baja al ganador y reintenta la reactivación. Recarga. | De 2 de 3 pasa a 3 de 3 con una sola alta. Se rechaza la reactivación hasta liberar una plaza. Tras reactivar se conserva el usuario original y el segundo negocio permanece intacto. |
+| Abre un turno y confirma una venta de control con el cajero de A. Da de baja al cajero y luego reactívalo desde la sesión autorizada. Comprueba la consulta de sesión y la acción de cobro con la sesión original en ambos momentos. Pulsa **Salir** e ingresa de nuevo en la misma terminal. | Durante la baja y tras reactivar, la consulta devuelve usuario nulo y el cobro devuelve 401 de aplicación, sin escrituras. El ingreso nuevo recupera el único turno abierto en la terminal vinculada. B conserva su acceso, turno y saldos. |
 | Emite dos códigos, actualiza, vincula una terminal e intenta vincular otra. Revoca la primera, recarga y canjea el segundo código todavía vigente. | Los códigos por sí solos dejan 0 de 1. Solo la primera terminal entra. Al revocarla se libera la plaza y el segundo canje alcanza 1 de 1. |
 | Con Estándar alcanza cuatro usuarios y dos terminales. Baja a Básico y recarga ambas vistas. Cambia al segundo negocio en el panel. | Se mantienen 4 de 3 y 2 de 1. Para otra alta de cada categoría hay que liberar dos plazas de esa categoría. El segundo mantiene sus límites de 30 y 10. Ninguna consulta global de cupos incluye PIN, códigos, nombres ni identificadores de dispositivos. |
 
@@ -538,7 +580,10 @@ En un clúster desechable con los permisos de [alta de negocios](../REGLAS_NEGOC
 | Elige Básico versión 1 y pago mensual. Corta la conexión antes de enviar la confirmación. Recupera la red, pulsa **Reintentar consulta** y confirma al comprobar que la solicitud sigue ausente. | Se muestran tres usuarios y una terminal. La segunda confirmación conserva la referencia y registra una sola solicitud sin vigencia. |
 | Consulta el alta de un negocio anterior. En **Negocios → Crear negocio**, corta la consulta de planes y reintenta con Enter. Revisa el subdominio ` PANEL `. | La ficha anterior indica que no hay solicitud. Se distinguen la carga, el error y la recuperación. El nombre reservado se rechaza antes de confirmar. |
 | Corrige a ` ALTA-SUR-E2E `, elige Estándar versión 1 y siete días de prueba. Revisa, confirma con doble clic, pierde la respuesta tras el registro y recarga. | Dirección con subdominio `alta-sur-e2e`, diez usuarios, tres terminales y plazo desde la activación. Hay una referencia y una reserva suspendida. |
-| Ejecuta el procesador con la avería de migración del ensayo. Recarga, corrige el destino de esquema en la misma base, pulsa **Reanudar preparación** y vuelve a ejecutar el procesador. Actualiza y abre **Ver ficha → Consultar alta**. | Aparece un motivo saneado con la referencia. Se conserva el avance anterior. Tras dos intentos hay una asignación, esquema v28 y la misma solicitud pendiente de primer propietario. No hay vigencia, acceso al POS ni clave visible. |
+| Ejecuta el procesador con la avería de migración del ensayo. Recarga, corrige el destino de esquema en la misma base, pulsa **Reanudar preparación** y vuelve a ejecutar el procesador. Actualiza y abre **Ver ficha → Consultar alta**. | Aparece un motivo saneado con la referencia. Se conserva el avance anterior. Tras dos intentos hay una asignación y `schema_version = 30` en el registro del negocio en control. La misma solicitud espera al primer propietario, sin vigencia, acceso al POS ni clave visible. |
+
+La [integración PostgreSQL](../../tests/integration/postgres-alta.test.js#L286)
+coteja el historial operativo completo de v1 a v30.
 
 <a id="m54"></a>
 ### M54 · Asistente de configuración inicial
@@ -584,6 +629,8 @@ ensayo.
 
 La comprobación con un proveedor ante autenticación rechazada o demora del
 saludo, y su recuperación posterior, sigue pendiente de un ensayo propio.
+Los [casos de integración](../../tests/integration/postgres-correos-cierre.test.js#L27)
+pasaron con transporte simulado y comprobaron el HTML y el Excel por arqueo.
 
 <a id="m20"></a>
 ### M20 · Configuración y destinatarios
@@ -593,10 +640,10 @@ saludo, y su recuperación posterior, sigue pendiente de un ensayo propio.
 | NOT-003. Dos negocios sintéticos, configuraciones SMTP distinguibles y destinos aprobados. | Enviar una prueba desde cada negocio. Guardar parámetros nuevos en uno y repetir ambos envíos sin reiniciar. Revisar el formulario tras recargar y comprobar el cifrado persistido mediante una consulta que devuelva solo el resultado de la comprobación. | El siguiente envío del negocio editado usa los parámetros nuevos y el otro conserva los suyos. El formulario mantiene la contraseña guardada oculta. |
 | NOT-002. Dos destinatarios nuevos con buzones o alias controlados y autorizados. | Dar de alta el primero, comprobar que llega el código, probar uno erróneo y luego el válido. Para el segundo, esperar más de 15 minutos antes de introducir su código. | El correo trae cuatro cifras. El intento erróneo incrementa el contador y conserva el estado pendiente. El válido cambia a «Verificado» y habilita reportes. El vencido se rechaza. |
 
-Los recorridos con proveedor y con interfaz siguen pendientes. Los casos
-locales de [vigencia y contador](../../tests/integration/postgres-correos-cierre.test.js#L157)
+Los casos locales de [vigencia y contador](../../tests/integration/postgres-correos-cierre.test.js#L157)
 y [recarga por negocio](../../tests/integration/postgres-correos-cierre.test.js#L228)
-usan dobles y quedan pendientes de ejecución en esta revisión.
+pasaron con dobles. Quedan pendientes los recorridos con proveedor e interfaz
+y la recepción real de los códigos.
 
 ## Proveedor fiscal externo
 
@@ -626,11 +673,14 @@ usan dobles y quedan pendientes de ejecución en esta revisión.
 | Precondiciones | Acciones | Resultado esperado |
 | --- | --- | --- |
 | NOT-001 y NOT-003. Instancia desechable del procesador, base y proveedor SMTP de ensayo autorizados. | Interrumpir solo la instancia de prueba durante un envío. Con otra instancia de ensayo y la misma clave de cifrado, comprobar el turno, recuperar el trabajo al vencer la reserva y cerrar un segundo turno. Conciliar con el proveedor y el buzón antes de un reenvío adicional autorizado. | La instancia de reemplazo descifra la configuración, conserva destinatarios, recupera el trabajo del primer arqueo y envía el nuevo Excel. Ambos cierres quedan guardados. La evidencia identifica las posibles recepciones duplicadas tras una aceptación incierta. |
-| Dos copias aisladas de negocios con v11 y respaldos de prueba. | Aplicar v12 y las pendientes. Ensayar la recuperación de cada copia siguiendo [Contabilidad D](../CONTABILIDAD_D_V12.md#antes-de-aplicar-la-v12) y el [procedimiento de respaldos](../RESPALDOS_S3.md#ensayo-aislado-de-restauración). Comparar prefijo, versión, SHA-256, historial, conteos y datos representativos. | Se valida versión y objeto de cada negocio. La restauración recupera su versión y sus datos esperados sin intercambiar negocios. Se registra el alcance del despliegue pendiente por base. |
+| Dos copias aisladas de negocios con v11 como origen histórico y respaldos de prueba. | Aplicar v12 y las pendientes hasta v30. Ensayar la recuperación de cada copia siguiendo [Contabilidad D](../CONTABILIDAD_D_V12.md#antes-de-aplicar-la-v12) y los controles del [procedimiento de respaldos](../RESPALDOS_S3.md#ensayo-aislado-de-restauración). Comparar prefijo, versión, SHA-256, historial, conteos y datos representativos. | Se valida versión y objeto de cada negocio. La restauración recupera su versión y sus datos esperados sin intercambiar negocios. Se registra el alcance del despliegue pendiente por base. |
 
 La [prueba local de cola y recuperación](../../tests/integration/postgres-correos-cierre.test.js#L27)
-interrumpe un subproceso con transporte simulado. La recuperación en un
-entorno externo con SMTP sigue pendiente de autorización y ejecución.
+pasó interrumpiendo un subproceso con transporte simulado. La recuperación
+en un entorno externo con SMTP sigue pendiente de autorización y ejecución.
+El restaurador enlazado admite los dumps históricos v9/v10 y sus destinos
+específicos. Sigue pendiente el ensayo de recuperación de v30 con las
+extensiones que correspondan.
 
 ## Capacidades reservadas
 
@@ -687,10 +737,10 @@ Para [SEDE-001](MATRIZ_COBERTURA.md#sucursales), usa solo perfiles y negocios si
 
 | Acciones | Resultado esperado |
 | --- | --- |
-| En dos negocios de local único con IDs coincidentes, abre con Bs 100 y diez cafés. Guarda un borrador de jugo y cobra un café de Bs 25 sin red. Anota el UUID y espera confirmación local. Conserva el perfil y vuelve a cargar con conexión. | Cada negocio conserva su borrador. Cada clave genera un movimiento, un pago y un consumo. Quedan nueve cafés y Bs 125 de efectivo esperado por turno. |
+| En dos negocios de local único con IDs coincidentes, abre con Bs 100 y diez cafés. Guarda un borrador de jugo. Cambia de sede o de terminal en el entorno de ensayo. Vuelve al origen y vende un café de Bs 25. | Cada negocio conserva su borrador, aislado por origen. Cada cobro genera un movimiento, un pago y un consumo. Quedan nueve cafés y Bs 125 de efectivo esperado por turno. |
 | En un ensayo aparte, prepara Principal y Sur de A, y Principal de B con los mismos IDs locales. Entra en `/admin/sucursales` como propietario. Asigna un responsable a Sur, abre allí un turno e intenta operar como ese responsable en Principal o dar de baja Sur. | La selección administrativa deja visible la sede activa. Se rechazan el cambio de sede del titular y la baja con turno abierto. El administrador de Sur solo consulta su local. |
 | Contrasta el historial acreditado de Principal con Bs 30, efectivo 10 y QR 20, y ocho unidades a Bs 2. Sur empieza en cero. Concede permiso de consolidación propio en ambas sedes, reingresa, selecciona ambas y consulta. Retira el permiso en Sur y repite. | El consolidado autorizado muestra Bs 30 y ocho unidades por Bs 16. Tras la retirada se rechaza la consulta conjunta. La operación de B por Bs 70 queda fuera de A. |
-| En otro corte de prueba registra en el censo un ticket de Bs 15 ya cobrado en Principal antes del corte. Conserva también una fila local sin prueba de origen en un perfil de revisión separado. Tras cerrar el turno prueba desde Sur, B y la sesión revocada. Recupera el acceso y reabre el turno original. Desde la terminal inicial reintenta la misma clave dos veces, incluso tras perder la respuesta. | Solo el origen acreditado confirma el ticket. El total de Principal sube a Bs 45, con Bs 25 en efectivo y siete unidades. Quedan la apertura original 0 y la de registro 1. La fila dudosa permanece intacta para conciliación y bloquea el cierre local de su turno. |
+| En un turno de prueba de Principal conserva una solicitud antigua de Bs 15. Intenta enviarla como venta anterior a la actualización. Repite tras reabrir el turno original. | Se rechaza sin crear movimientos, pagos ni consumos. El cambio de sede y la reapertura no habilitan la sincronización. |
 
 La prueba física del cambio de sede exige el ingreso y canje por sede. El laboratorio de acciones usa cabeceras simuladas. El navegador de desarrollo conserva la restricción de acceso del paso 2.
 
@@ -727,11 +777,11 @@ resultado por paso y recuentos sin cookies, claves, códigos ni mensajes.
 | Paso local | Comprobación esperada |
 | --- | --- |
 | 1. Entrar en B y tomar la referencia de control y de su base. Inscribir al titular según [M47](#m47) e ingresar con contraseña y TOTP nuevo. | B está activo. Su configuración 1 identifica al segundo negocio. La sesión del titular procede del ingreso de dos pasos. |
-| 2. Crear A con Básico v1 mensual, tres usuarios y una terminal. Ejecutar el [procesador local](../ALTAS_PLATAFORMA.md) para la misma operación. | Una asignación de revisión 1, v28, suspendido y sin vigencia. El procesador simula provisión y custodia. El titular autoriza una invitación al buzón local privado. |
+| 2. Crear A con Básico v1 mensual, tres usuarios y una terminal. Ejecutar el [procesador local](../ALTAS_PLATAFORMA.md) para la misma operación. | Una asignación de revisión 1, esquema operativo v30 registrado en control v3, suspendido y sin vigencia. La auditoría muestra `altas.procesar` para el destino y la referencia del alta. El procesador simula provisión y custodia. El titular autoriza una invitación al buzón local privado. |
 | 3. Canjear en A, confirmar nombre y modalidad, crear estación y cajero, vincular el navegador y omitir la muestra. Completar la activación, elegir **Ir al punto de venta** y abrir con Bs 20. | Antes del cierre, la sesión de incorporación recibe 404 en la API de caja. Después hay una vigencia ligada al alta. El propietario configura su caja y el cajero habilitado abre un solo turno en la terminal vinculada. |
 | 4. Validar las sesiones en sus hosts y cruzarlas. Presentar la sesión central al POS y la de B al panel. | Las sesiones propias siguen válidas. Las ajenas no autentican. El panel exige ingreso y oculta su navegación. |
 | 5. Con el turno abierto, desplazar solo el calendario sintético inicial de A al 31 de enero de 2024, con corte el 29 de febrero. Actualizar la vigencia. Reactivar y renovar. Perder la respuesta de renovación ya confirmada y elegir **Reintentar el mismo cambio**. | Tras los tres días de gracia, figura vencida y bloquea nuevas aperturas. El turno sigue abierto. La reactivación inicia un mes y la renovación añade otro. Quedan exactamente tres revisiones con las mismas referencias y fechas que antes del reintento. Ver los límites horarios en [M49](#m49). |
-| 6. Crear un caso como propietario de A, asignarlo al titular, guardar una nota interna y responder. Consultar el mismo caso desde B y la auditoría de A desde el panel. | Dos eventos públicos y dos internos. La respuesta de A excluye nota e identidad interna. B recibe 404 sin contenido de A. Contrastar la correlación del caso, el actor y el destino con el evento en control. La etiqueta «otra» por sí sola no identifica la operación. |
+| 6. Crear un caso como propietario de A, asignarlo al titular, guardar una nota interna y responder. Consultar el mismo caso desde B y la auditoría de A desde el panel. | Dos eventos públicos y dos internos. La respuesta de A excluye nota e identidad interna. B recibe 404 sin contenido de A. La fila y el detalle muestran `soporte.panel.responder` con actor, destino, correlación e ID del evento. El rechazo histórico sintético conserva su referencia y muestra «otra» y «otro». La auditoría excluye el texto desconocido, asunto, descripción, nota y respuesta. |
 | 7. Comparar con el inicio y volver a consultar B con su sesión. | A y B tienen configuración 1 con nombres y bases diferentes. B conserva estado, plan, versión, asignaciones, vigencias, casos, usuarios, configuración, cajas y movimientos comprobados. |
 
 ### Alcance adicional
@@ -742,7 +792,7 @@ decisión comercial y la evidencia del destino antes de habilitarlas.
 
 | Módulo fuera de M58 | Evidencia del laboratorio | Pendiente o motivo para mantenerlo fuera |
 | --- | --- | --- |
-| Prueba gratuita · PLAN-003 | [M50](#m50), ejecución pendiente en 16.06 y repetición aprobada en 16.08 | Unificar aviso y resumen de vigencia, confirmar condiciones y probar conversión en destino. |
+| Prueba gratuita · PLAN-003 | [M50](#m50), corte, aviso y conversión verificados con reloj controlado y Chromium en laboratorio | Confirmar condiciones comerciales y probar conversión en destino. |
 | Cobros manuales · PLAN-005 | [M52](#m52), conciliación y rectificación en Chromium en 16.10 | Verificar permisos, dispositivo y HTTPS. Una renovación no registra un pago. |
 | Marca · MARCA-001 | [M55](#m55), contraste y separación con imágenes simuladas en 18.01 | Comprobar alojamiento HTTPS, CORS y equipos autorizados. |
 | Multisede · SEDE-001 | [M57](#m57), saldos y permisos en PostgreSQL, Chromium de sede única con respuestas simuladas en 18.07 | Pendientes ingreso, selección firmada, canje, caja, origen de tickets nuevos y terminales físicas. Mantener sin habilitar. |
@@ -763,9 +813,9 @@ un doble o una fecha de última copia no cierran ninguna fila de destino.
 | HTTPS y origen · Seguridad de aplicaciones | [M11](#m11), [M47](#m47), AUTH-007 | Certificado y cadena válidos, único protocolo HTTPS reenviado, origen exacto de `PANEL_ORIGEN`, sustitución de `X-Panel-Ingress`, rechazo de origen hermano y CSRF inválido. Cookie `__Host-admicash_panel` Secure, HttpOnly, Strict, sin Domain y respuesta privada sin caché. | Falla una negativa, el ingreso o la separación de cookies. | Cerrar el ingreso central, revocar sesiones afectadas y volver a las reglas validadas. |
 | Titular y recuperación · Titular y custodio | [Identidad y pérdida de dispositivo](../SEGURIDAD.md#identidad-del-dueño-de-admicash), PANEL-001 | Verificación privada, claves separadas y custodiadas fuera de copias, reloj sincronizado, TOTP nuevo, reservas de uso único, reinscripción y revocación de sesiones comprobadas. Procedimiento de pérdida total autorizado. | Sin recuperación comprobada o sin control del custodio. | Bloquear el mismo titular, revocar accesos y abrir incidente privado. Conservar UUID e historial. |
 | Alta y privilegios · Operaciones y seguridad | [Límites del procesador](../ALTAS_PLATAFORMA.md), M53 | Contrato persistente y ejecutor real independiente. Probar permisos efectivos de SQL y del proveedor, denegar a la web DDL, creación de bases y roles, lanzamiento de tareas y acceso a secretos privilegiados. Separar migrador, aplicación y custodio, revisar `DEVELOPER_PASSWORD`. Confirmar propiedad y reintento por UUID tras corte. | Solo hay adaptadores de ensayo o permisos excesivos. | Detener nuevas tomas, mantener suspendida la reserva y conciliar los mismos recursos antes de reanudar. |
-| Migraciones · Administración de bases | [Arquitectura](../ARQUITECTURA_MULTI_TENANT.md), MIG-001 a 003 | Inventario de control y de cada operativa, incluidas suspendidas y altas sin base. Probar instalación, actualización, fallo y reintento en copias aisladas. Conciliar versiones, extensiones autorizadas, datos, permisos y resolución por negocio. | Control v3 y v28 con extensiones de laboratorio no acreditan una ruta productiva. | Parar el lote, revertir la transacción fallida, aislar el destino y volver a la versión compatible. Preservar historial. |
+| Migraciones · Administración de bases | [Arquitectura](../ARQUITECTURA_MULTI_TENANT.md), MIG-001 a 003 | Inventario de control y de cada operativa, incluidas suspendidas y altas sin base. Probar instalación, actualización, fallo y reintento en copias aisladas. Conciliar versiones, extensiones autorizadas, datos, permisos y resolución por negocio. | La evidencia de control v3 y operativa v30 corresponde al laboratorio. Sigue pendiente la ruta productiva. | Parar el lote, revertir la transacción fallida, aislar el destino y volver a la versión compatible. Preservar historial. |
 | Copia y restauración de `control_plane` · Responsable de continuidad | [Registro](../ARQUITECTURA_MULTI_TENANT.md#registro-de-control), PANEL-002 | Copia propia cifrada, versionada y verificada, retención y acceso probados. Restauración aislada sin tráfico, cotejo de titulares, inventario, planes, altas, casos y auditoría. Conciliar el punto de corte con las operativas y medir pérdida y tiempo frente a objetivos acordados. | Falta procedimiento central verificado. La copia por negocio no incluye control. | Mantener panel y altas cerrados, conservar origen y versiones, aislar la copia y evitar reutilizar sesiones antiguas. |
-| Copia y restauración por negocio · Administración de bases | [Restauración de desarrollo](../RESPALDOS_S3.md#ensayo-aislado-de-restauración), BKP-001, [M23](#m23) | Por base, versión exacta, integridad, cifrado, retención y recuperación en destino independiente. Validar historial vigente, usuarios, cajas y saldos. Registrar disponibilidad de B antes, durante y después de recuperar A y medir tiempos y pérdida. | El procedimiento documentado admite v9/v10 y destinos concretos. Falta v28 y extensiones aplicables. | Interrumpir el cambio de conexión, aislar la copia y conservar la base y el respaldo originales. |
+| Copia y restauración por negocio · Administración de bases | [Restauración de desarrollo](../RESPALDOS_S3.md#ensayo-aislado-de-restauración), BKP-001, [M23](#m23) | Por base, versión exacta, integridad, cifrado, retención y recuperación en destino independiente. Validar historial vigente, usuarios, cajas y saldos. Registrar disponibilidad de B antes, durante y después de recuperar A y medir tiempos y pérdida. | El procedimiento documentado admite v9/v10 y destinos concretos. Falta v30 con las extensiones aplicables. | Interrumpir el cambio de conexión, aislar la copia y conservar la base y el respaldo originales. |
 | Invitación, caja y continuidad · Operaciones y propietario | [M54](#m54), [M49](#m49), [M51](#m51), M58 | Canal privado aprobado, acuse, rebote, caducidad, revocación, canje único y terminal física. Repetir aislamiento A/B, cupos, turno y renovación con condiciones aprobadas. Verificar invalidación de sesión anterior al reactivar cajero. | Entrega simulada, términos sin aprobar o sesión antigua reutilizable. | Suspender nuevas altas o reactivaciones afectadas. Consultar recibos antes de reintentar y preservar turnos y pendientes. |
 | Soporte y auditoría · Responsable de soporte | [M56](#m56), SOP-001 | Verificar permisos, nota privada, denegaciones, correlaciones y auditoría sin texto sensible. Aprobar retención, casos inactivos, copias y eliminación o anonimización tras el plazo de consulta. | Exposición, historial incompleto, operación rotulada «otra» sin identificar o política pendiente. | Retirar permisos de soporte y cerrar su acceso. Preservar expedientes y eventos. |
 | Alertas · Guardia de operaciones | [Fallos y recuperación](../ALTAS_PLATAFORMA.md#contrato-persistido-y-recuperación) | Probar umbrales y recepción por guardia para ingreso, errores, MFA, altas estancadas, auditoría, conexiones, fallos y antigüedad de copias. Anotar acuse, escalamiento y resolución sin datos privados. | Falta detección o respuesta ensayada. | Detener apertura, aislar el componente y restablecer la supervisión anterior. |

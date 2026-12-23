@@ -13,7 +13,7 @@ Cuando exista el primer NIT, retomar en este orden:
 
 ## Activación
 
-La v12 forma parte del esquema común. El ejecutor aplica todas las migraciones pendientes hasta [v14](VENTAS_OFFLINE.md#inventario-y-migraciones). Comprueba el historial de cada base operativa para conocer su versión aplicada. El indicador `proveedor_fiscal_habilitado` inicia en `false`. Los negocios sin facturación mantienen sus recibos internos y no generan solicitudes ni tráfico al proveedor.
+La v12 forma parte del esquema común. El ejecutor aplica el historial común de migraciones, incluidas las [versiones históricas v13 y v14](VENTAS_OFFLINE.md#inventario-y-migraciones). Comprueba el historial de cada base operativa para conocer su versión aplicada. El indicador `proveedor_fiscal_habilitado` inicia en `false`. Los negocios sin facturación mantienen sus recibos internos y no generan solicitudes ni tráfico al proveedor.
 
 La clave de Factura.bo se guarda exclusivamente como secreto de servidor en `FACTURABO_TENANTS_JSON`, un objeto indexado por el UUID de cada tenant. Ejemplo de estructura **sin claves reales**:
 
