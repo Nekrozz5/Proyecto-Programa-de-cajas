@@ -340,10 +340,15 @@ async function soporte(central, propietario, vecino, { control }, { id, actor })
         RETURNING id, correlacion`, [actor, desconocida, id, motivo]);
     await central.goto(panel + '/plataforma?vista=ficha&id=' + id);
     await central.getByRole('link', { name: 'Ver auditoría del negocio' }).click();
-    await expect(central.getByText('negocios.leer', { exact: true }).first()).toBeVisible();
-    await expect(central.getByLabel('Destino (UUID)')).toHaveValue(id);
+    // Durante la navegación puede quedar montada otra vista oculta con los mismos filtros.
+    const auditoria = central.getByRole('main');
+    await expect(auditoria).toHaveCount(1);
+    await expect(auditoria.getByText('negocios.leer', { exact: true }).first()).toBeVisible();
+    const destino = auditoria.getByRole('textbox', { name: 'Destino (UUID)', exact: true });
+    await expect(destino).toHaveCount(1);
+    await expect(destino).toHaveValue(id);
     const [aceptado] = respuestaAuditada;
-    const evento = central.locator('main li').filter({ hasText: aceptado.id });
+    const evento = auditoria.getByRole('listitem').filter({ hasText: aceptado.id });
     await expect(evento.locator('strong:visible')).toHaveText('soporte.panel.responder');
     await expect(evento.getByText('aceptado · ok', { exact: true })).toBeVisible();
     await expect(evento.locator('time')).toHaveAttribute('datetime', aceptado.instante.toISOString());
@@ -353,12 +358,12 @@ async function soporte(central, propietario, vecino, { control }, { id, actor })
     await evento.locator('summary').click();
     await expect(evento.locator('details[open] dd:visible')).toHaveText(['soporte.panel.responder', actor, id, caso, aceptado.id]);
 
-    const antiguo = central.locator('main li').filter({ hasText: rechazado.id });
+    const antiguo = auditoria.getByRole('listitem').filter({ hasText: rechazado.id });
     await expect(antiguo.locator('strong:visible')).toHaveText('otra');
     await expect(antiguo.getByText('rechazado · otro', { exact: true })).toBeVisible();
     await antiguo.locator('summary').click();
     await expect(antiguo.locator('details[open] dd:visible')).toHaveText(['otra', actor, id, rechazado.correlacion, rechazado.id]);
-    await expect(central.getByRole('main')).toHaveCount(1);
+    await expect(auditoria).toHaveCount(1);
     for (const textoPrivado of [...privados, desconocida, motivo]) {
         // Incluye la vista anterior si sigue montada durante la transición.
         await expect(central.locator('main').filter({ hasText: textoPrivado })).toHaveCount(0);
