@@ -47,6 +47,12 @@ test('la pareja actual requiere sonda explícita y excluye cruces entre pares', 
 
 test('rechaza entradas ajenas, desconocidas o sin confirmación antes de conectar', async () => {
     const valido = [clave('cafeteria'), 'v-1', 'v30', '--apply'];
+    const conCorte = valido[0].replace('-2026', '-s1-2026');
+    assert.equal(validarArgumentos(valido.with(0, conCorte)).key, conCorte);
+    for (const otra of [conCorte.replace('-s1-', '-s2-'), conCorte.replace('-s1-', '-extra-s1-'),
+        conCorte.replace('.dump', 'Xdump'), conCorte + '.bak']) {
+        assert.throws(() => validarArgumentos(valido.with(0, otra)), /Uso:/);
+    }
     for (const [indice, opciones] of [
         [0, [clave('otro'), 'cafeteria/' + clave('verificacion-rds').split('/')[1], '../' + valido[0]]],
         [1, [undefined, '', 'null', 'a b']],

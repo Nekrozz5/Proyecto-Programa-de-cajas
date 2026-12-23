@@ -421,9 +421,10 @@ const uso = `Uso: node scripts/restore-postgres.js <clave> <VersionId> ${[...val
 
 function identificarCopia(key, versionId, esquema, sonda) {
     const slug = typeof key === 'string' && key.split('/')[0];
+    const prefijo = `${slug}/caja-backup-${slug}-`;
     if (sonda === undefined) sonda = sondasHistoricas.get(slug);
     if (!sonda || (sonda !== sondasHistoricas.get(slug) && sonda !== sondasActuales.get(slug)) ||
-        !new RegExp(`^${slug}/caja-backup-${slug}-(?:s1-)?\\d{8}T\\d{9}Z-[a-f0-9-]{36}\\.dump$`).test(key) ||
+        !key.startsWith(prefijo) || !/^(?:s1-)?\d{8}T\d{9}Z-[a-f0-9-]{36}\.dump$/.test(key.slice(prefijo.length)) ||
         !validadores.has(esquema) || typeof versionId !== 'string' ||
         !/^[a-zA-Z0-9_./+=~-]{1,1024}$/.test(versionId) || versionId === 'null') {
         throw new ErrorRestauracion(uso);
