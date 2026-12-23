@@ -1,5 +1,5 @@
 const { test, expect } = require('@playwright/test');
-const { randomBytes, randomInt } = require('node:crypto');
+const { randomBytes } = require('node:crypto');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { createServer } = require('node:http');
@@ -60,27 +60,27 @@ async function conBuzon(base, fn) {
     }
 }
 
-async function conBaseDelLote(control, fn) {
+async function conBaseDelLote(control, intento, fn) {
     const { rows: [{ nombre }] } = await control.query('SELECT current_database() AS nombre');
     expect(nombre).toMatch(/^pos_f3_[a-f0-9]{20}_0$/);
     const mantenimiento = urlPruebas();
     const url = new URL(mantenimiento);
     url.pathname = '/' + nombre;
     expect(url.href === process.env.CONTROL_DATABASE_URL).toBe(true);
-    const base = nombre.slice(0, -1) + randomInt(100000, 999999);
-    const admin = new Pool({ connectionString: mantenimiento.href, max: 1 });
+
+    const base = JSON.parse(process.env.POS_E2E_BASES_INVITACION)[intento];
+    expect(base).toMatch(/^pos_f3_[a-f0-9]{20}_[1-9]\d*$/);
+    expect(base.startsWith(nombre.slice(0, -1))).toBe(true);
+    expect(base).not.toBe(process.env.POS_E2E_BASE_ALTA);
+    const negocios = Object.values(JSON.parse(process.env.TENANT_DATABASE_URLS_JSON));
+    expect(negocios.some(destino => new URL(destino).pathname === '/' + base)).toBe(false);
+
+    url.pathname = '/' + base;
+    const local = new Pool({ connectionString: url.href, max: 1 });
     try {
-        await admin.query(`CREATE DATABASE ${base} TEMPLATE template0`);
-        url.pathname = '/' + base;
-        const local = new Pool({ connectionString: url.href, max: 1 });
-        try {
-            await fn(local, nombre, base);
-        } finally {
-            await local.end();
-            await admin.query(`DROP DATABASE ${base} WITH (FORCE)`);
-        }
+        await fn(local, nombre, base);
     } finally {
-        await admin.end();
+        await local.end();
     }
 }
 
@@ -95,7 +95,7 @@ async function limpiar(control) {
     });
 }
 
-test('17.03 · entrega privada, visita previa, corte tras canje y vuelta al acceso restringido', async ({ browser }) => {
+test('17.03 · entrega privada, visita previa, corte tras canje y vuelta al acceso restringido', async ({ browser }, info) => {
     test.setTimeout(90000);
     await conPanelSuscripciones(browser, { negocios: [] }, async ({ control, central }) => {
         await ejecutarMigracionesPlataforma({ altas: true });
@@ -103,7 +103,7 @@ test('17.03 · entrega privada, visita previa, corte tras canje y vuelta al acce
             SELECT DISTINCT unnest(permisos || ARRAY['negocios.crear','planes.asignar','planes.leer'])
         ) WHERE titular`);
         try {
-            await conBaseDelLote(control, (local, baseControl, base) => conBuzon(baseControl, async entregas => {
+            await conBaseDelLote(control, info.retry, (local, baseControl, base) => conBuzon(baseControl, async entregas => {
                 await central.goto(panel + '/plataforma?vista=alta');
                 await central.getByLabel('Nombre del negocio').fill('Negocio invitado');
                 await central.getByLabel('Subdominio').fill(slug);

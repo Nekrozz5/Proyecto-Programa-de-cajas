@@ -7,7 +7,7 @@ const { gestionar } = require('../../server/repositories/invitaciones.repo');
 const { crearCsrf, opcionesCookie } = require('../../server/lib/sesion-plataforma');
 const { apiNavegador, abrirTurnoEnPos, conBaseComercial, estacion, iniciarAdmin, prepararEnBaseComercial } = require('./helpers/ciclo-comercial');
 const { escenarios } = require('./helpers/datos-comerciales');
-const { conPanelSuscripciones, panel } = require('./helpers/plataforma');
+const { conPanelSuscripciones, esperarAccion, panel } = require('./helpers/plataforma');
 
 const slug = escenarios.CA;
 const correo = 'primer-propietario@example.test';
@@ -190,7 +190,7 @@ test('17.05 · reanuda desde otro navegador y recupera la activación sin duplic
                     await propietario.goto(recuperar);
                     await propietario.getByPlaceholder('Nombre de usuario').fill(correo);
                     await propietario.getByPlaceholder('Ingresa tu PIN o contraseña').fill(clave);
-                    await boton(propietario, 'Entrar al Panel Admin').click();
+                    await esperarAccion(propietario, () => boton(propietario, 'Entrar al Panel Admin').click());
                     await expect(titulo(propietario, 'Confirmación pendiente')).toBeVisible();
                     await expect(propietario.getByRole('link', { name: 'Ir al punto de venta' })).toHaveCount(0);
                 } finally {

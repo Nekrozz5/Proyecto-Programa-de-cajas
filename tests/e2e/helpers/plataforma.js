@@ -46,6 +46,18 @@ async function credenciales(page, titular, alta = false) {
     await expect(vista.getByLabel('Código del autenticador')).toBeVisible();
 }
 
+// La acción puede seguir en curso cuando el navegador termina el clic o la pulsación.
+// Esperar su respuesta antes de comprobar el estado que debe mostrar la vista.
+async function esperarAccion(page, enviar) {
+    const destino = page.url().split('#')[0];
+    const [respuesta] = await Promise.all([
+        page.waitForResponse(res => res.url() === destino && res.request().method() === 'POST'
+            && Boolean(res.request().headers()['next-action'])),
+        enviar()
+    ]);
+    expect(respuesta.ok()).toBe(true);
+}
+
 async function factor(page, titular) {
     // Usar intervalos reales distintos también después de inscribir o recuperar.
     const ahora = Date.now();
@@ -54,7 +66,7 @@ async function factor(page, titular) {
     }
     titular.paso = Math.floor(Date.now() / 30000);
     await page.getByLabel('Código del autenticador').fill(generateSync({ secret: titular.semilla }));
-    await page.keyboard.press('Enter');
+    await esperarAccion(page, () => page.keyboard.press('Enter'));
 }
 
 async function confirmarInscripcion(page, titular) {
@@ -163,4 +175,4 @@ async function conPanelSuscripciones(browser, { pruebas = false, negocios }, eje
     }
 }
 
-module.exports = { panel, conPanelSuscripciones, inscribirTitular, ingresarPlataforma, credenciales, confirmarInscripcion };
+module.exports = { panel, conPanelSuscripciones, inscribirTitular, ingresarPlataforma, credenciales, confirmarInscripcion, esperarAccion };
