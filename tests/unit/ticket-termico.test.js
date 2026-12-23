@@ -118,7 +118,7 @@ function comprobarTicketHistorico(origen = {}) {
 
 test('omite los datos históricos ausentes', () => comprobarTicketHistorico());
 
-test.skip('mantiene la fecha original de la venta offline tras sincronizar', () => {
+test('mantiene la fecha de una venta histórica confirmada antes del cambio', () => {
     comprobarTicketHistorico({ origenOffline: true, sincronizadoEn: '2026-12-16T16:00:00.000Z' });
 });
 

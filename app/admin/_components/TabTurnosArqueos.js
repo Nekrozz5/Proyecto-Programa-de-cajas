@@ -19,8 +19,9 @@ import {
 } from 'lucide-react';
 import ModalDetalleMovimiento from './ModalDetalleMovimiento';
 import Auditoria from './Auditoria';
+import Diferencias from './Diferencias';
 import { ID_HISTORIAL_ANOMALIAS } from './Anomalias';
-import Propinas from '../../caja/_components/Propinas';
+import { useAdmin } from '../_context/AdminContext';
 import { abrirTurnoAction, reabrirTurnoAction } from '../../../server/actions/turnos.actions';
 import {
     probarEmailAction,
@@ -40,6 +41,8 @@ export default function TabTurnosArqueos({
     setError,
     limpiarAlertas
 }) {
+    const { adminAutenticado } = useAdmin();
+
     // Configuración Contable y Régimen Tributario
     const [mostrarPanelContable, setMostrarPanelContable] = useState(false);
     const [cfgNitNegocio, setCfgNitNegocio] = useState(datos?.configuracionNegocio?.nit_negocio || '');
@@ -91,8 +94,6 @@ export default function TabTurnosArqueos({
     }
 
     const cajaAuditada = datos?.cajaAuditada;
-    const turnoPropinas = datos?.historialCajas?.find(c => String(c.id) === String(cajaAuditada?.id))
-        ?? cajaAuditada ?? datos?.historialCajas?.[0];
     const totalAppsAuditada = (() => {
         const pagosApps = (datos?.desglosePagos || [])
             .filter((p) => p.metodoPago === 'pedidos_ya' || p.metodoPago === 'yango')
@@ -332,6 +333,11 @@ export default function TabTurnosArqueos({
                 </Button>
                 {mostrarHistorial && <Auditoria />}
             </div>
+
+            {adminAutenticado && (
+                <Diferencias key={`${adminAutenticado.tenantId}:${adminAutenticado.id}:${adminAutenticado.rol}`}
+                    usuarios={datos?.usuarios} cajasFisicas={datos?.cajasFisicas} />
+            )}
 
             {/* BANNER INFORMATIVO Y DE PRUEBA DE CORREO ELECTRÓNICO */}
             <div className={`p-3.5 rounded-lg border flex justify-between items-center flex-wrap gap-3 ${
@@ -797,10 +803,6 @@ export default function TabTurnosArqueos({
                 </div>
             )}
 
-            {turnoPropinas && (
-                <Propinas key={`${turnoPropinas.id}:${turnoPropinas.estado}:${turnoPropinas.veces_reabierta}`}
-                    turno={turnoPropinas} />
-            )}
             {/* AUDITORÍA FISCAL Y DE MOVIMIENTOS DEL TURNO SELECCIONADO */}
             {cajaAuditada && (
                 <div className="mt-4 border-t border-slate-200 pt-5 flex flex-col gap-3">

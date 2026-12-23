@@ -23,5 +23,15 @@ export async function register() {
         const iniciarProcesador = correos.iniciarProcesadorCorreosCierre
             || correos.default.iniciarProcesadorCorreosCierre;
         iniciarProcesador();
+
+        const anomalias = await import('./server/lib/procesador-anomalias.js');
+        const iniciarAnomalias = anomalias.iniciarProcesadorAnomalias
+            || anomalias.default.iniciarProcesadorAnomalias;
+        iniciarAnomalias();
+
+        const diario = await import('./server/lib/procesador-reporte-diario.js');
+        const iniciarDiario = diario.iniciarProcesadorReporteDiario
+            || diario.default.iniciarProcesadorReporteDiario;
+        iniciarDiario();
     }
 }

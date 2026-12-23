@@ -1,6 +1,19 @@
 const {
   test, expect, productos, vender, iniciarAdmin, abrirArqueo, cerrarTurno, consultarArqueo, apiNavegador,
+  iniciarCajero, abrirTurnoEnPos,
 } = require('./helpers/ciclo-comercial');
+
+async function verificarMovimiento(page, campo, confirmar, importe) {
+  await campo.fill('0');
+  expect(await campo.evaluate(el => el.validity.rangeUnderflow)).toBe(true);
+  await campo.fill('0.01');
+  expect(await campo.evaluate(el => el.validity.valid)).toBe(true);
+  await campo.fill(importe + '.00000000000000001');
+  await confirmar.click();
+  await expect(page.getByText(/fracciones de centavo/)).toBeVisible();
+  await campo.fill(importe);
+  await confirmar.click();
+}
 
 test.describe('Conciliación del turno', () => {
   test.use({ escenario: 'F' });
@@ -11,16 +24,16 @@ test.describe('Conciliación del turno', () => {
 
     await page.getByRole('button', { name: 'Abrir menú de navegación', exact: true }).click();
     await page.getByRole('button', { name: '3. Registrar Egreso', exact: true }).click();
-    await page.getByLabel('Monto que sale de Caja (Bs):').fill('10');
     await page.getByLabel('Motivo Obligatorio:', { exact: true }).fill('Gasto de caja E2E');
-    await page.getByRole('button', { name: 'Confirmar Salida de Efectivo' }).click();
+    await verificarMovimiento(page, page.getByLabel('Monto que sale de Caja (Bs):'),
+      page.getByRole('button', { name: 'Confirmar Salida de Efectivo' }), '10');
     await expect(page.getByText(/^Egreso #\d+ registrado por Cajero E2E\.$/)).toBeVisible();
 
     await page.getByRole('button', { name: 'Abrir menú de navegación', exact: true }).click();
     await page.getByRole('button', { name: '2. Ingresar Efectivo / Sencillo', exact: true }).click();
-    await page.getByLabel('Monto en Efectivo que Entra al Cajón (Bs):').fill('50');
     await page.getByLabel('Motivo Obligatorio (Justificación):').fill('Aporte de sencillo E2E');
-    await page.getByRole('button', { name: 'Confirmar Entrada de Efectivo' }).click();
+    await verificarMovimiento(page, page.getByLabel('Monto en Efectivo que Entra al Cajón (Bs):'),
+      page.getByRole('button', { name: 'Confirmar Entrada de Efectivo' }), '50');
     await expect(page.getByText(/^Reposición de efectivo #\d+ ingresada exitosamente a la caja\.$/)).toBeVisible();
 
     await cerrarTurno(page, turno, 168, 20, 'Conteo físico verificado al cierre E2E');
@@ -42,7 +55,15 @@ test.describe('Conciliación del turno', () => {
 test.describe('Visibilidad del arqueo ciego', () => {
   test.use({ escenario: 'G' });
 
-  test('G · el arqueo del cajero permanece vacío y no recibe el efectivo esperado', async ({ page, turno }) => {
+  test('G · el arqueo del cajero permanece vacío y no recibe el efectivo esperado', async ({ page, playwright, baseURL, consultar }) => {
+    await iniciarCajero(page, playwright, baseURL);
+    const fondo = page.getByLabel('Fondo Inicial en Efectivo (Bs):');
+    await fondo.fill('100.00000000000000001');
+    await page.getByRole('button', { name: 'Abrir Turno de Caja', exact: true }).click();
+    await expect(page.getByText(/fracciones de centavo/)).toBeVisible();
+    expect(await consultar('SELECT id FROM cajas')).toEqual([]);
+    await abrirTurnoEnPos(page, '100.00');
+    const [turno] = await consultar('SELECT id FROM cajas');
     await vender(page, productos.mixto, 'efectivo');
     const dialogo = await abrirArqueo(page, turno);
     const efectivo = dialogo.getByLabel(/Efectivo Físico Real Contado/);
@@ -59,5 +80,35 @@ test.describe('Visibilidad del arqueo ciego', () => {
       expect(String(caja.id)).toBe(String(turno.id));
       expect(caja.efectivo_esperado ?? null).toBeNull();
     }
+
+    const qr = dialogo.getByLabel(/Total QR Conciliado/);
+    const declarar = dialogo.getByRole('button', { name: 'Declarar Efectivo y Cerrar Caja' });
+    await declarar.click();
+    expect(await efectivo.evaluate(el => el.validity.valueMissing)).toBe(true);
+    await efectivo.fill('0.004');
+    expect(await efectivo.evaluate(el => el.validity.stepMismatch)).toBe(true);
+    await dialogo.getByLabel(/Observaciones de Cierre/).fill('Verificación de conteo');
+    await efectivo.fill('130.00000000000000001');
+    await declarar.click();
+    await expect(page.getByText(/fracciones de centavo/)).toBeVisible();
+    await efectivo.fill('0.00');
+    await qr.fill('70368744177664.01');
+    await declarar.click();
+    await expect(page.getByText(/pierde centavos/)).toBeVisible();
+    expect((await consultarArqueo(consultar, turno)).estado).toBe('abierta');
+    expect(await consultar("SELECT id FROM eventos_auditoria WHERE evento = 'cierre'")).toEqual([]);
+    expect(await consultar('SELECT caja_id FROM correos_cierre')).toEqual([]);
+
+    await qr.fill('0');
+    const [peticion] = await Promise.all([
+      page.waitForRequest(r => r.headers()['next-action'] && r.postData()?.includes('"efectivoReal"')),
+      declarar.click(),
+    ]);
+    expect(peticion.postData()).toContain('"efectivoReal":"0.00"');
+    expect(peticion.postData()).toContain('"qrReal":"0"');
+    await expect(dialogo).toBeHidden();
+    expect(await consultar('SELECT estado, efectivo_real::int, qr_real::int, diferencia_qr::int FROM cajas')).toEqual([
+      { estado: 'cerrada', efectivo_real: 0, qr_real: 0, diferencia_qr: 0 },
+    ]);
   });
 });

@@ -27,8 +27,11 @@ export default function Auditoria({ eventos }) {
                     <details className="text-sm">
                         <summary className="w-fit cursor-pointer py-3 font-semibold text-teal-800">Identificadores del evento</summary>
                         <dl className="grid gap-2 rounded-lg bg-slate-50 p-3 sm:grid-cols-2">
-                            {['actor', 'destino', 'correlacion', 'id'].map((clave, i) => (
-                                <div key={clave}><dt className="font-semibold">{['Actor', 'Destino', 'Correlación', 'Evento'][i]}</dt>
+                            {[
+                                ['operacion', 'Operación'], ['actor', 'Actor'], ['destino', 'Destino'],
+                                ['correlacion', 'Correlación'], ['id', 'Evento']
+                            ].map(([clave, etiqueta]) => (
+                                <div key={clave}><dt className="font-semibold">{etiqueta}</dt>
                                     <dd className="font-mono">{evento[clave] ?? 'Sin identificar'}</dd></div>
                             ))}
                         </dl>

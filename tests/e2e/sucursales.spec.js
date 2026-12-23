@@ -1,20 +1,4 @@
-const { test, expect, elegirProducto, abrirCobro, productos } = require('./helpers/ciclo-comercial');
-
-function leerCola(page) {
-    return page.evaluate(async () => {
-        const db = await new Promise((resolve, reject) => {
-            const req = indexedDB.open('pos-offline-v1');
-            req.onsuccess = () => resolve(req.result);
-            req.onerror = () => reject(req.error);
-        });
-        const tx = db.transaction('ventas_pendientes');
-        const req = tx.objectStore('ventas_pendientes').getAll();
-        return new Promise((resolve, reject) => {
-            tx.oncomplete = () => { db.close(); resolve(req.result); };
-            tx.onabort = () => reject(tx.error);
-        });
-    });
-}
+const { test, expect, elegirProducto, abrirCobro, confirmarVenta, productos } = require('./helpers/ciclo-comercial');
 
 test.describe('18.07 · administración local', () => {
     test.use({ escenario: 'CF' });
@@ -83,64 +67,26 @@ for (const escenario of ['CF', 'CG']) {
             });
             const borrador = await vinculo();
             expect(borrador[1]).toMatchObject({ sedeId: 'unica', deviceId: 1, cajaId: Number(turno.id) });
-            await elegirProducto(page, productos.efectivo);
-            const cobro = await abrirCobro(page, 25);
-            await page.context().setOffline(true);
-            await cobro.getByRole('button', { name: /Confirmar Cobro .*EFECTIVO/ }).click();
-            await expect(cobro).toBeHidden();
-            const [ticket] = await leerCola(page);
-            const [actor] = await consultar('SELECT tenant_id, id FROM usuarios WHERE rol=\'user\'');
-            expect(ticket).toMatchObject({ tenantId: actor.tenant_id, sedeId: 'unica', deviceId: 1,
-                apertura: 0, estado: 'pendiente', payload: { claveVenta: ticket.claveVenta, origen_offline: true } });
-            expect(String(ticket.usuarioId)).toBe(actor.id);
-            expect(String(ticket.cajaId)).toBe(turno.id);
             expect(await consultar('SELECT id FROM movimientos')).toEqual([]);
             const ruta = page.url();
             // Doble exclusivo de lectura. Las denegaciones reales de la sesión
             // multisede se ensayan contra las acciones en postgres-sucursales.
-            const anterior = await page.evaluate(async ticket => {
-                const db = await new Promise(resolve => {
-                    const req = indexedDB.open('pos-offline-v1');
-                    req.onsuccess = () => resolve(req.result);
-                });
-                const claveVenta = crypto.randomUUID();
-                const viejo = { tenantId: ticket.tenantId, usuarioId: ticket.usuarioId, cajaId: ticket.cajaId,
-                    timestamp: ticket.timestamp, estado: 'pendiente', claveVenta, payload: { ...ticket.payload, claveVenta } };
-                const tx = db.transaction('ventas_pendientes', 'readwrite');
-                tx.objectStore('ventas_pendientes').add(viejo);
-                await new Promise((resolve, reject) => {
-                    tx.oncomplete = () => { db.close(); resolve(); };
-                    tx.onabort = () => reject(tx.error);
-                });
-                return viejo;
-            }, ticket);
             await page.goto('about:blank');
             Object.assign(json.usuarioSesion, escenario === 'CF' ? { sedeId: '2' } : { deviceId: 2 });
             await page.route('**/api/caja', route => route.fulfill({ json }));
-            await page.context().setOffline(false);
             await page.goto(ruta);
             await expect(page.getByText(escenario === 'CF' ? /Sede #2/ : /Terminal #2/).first()).toBeVisible();
-            await expect(page.getByText(/Hay tickets sin origen verificado/)).toBeVisible();
             await expect(enEspera).toHaveCount(0);
-            await expect(page.getByText(new RegExp(ticket.claveVenta.slice(0, 8)))).toHaveCount(0);
-            expect(await leerCola(page)).toEqual(expect.arrayContaining([anterior, ticket]));
             expect(await consultar('SELECT id FROM movimientos')).toEqual([]);
             await page.unroute('**/api/caja');
             await page.reload();
-            const original = filas => filas.find(v => v.claveVenta === ticket.claveVenta);
-            await expect.poll(async () => original(await leerCola(page)).estado).toBe('sincronizada');
-            await page.reload();
-            await expect(page.getByText('Catálogo de Productos', { exact: true })).toBeVisible();
             await expect(enEspera).toBeVisible();
             expect(await vinculo()).toEqual(borrador);
-            const filas = await leerCola(page);
-            const final = original(filas);
-            expect(filas).toContainEqual(anterior);
-            expect(final).toMatchObject({ ...ticket, estado: 'sincronizada' });
-            expect(await consultar(`SELECT m.clave_venta, m.id, m.caja_id, m.usuario_id, p.monto::int AS pago
+            await elegirProducto(page, productos.efectivo);
+            const id = await confirmarVenta(page, await abrirCobro(page, 25), 'efectivo', 25);
+            expect(await consultar(`SELECT m.id, m.caja_id, m.origen_offline, p.monto::int AS pago
                 FROM movimientos m JOIN movimientos_pagos p ON p.movimiento_id=m.id`)).toEqual([{
-                clave_venta: ticket.claveVenta, id: String(final.movimientoId), caja_id: turno.id,
-                usuario_id: actor.id, pago: 25
+                id, caja_id: turno.id, origen_offline: false, pago: 25
             }]);
             expect(await consultar('SELECT stock_actual FROM insumos WHERE nombre=$1', [productos.efectivo.insumo]))
                 .toEqual([{ stock_actual: 9 }]);

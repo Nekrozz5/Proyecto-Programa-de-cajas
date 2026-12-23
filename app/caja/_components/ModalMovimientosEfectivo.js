@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect } from 'react';
+import { bolivianosACentavos } from '../../../lib/dinero';
 import {
     registrarEgresoAction,
     registrarIngresoEfectivoAction
@@ -61,18 +62,12 @@ export default function ModalMovimientosEfectivo({
         if (typeof onLimpiarAlertas === 'function') onLimpiarAlertas();
 
         if (estaOffline) {
-            onError?.('Sin conexión. Los ingresos de efectivo requieren conexión al servidor. Las ventas siguen disponibles.');
+            onError?.('Sin conexión. Los ingresos de efectivo requieren conexión al servidor.');
             return;
         }
 
         if (!cajaAbierta) {
             onError?.('No hay turno abierto para registrar ingreso de efectivo.');
-            return;
-        }
-
-        const montoNum = Number(montoIngresoEfectivo);
-        if (isNaN(montoNum) || montoNum <= 0) {
-            onError?.('Ingresa un monto numérico mayor a 0 para el ingreso de efectivo.');
             return;
         }
 
@@ -82,10 +77,11 @@ export default function ModalMovimientosEfectivo({
         }
 
         try {
+            if (bolivianosACentavos(montoIngresoEfectivo) === 0) throw new Error('El ingreso debe ser mayor a 0.');
             setGuardando(true);
             const res = await registrarIngresoEfectivoAction({
                 cajaId: cajaAbierta.id,
-                monto: montoNum,
+                monto: montoIngresoEfectivo,
                 motivo: `${motivoIngresoEfectivo.trim()} (Entregado/Registrado por: ${usuarioActual?.nombre || 'Cajero'})`
             });
 
@@ -107,18 +103,12 @@ export default function ModalMovimientosEfectivo({
         if (typeof onLimpiarAlertas === 'function') onLimpiarAlertas();
 
         if (estaOffline) {
-            onError?.('Sin conexión. Los egresos requieren conexión al servidor. Las ventas siguen disponibles.');
+            onError?.('Sin conexión. Los egresos requieren conexión al servidor.');
             return;
         }
 
         if (!cajaAbierta) {
             onError?.('No hay turno abierto para registrar egreso.');
-            return;
-        }
-
-        const montoNum = Number(montoEgreso);
-        if (isNaN(montoNum) || montoNum <= 0) {
-            onError?.('Ingresa un monto numérico mayor a 0 para el egreso.');
             return;
         }
 
@@ -128,10 +118,11 @@ export default function ModalMovimientosEfectivo({
         }
 
         try {
+            if (bolivianosACentavos(montoEgreso) === 0) throw new Error('El egreso debe ser mayor a 0.');
             setGuardando(true);
             const res = await registrarEgresoAction({
                 cajaId: cajaAbierta.id,
-                monto: montoNum,
+                monto: montoEgreso,
                 descripcion: `${motivoEgreso.trim()} (Por: ${usuarioActual?.nombre || 'Cajero'})`,
                 metodoPago: usuarioActual?.rol === 'user' ? 'efectivo' : metodoEgreso,
                 categoriaContable: categoriaEgreso,
@@ -211,7 +202,7 @@ export default function ModalMovimientosEfectivo({
                             <input
                                 type="number"
                                 step="0.01"
-                                min="0.1"
+                                min="0.01"
                                 required
                                 placeholder="Ej. 200.00"
                                 value={montoIngresoEfectivo}
@@ -264,7 +255,7 @@ export default function ModalMovimientosEfectivo({
                             <input
                                 type="number"
                                 step="0.01"
-                                min="0.1"
+                                min="0.01"
                                 required
                                 placeholder="0.00"
                                 value={montoEgreso}

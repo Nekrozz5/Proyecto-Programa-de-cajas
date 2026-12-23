@@ -21,7 +21,7 @@ const activar = { activo: true, hora: '00:00' };
 const reloj = () => medianoche;
 const despues = segundos => new Date(medianoche.getTime() + segundos * 1000);
 
-async function preparar(pool, slug, tenantId) {
+async function preparar(pool, slug, tenantId, turnoAbierto = false) {
     const contexto = contextoOperativo(pool, slug, tenantId);
     await pool.query(`
         INSERT INTO usuarios (tenant_id, nombre, nombre_usuario, pin_o_password, rol)
@@ -30,14 +30,16 @@ async function preparar(pool, slug, tenantId) {
     await pool.query(`
         INSERT INTO cajas_fisicas (nombre) VALUES ('Principal');
         INSERT INTO productos (nombre, precio) VALUES ('Café', 10);
-        INSERT INTO cajas (usuario_id, monto_inicial, estado, fecha_apertura, fecha_cierre)
-        VALUES (1, 0, 'cerrada', '2026-01-01 00:00-04', '2026-01-01 11:00-04'),
-               (1, 0, 'cerrada', '2026-01-01 11:00-04', '2026-01-02 01:00-04');
         INSERT INTO notificacion_destinatarios (email, activo, verificado)
         VALUES ('uno@example.test', 1, 1), ('dos@example.test', 1, 1),
                ('pendiente@example.test', 1, 0), ('baja@example.test', 0, 1),
                ('UNO@example.test', 1, 1), ('a@example.test,b@example.test', 1, 1);
     `);
+    await pool.query(`
+        INSERT INTO cajas (usuario_id, monto_inicial, estado, fecha_apertura, fecha_cierre)
+        VALUES (1, 0, 'cerrada', '2026-01-01 00:00-04', '2026-01-01 11:00-04'),
+               (1, 0, $1, '2026-01-01 11:00-04', $2)
+    `, turnoAbierto ? ['abierta', null] : ['cerrada', '2026-01-02 01:00-04']);
     const titular = { id: 1, tenantId: contexto.tenantId };
     return { titular, conTenant: fn => ejecutarConContextoTenant(contexto, fn) };
 }
@@ -71,12 +73,18 @@ test('CLI de comprobación sin escrituras, negocio activo y ningún destinatario
         await ejecutarMigracionesEnPool(local);
         const tenant = await crearTenant({ nombre: 'Diario', slug: 'diario', databaseName: plan.local.base });
         const { titular, conTenant } = await preparar(local, 'diario', tenant.tenant_id);
+        assert.deepEqual((await conTenant(() => consultarDiario(titular, undefined, medianoche))).programacion,
+            { activo: false, hora: '07:00' });
         await conTenant(() => guardarProgramacion(titular, activar));
+        const env = { ...process.env, REPORTE_DIARIO_MODO: 'interno', FORCE_COLOR: '0' };
+        await assert.rejects(promisify(execFile)(process.execPath,
+            ['scripts/reporte-diario.js', '--ejecutar'], { timeout: 20000, env }),
+        error => error.code === 1 && /deshabilitada por REPORTE_DIARIO_MODO/.test(error.stderr));
         const { stdout } = await promisify(execFile)(process.execPath,
             ['scripts/reporte-diario.js', '--comprobar', 'diario', '2020-01-01'], {
-                timeout: 20000,
-                env: { ...process.env, FORCE_COLOR: '0' }
+                timeout: 20000, env
             });
+        assert.match(stdout, /00:00/);
         assert.match(stdout, /destinatarios: 2\b/);
         assert.match(stdout, /vencido: true\b/);
         assert.doesNotMatch(stdout, /@/);
@@ -84,6 +92,100 @@ test('CLI de comprobación sin escrituras, negocio activo y ningún destinatario
         await local.query('UPDATE notificacion_destinatarios SET activo = 0 WHERE activo = 1');
         assert.equal(await conTenant(() => prepararDiario(medianoche)), 'sin_destinatarios');
         assert.equal((await local.query('SELECT * FROM reportes_diarios')).rowCount, 0);
+    });
+});
+
+test('diario sin panel a las 07:00, dos instancias, reinicio y arranque tardío por negocio', opciones, async () => {
+    await conBasesPostgres(['control', 'a', 'b'], async ({ a, b }, plan) => {
+        process.env.CONTROL_DATABASE_URL = plan.control.url;
+        process.env.TENANT_DATABASE_URLS_JSON = JSON.stringify({ primero: plan.a.url, segundo: plan.b.url });
+        await ejecutarMigracionesControl();
+        const alta = async (pool, slug, base) => {
+            await ejecutarMigracionesEnPool(pool);
+            const tenant = await crearTenant({ nombre: slug, slug, databaseName: base });
+            return preparar(pool, slug, tenant.tenant_id, true);
+        };
+        const uno = await alta(a, 'primero', plan.a.base);
+        const dos = await alta(b, 'segundo', plan.b.base);
+        // Sin conexión para este negocio. Los otros dos deben seguir procesándose.
+        await crearTenant({ nombre: 'Aislado', slug: 'aislado', databaseName: 'sin_conexion' });
+        await movimientos(a);
+        await a.query("INSERT INTO notificacion_destinatarios (email, verificado) VALUES ('duda@example.test',1)");
+        const programar = (negocio, activo, hora = '07:00') =>
+            negocio.conTenant(() => guardarProgramacion(negocio.titular, { activo, hora }));
+        await programar(uno, true);
+        await programar(dos, false, '08:17');
+
+        // Cada proceso arranca el programador con el registro real del clúster de prueba.
+        const hijo = `
+            const { iniciarProcesadorReporteDiario } = require('./server/lib/procesador-reporte-diario');
+            const { configurarTransporterPrueba } = require('./server/lib/mailer');
+            const { cerrarPoolsPostgres } = require('./database/postgres');
+            let ahora = new Date(process.env.INSTANTE);
+            let siguiente;
+            const intentos = [], buzon = [];
+            configurarTransporterPrueba({ async sendMail({ to, messageId, subject, text }) {
+                const mensaje = { to, messageId, subject, text, hora: ahora.toISOString() };
+                intentos.push(mensaje);
+                if (to === 'duda@example.test') throw Object.assign(new Error('privado'), { code: 'ETIMEDOUT' });
+                if (to === 'dos@example.test' && ahora.getUTCHours() === 11 && ahora.getUTCMinutes() === 0) {
+                    return { rejected: [to] };
+                }
+                buzon.push(mensaje);
+                return { accepted: [to] };
+            } });
+            iniciarProcesadorReporteDiario({
+                reloj: () => ahora,
+                programar(ciclo, ms) {
+                    siguiente = { ciclo, ms };
+                    return { unref() {} };
+                }
+            });
+            (async () => {
+                for (let i = 0; i < Number(process.env.CICLOS); i++) {
+                    ahora = new Date(+ahora + siguiente.ms);
+                    await siguiente.ciclo();
+                }
+                console.log(JSON.stringify({ intentos, buzon, demora: siguiente.ms }));
+            })().finally(cerrarPoolsPostgres);
+        `;
+        const arrancar = async (hora, ciclos = 1) => {
+            const { stdout, stderr } = await promisify(execFile)(process.execPath, ['-e', hijo], {
+                timeout: 20000, env: { ...process.env, REPORTE_DIARIO_MODO: 'interno',
+                    INSTANTE: '2026-01-02T' + hora + ':00-04:00', CICLOS: String(ciclos) }
+            });
+            assert.match(stderr, /No se pudo procesar un negocio/);
+            assert.doesNotMatch(stderr, /aislado|privado|@|sin_conexion|primero|segundo/);
+            return JSON.parse(stdout);
+        };
+        assert.deepEqual(await arrancar('06:59'), { intentos: [], buzon: [], demora: 60_000 });
+        assert.equal((await a.query('SELECT version FROM reportes_diarios')).rowCount, 0);
+        const procesos = await Promise.all([arrancar('06:59', 2), arrancar('06:59', 2)]);
+        const intentos = procesos.flatMap(p => p.intentos);
+        assert.deepEqual(intentos.map(m => m.to).sort(), ['dos@example.test', 'duda@example.test', 'uno@example.test']);
+        assert.ok(intentos.every(m => m.hora === '2026-01-02T11:00:00.000Z' &&
+            m.subject.includes('2026-01-01') && m.text.includes('Total: 14,25 / 1,05 / 13,20')));
+        const recibidos = procesos.flatMap(p => p.buzon);
+        assert.deepEqual(recibidos.map(m => m.to), ['uno@example.test']);
+        assert.equal((await b.query('SELECT version FROM reportes_diarios')).rowCount, 0);
+        const reinicio = await arrancar('07:05');
+        assert.deepEqual(reinicio.intentos, reinicio.buzon);
+        assert.deepEqual(reinicio.buzon.map(m => m.messageId), [intentos.find(m => m.to === 'dos@example.test').messageId]);
+        const vista = await uno.conTenant(() => consultarDiario(uno.titular, '2026-01-01', despues(30000)));
+        assert.deepEqual(vista.envios.map(e => [e.estado, e.intentos]), [['enviado', 1], ['enviado', 2], ['incierto', 1]]);
+        assert.equal(vista.resumenEmitido.netas, 1320);
+        assert.equal(vista.version, 1);
+        await programar(dos, true, '08:17');
+        assert.deepEqual((await arrancar('08:16')).intentos, []);
+        const tarde = await arrancar('14:37');
+        assert.deepEqual(tarde.intentos, tarde.buzon);
+        assert.deepEqual(tarde.buzon.map(m => m.to).sort(), ['dos@example.test', 'uno@example.test']);
+        assert.ok(tarde.buzon.every(m => m.text.includes('Tickets: 0') && m.messageId.includes(dos.titular.tenantId)));
+        assert.deepEqual((await arrancar('15:00')).intentos, []);
+        for (const pool of [a, b]) {
+            assert.deepEqual((await pool.query("SELECT to_char(fecha,'YYYY-MM-DD') AS dia, version FROM reportes_diarios")).rows,
+                [{ dia: '2026-01-01', version: 1 }]);
+        }
     });
 });
 

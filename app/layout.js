@@ -1,4 +1,5 @@
 import './globals.css';
+import ConexionServidor from '@/components/ConexionServidor';
 import LimpiadorCacheCliente from '@/components/LimpiadorCacheCliente';
 
 export const metadata = {
@@ -28,7 +29,7 @@ export default function RootLayout({ children }) {
     <html lang="es" translate="no" className="notranslate">
       <body className="min-h-screen bg-slate-50 text-slate-900 font-sans antialiased">
         <LimpiadorCacheCliente />
-        {children}
+        <ConexionServidor>{children}</ConexionServidor>
       </body>
     </html>
   );

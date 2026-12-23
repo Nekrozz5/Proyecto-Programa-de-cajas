@@ -30,9 +30,7 @@ const test = base.extend({
   },
   turno: async ({ page, playwright, baseURL, consultar }, use) => {
     await iniciarCajero(page, playwright, baseURL);
-    await page.getByLabel('Fondo Inicial en Efectivo (Bs):', { exact: true }).fill('100');
-    await page.getByRole('button', { name: 'Abrir Turno de Caja' }).click();
-    await expect(page.getByText('Catálogo de Productos', { exact: true })).toBeVisible();
+    await abrirTurnoEnPos(page, '100');
 
     const [turno] = await consultar(`
       SELECT c.id, c.estado, c.monto_inicial::numeric(12, 2)::text, cf.nombre AS estacion, u.nombre AS operador
@@ -116,6 +114,25 @@ async function iniciarCajero(page, playwright, baseURL, {
   await page.getByLabel('PIN / Contraseña').fill(process.env.POS_E2E_PIN);
   await page.getByRole('button', { name: 'Ingresar a Caja' }).click();
   await expect(page.getByText('Estado: Sin Turno Abierto', { exact: true })).toBeVisible();
+}
+
+async function abrirTurnoEnPos(page, fondo) {
+  await page.getByLabel('Fondo Inicial en Efectivo (Bs):', { exact: true }).fill(fondo);
+  // La primera recarga tras la apertura debe funcionar, aunque luego haya otra.
+  const [recarga] = await Promise.all([
+    page.waitForResponse(r => r.request().method() === 'GET' && new URL(r.url()).pathname === '/api/caja',
+      { timeout: 5000 }),
+    page.getByRole('button', { name: 'Abrir Turno de Caja', exact: true }).click(),
+  ]);
+  expect(recarga.status(), 'Recarga de caja tras abrir turno').toBe(200);
+  const { cajaAbierta, productos } = await recarga.json();
+  expect(cajaAbierta?.estado).toBe('abierta');
+  expect(Array.isArray(productos)).toBe(true);
+
+  const pos = page.locator('[data-pos]');
+  await expect(pos).toBeVisible();
+  await expect(pos.getByText('Catálogo de Productos', { exact: true })).toBeVisible();
+  await expect(pos.getByLabel('Buscar producto', { exact: true })).toBeEditable();
 }
 
 async function iniciarAdmin(page, rol = 'admin', ruta = '/admin/arqueos') {
@@ -227,7 +244,7 @@ async function apiNavegador(page, ruta, opciones) {
 }
 
 module.exports = {
-  test, expect, estacion, productos, iniciarCajero, iniciarAdmin, elegirProducto, abrirCobro, confirmarVenta, vender,
+  test, expect, estacion, productos, iniciarCajero, abrirTurnoEnPos, iniciarAdmin, elegirProducto, abrirCobro, confirmarVenta, vender,
   abrirArqueo, cerrarTurno, consultarArqueo, consultarPagos, consultarStock, filaMovimiento, apiNavegador,
   conBaseComercial, prepararEnBaseComercial,
 };

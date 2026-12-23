@@ -9,7 +9,7 @@ Para preparar el entorno, sigue la [guía de colaboración](docs/COLABORACION.md
 | --- | --- |
 | Catálogo, carrito, cobro o entrega en el POS | [Pantalla POS](app/caja/pos/page.js), [componentes de caja](app/caja/_components/) y [hook del carrito](app/caja/_hooks/useCarrito.js). El formulario de cobro está en [ModalCobro](app/caja/_components/ModalCobro.js). |
 | Turno, arqueo, movimientos o historial de caja | [Pantalla de movimientos](app/caja/movimientos/page.js) y [componentes de caja](app/caja/_components/). |
-| Estado compartido del POS y atención sin red | [CajaContext](app/caja/_context/CajaContext.js), [hook de sincronización](app/caja/_hooks/useOfflineSync.js) y [cola IndexedDB](app/caja/_lib/offline-db.js). Consulta [Ventas sin conexión](docs/VENTAS_OFFLINE.md). |
+| Estado compartido del POS y cortes de conexión | [Conexión al servidor](components/ConexionServidor.js), [CajaContext](app/caja/_context/CajaContext.js) y [borradores sin cobrar](app/caja/_lib/espera-db.js). Consulta [Cortes y recuperación](docs/VENTAS_OFFLINE.md). |
 | Catálogo, insumos, usuarios, arqueos o configuración administrativa | [Subrutas de administración](app/admin/) y [componentes de administración](app/admin/_components/). |
 | Estilos globales o componentes reutilizables | [Estilos globales](app/globals.css) y [componentes UI](components/ui/). |
 

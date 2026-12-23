@@ -81,6 +81,10 @@ function obtenerSecretoSesion() {
     }
 }
 
+function revisionValida(revision) {
+    return Number.isSafeInteger(revision) && revision >= 0;
+}
+
 async function crearTokenSesion(usuario, incorporacion = null) {
     const secreto = obtenerSecretoSesion();
     const rol = String(usuario.rol || 'user');
@@ -113,24 +117,31 @@ async function crearTokenSesion(usuario, incorporacion = null) {
         payload.deviceId = deviceId;
     }
 
-    let pool;
-    if (esAdminODev || usuario.sedeId != null || process.env.NODE_ENV === 'test') {
-        const contextoActual = obtenerContextoTenantActual();
-        if (contextoActual && contextoActual.tenantId !== tenantId) throw denegar();
-        pool = incorporacion?.pool ?? contextoActual?.client ?? contextoActual?.pool;
-        if (!pool && (esAdminODev || (process.env.CONTROL_DATABASE_URL && process.env.TENANT_DATABASE_URLS_JSON))) {
-            const tenant = await obtenerTenantPorId(tenantId);
-            if (tenant) pool = await obtenerPoolTenant(tenant);
-        }
-        if (pool && !incorporacion) {
-            const sede = await resolverAcceso(pool, { ...payload, sedeId: usuario.sedeId }, { emision: true });
-            if (sede) {
-                payload.sedeId = sede.id;
-                payload.vigenciaSede = sede.vigencia;
-            }
-        }
-        if (usuario.sedeId != null && !payload.sedeId) throw denegar();
+    const contextoActual = obtenerContextoTenantActual();
+    if (contextoActual && contextoActual.tenantId !== tenantId) throw denegar();
+    let pool = incorporacion?.pool ?? contextoActual?.client ?? contextoActual?.pool;
+    if (!pool) {
+        const tenant = await obtenerTenantPorId(tenantId);
+        if (tenant) pool = await obtenerPoolTenant(tenant);
     }
+    if (rol === 'user') {
+        const activo = pool && await obtenerUsuarioPorIdEnTenant(pool, tenantId, payload.id);
+        // Una baja entre la verificación de credenciales y la prueba de la
+        // terminal tampoco debe conceder la revisión de un ingreso posterior.
+        if (activo?.rol !== 'user' || !revisionValida(activo.revisionCajero) ||
+            (usuario.revisionCajero !== undefined && usuario.revisionCajero !== activo.revisionCajero)) {
+            throw new ErrorEntrada(401, 'Vuelve a iniciar sesión en caja.');
+        }
+        payload.revisionCajero = activo.revisionCajero;
+    }
+    if (pool && !incorporacion) {
+        const sede = await resolverAcceso(pool, { ...payload, sedeId: usuario.sedeId }, { emision: true });
+        if (sede) {
+            payload.sedeId = sede.id;
+            payload.vigenciaSede = sede.vigencia;
+        }
+    }
+    if (usuario.sedeId != null && !payload.sedeId) throw denegar();
 
     // Las sesiones administrativas se registran en PostgreSQL para ser válidas detrás del balanceador.
     if (esAdminODev) {
@@ -163,9 +174,10 @@ async function verificarFirmaSesion(token) {
         });
         if (!payload || !payload.id || !payload.tenantId || !UUID_TENANT.test(String(payload.tenantId))) return null;
 
-        if (ROLES_ADMINISTRATIVOS_O_TECNICOS.includes(payload.rol) && !payload.sid) return null;
-
-        if (payload.rol === 'user' && (!Number.isSafeInteger(Number(payload.deviceId)) || Number(payload.deviceId) <= 0)) {
+        if (payload.rol === 'user') {
+            if (!revisionValida(payload.revisionCajero) ||
+                !Number.isSafeInteger(Number(payload.deviceId)) || Number(payload.deviceId) <= 0) return null;
+        } else if (!ROLES_ADMINISTRATIVOS_O_TECNICOS.includes(payload.rol) || !payload.sid) {
             return null;
         }
 
@@ -182,9 +194,6 @@ async function verificarTokenSesion(token) {
     if (!payload || payload.alcance) return null;
     const contexto = obtenerContextoTenantActual();
     if (contexto && contexto.tenantId !== payload.tenantId) return null;
-    const administrativa = ROLES_ADMINISTRATIVOS_O_TECNICOS.includes(payload.rol);
-    if (!administrativa && !payload.sedeId && !contexto?.pool &&
-        !(process.env.NODE_ENV === 'test' && process.env.CONTROL_DATABASE_URL && process.env.TENANT_DATABASE_URLS_JSON)) return payload;
     try {
         let pool = contexto?.client || contexto?.pool;
         if (!pool) {
@@ -193,7 +202,7 @@ async function verificarTokenSesion(token) {
             pool = await obtenerPoolTenant(tenant);
             if (!pool) return null;
         }
-        if (administrativa && !await exigirSesionAdministrativaEnPool(payload, pool)) return null;
+        if (!await usuarioVigente(payload, pool, () => null)) return null;
         const sede = await resolverAcceso(pool, payload);
         return sede?.multisede ? null : payload;
     } catch {
@@ -320,6 +329,25 @@ async function obtenerUsuarioSesion(request) {
     return usuarioEnContexto(request, contexto);
 }
 
+// Tras verificar la firma y el negocio, aplicar la misma vigencia a consultas,
+// acciones y verificaciones internas, también desde otros procesos.
+async function usuarioVigente(payload, pool, rechazar) {
+    const usuario = await obtenerUsuarioPorIdEnTenant(pool, payload.tenantId, Number(payload.id));
+    if (!usuario) return rechazar('Usuario no encontrado o inactivo.');
+    if (usuario.rol !== payload.rol ||
+        (usuario.rol === 'user' && usuario.revisionCajero !== payload.revisionCajero)) {
+        return rechazar('Sesión inválida o expirada. Por favor, inicia sesión nuevamente.');
+    }
+    if (usuario.rol === 'user') {
+        if (!await obtenerEstadoDispositivoParaSesion(payload.tenantId, payload.deviceId, pool)) {
+            return rechazar('La sesión del cajero fue invalidada porque su dispositivo ya no está activo.');
+        }
+    } else if (!await exigirSesionAdministrativaEnPool(payload, pool)) {
+        return rechazar('La sesión administrativa fue revocada o expiró.');
+    }
+    return usuario;
+}
+
 async function usuarioEnContexto(request, contexto, { accion = false, porSede = false } = {}) {
     // GET de sesión devuelve null. Las acciones conservan los motivos del POS
     // para que una caja abierta pueda distinguir una baja de una revocación.
@@ -334,25 +362,15 @@ async function usuarioEnContexto(request, contexto, { accion = false, porSede = 
         return rechazar('Sesión inválida o expirada. Por favor, inicia sesión nuevamente.');
     }
 
-    // Verificar en tiempo real que el usuario exista y siga activo en la base de datos
     const pool = await obtenerPoolTenant(contexto.tenant);
-    const usuarioActivo = await obtenerUsuarioPorIdEnTenant(pool, contexto.tenantId, Number(payload.id));
-    if (!usuarioActivo) return rechazar('Usuario no encontrado o inactivo.');
-    if (ROLES_ADMINISTRATIVOS_O_TECNICOS.includes(usuarioActivo.rol)
-        && (!payload.sid || !await exigirSesionAdministrativaEnPool(payload, pool))) {
-        return rechazar('La sesión administrativa fue revocada o expiró.');
-    }
-    if (usuarioActivo.rol === 'user' && !await obtenerEstadoDispositivoParaSesion(
-        contexto.tenantId,
-        payload.deviceId,
-        pool
-    )) return rechazar('La sesión del cajero fue invalidada porque su dispositivo ya no está activo.');
+    const usuarioActivo = await usuarioVigente(payload, pool, rechazar);
+    if (!usuarioActivo) return null;
 
     const sede = await resolverAcceso(pool, payload).catch(error => {
         if (error.status === 403) return false;
         throw error;
     });
-    if (sede === false || (sede && usuarioActivo.rol !== payload.rol)) return rechazar('Acceso a la sede revocado.');
+    if (sede === false) return rechazar('Acceso a la sede revocado.');
     if ((sede?.multisede && !porSede) || (porSede && !sede)) {
         if (accion) throw denegar();
         return null;

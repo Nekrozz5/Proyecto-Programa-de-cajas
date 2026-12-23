@@ -1,8 +1,12 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
+const { once } = require('node:events');
+const { ejecutarMigracionesControl } = require('../../database/migraciones-control');
 const { ejecutarMigracionesEnPool } = require('../../database/migraciones-tenant');
 const { ejecutarConContextoTenant, enTransaccion, runQuery } = require('../../server/repositories/db');
-const { recalcularAnomalias } = require('../../server/repositories/anomalias.repo');
+const { consultarReglasAnomalias, guardarReglasAnomalias, recalcularAnomalias } = require('../../server/repositories/anomalias.repo');
+const { procesarAnomaliasPendientes } = require('../../server/lib/procesador-anomalias');
 const { contarAvisos, detalleAviso, listarAvisos, resolverAvisoAnomalia } = require('../../server/repositories/avisos.repo');
 const { conBasesPostgres, contextoOperativo } = require('../postgres-fixture');
 
@@ -29,12 +33,57 @@ async function preparar(pool, slug) {
     const propietario = identidad('3', 'propietario');
     const visor = usuario => `${usuario.tenantId}:${usuario.id}`;
     return {
+        pool,
         admin, propietario, tecnico: identidad('4', 'developer'), cajero: identidad('1', 'user'),
         inactivo: identidad('5', 'admin'), visor,
         ejecutar: fn => ejecutarConContextoTenant(contexto, fn),
+        consultar: (usuario = admin) => ejecutarConContextoTenant(contexto, () =>
+            consultarReglasAnomalias(usuario, { vista: visor(usuario) })),
+        guardar: (cambios = {}, ahora = hasta, usuario = admin) => ejecutarConContextoTenant(contexto, () =>
+            guardarReglasAnomalias(usuario, {
+                vista: visor(usuario), version: '0', activas: { anulacion: true, descuento: true }, reglas, ...cambios
+            }, { reloj: () => new Date(ahora) })),
         recalcular: (usuario = admin, datos = { vista: visor(usuario), desde }) =>
             ejecutarConContextoTenant(contexto, () => recalcularAnomalias(usuario, datos, reglas))
     };
+}
+
+function conProcesador(nombres, comprobar) {
+    return conBasesPostgres(['control', ...nombres], async (pools, plan) => {
+        process.env.CONTROL_DATABASE_URL = plan.control.url;
+        await ejecutarMigracionesControl();
+        const negocios = [];
+        const conexiones = {};
+        for (const slug of nombres) {
+            const negocio = await preparar(pools[slug], slug);
+            const id = negocio.admin.tenantId;
+            await pools.control.query(`
+                INSERT INTO control_tenants (tenant_id, nombre, slug, database_name)
+                VALUES ($1, $2, $2, $3)`, [id, slug, plan[slug].base]);
+            conexiones[id] = plan[slug].url;
+            negocios.push(negocio);
+        }
+        process.env.TENANT_DATABASE_URLS_JSON = JSON.stringify(conexiones);
+        // El registro recorre los negocios en este orden. El fallo debe ir primero.
+        negocios.sort((a, b) => a.admin.tenantId.localeCompare(b.admin.tenantId));
+        await comprobar(negocios, pools.control);
+    });
+}
+
+const ciclo = (ahora = hasta) => procesarAnomaliasPendientes({ reloj: () => new Date(ahora) });
+
+async function avances(pool) {
+    const { rows } = await pool.query(`
+        SELECT despues->'completadas' AS horas FROM eventos_auditoria
+        WHERE entidad = 'avance_anomalias' AND evento = 'hora_completada' ORDER BY id`);
+    return rows.map(fila => fila.horas);
+}
+
+async function muestraAutomatica(pool, fecha = durante, descuento = '20.00') {
+    for (let i = 0; i < 4; i++) {
+        await venta(pool, { bruto: '100.00', descuento: i === 3 ? descuento : '0.00',
+            fecha, anuladaHistorica: i < 3 ? fecha : null });
+    }
 }
 
 async function venta(pool, { fecha = durante, bruto = '10.00', descuento = '0.00', vendedor = 1,
@@ -240,5 +289,196 @@ test('un fallo al insertar la segunda evidencia revierte ambos avisos y permite 
         assert.equal(revision.cambio, true);
         assert.deepEqual(await estadoAvisos(operativa), { avisos: 2, resueltos: 1, lecturas: 0, evidencias: 2, revisiones: 1 });
         assert.deepEqual(await movimientos(), previo);
+    })
+);
+
+test('preferencias apagadas, acceso de gestión, activación independiente y edición sin perder pendientes', opciones, () =>
+    conProcesador(['uno', 'dos'], async ([A, B], control) => {
+        const vista = A.visor(A.admin);
+        const apagadas = { anulacion: false, descuento: false };
+        assert.deepEqual(await A.consultar(), { vista, version: '0', reglas, activas: apagadas });
+        for (const usuario of [A.cajero, A.tecnico, A.inactivo, B.admin]) {
+            await assert.rejects(A.consultar(usuario), { status: 403 });
+            await assert.rejects(A.guardar({}, hasta, usuario), { status: 403 });
+        }
+        await assert.rejects(A.guardar({ vista: B.visor(B.admin) }), { status: 409 });
+        for (const invalido of [{ tenantId: B.admin.tenantId }, { actorId: 1 }, { desde },
+            { activas: { ...apagadas, anulacion: 1 } }, { reglas: { ...reglas, anulacionesMinimas: 1.5 } },
+            { reglas: { ...reglas, descuentoMinimoPuntosBase: 0 } }]) {
+            await assert.rejects(A.guardar(invalido), { status: 400 });
+        }
+        await muestraAutomatica(A.pool);
+        await muestraAutomatica(B.pool);
+        assert.deepEqual(await ciclo(), { horas: 0, creados: 0, fallidos: 0 });
+        const soloAnulacion = { anulacion: true, descuento: false };
+        const personalizado = { ...reglas, anulacionesMinimas: 4, descuentoMinimoPuntosBase: 1999 };
+        const primera = await A.guardar({ activas: soloAnulacion, reglas: personalizado }, hasta, A.propietario);
+        assert.deepEqual(await A.consultar(), { ...primera, vista });
+        await assert.rejects(A.guardar(), { status: 409 });
+        assert.deepEqual((await B.consultar()).activas, apagadas);
+        await B.guardar();
+        await control.query("UPDATE control_tenants SET estado = 'suspendido' WHERE tenant_id = $1", [B.admin.tenantId]);
+        assert.deepEqual(await ciclo(), { horas: 1, creados: 0, fallidos: 0 });
+        assert.deepEqual(await avances(A.pool), [{ anulacion: desde }]);
+        assert.deepEqual(await avances(B.pool), []);
+
+        await muestraAutomatica(A.pool, hasta);
+        await muestraAutomatica(A.pool, '2025-06-02T12:05:00.000Z');
+        const corte = '2025-06-02T13:05:00.000Z';
+        const segunda = await A.guardar({ version: primera.version }, corte);
+        assert.deepEqual(await ciclo(corte), { horas: 2, creados: 3, fallidos: 0 });
+        const { rows } = await A.pool.query('SELECT origen, incidencia FROM avisos ORDER BY id');
+        assert.deepEqual(rows, [
+            { origen: 'anulacion', incidencia: 'anomalia:v1:2025-06-02T11:00:00.000Z' },
+            { origen: 'anulacion', incidencia: 'anomalia:v1:2025-06-02T12:00:00.000Z' },
+            { origen: 'descuento', incidencia: 'anomalia:v1:2025-06-02T12:00:00.000Z' }
+        ]);
+        await A.guardar({ version: segunda.version, activas: apagadas }, corte);
+        assert.deepEqual(await ciclo('2025-06-04T00:00:00Z'), { horas: 0, creados: 0, fallidos: 0 });
+    })
+);
+
+test('el procesador excluye la hora abierta y distingue 19,99 % de 20 % con tres y cuatro comparables', opciones, () =>
+    conProcesador(['limites'], async ([A]) => {
+        await A.guardar();
+        for (const descuento of ['20.00', '0', '0']) {
+            await venta(A.pool, { bruto: '100', descuento });
+        }
+        await muestraAutomatica(A.pool, hasta, '19.99');
+        await muestraAutomatica(A.pool, '2025-06-02T12:00:00.000Z');
+        assert.deepEqual(await ciclo('2025-06-02T10:59:59.999Z'), { horas: 0, creados: 0, fallidos: 0 });
+        assert.deepEqual(await ciclo(), { horas: 1, creados: 0, fallidos: 0 });
+        assert.deepEqual(await ciclo('2025-06-02T12:59:59.999Z'), { horas: 1, creados: 1, fallidos: 0 });
+        assert.deepEqual((await A.pool.query('SELECT origen FROM avisos')).rows, [{ origen: 'anulacion' }]);
+        assert.deepEqual(await ciclo('2025-06-02T13:00:00.000Z'), { horas: 1, creados: 2, fallidos: 0 });
+        const { rows } = await A.pool.query(`
+            SELECT despues FROM eventos_auditoria WHERE evento = 'anomalia_detectada'
+                AND despues->'umbral' ? 'descuentoMinimoPuntosBase'`);
+        assert.equal(rows.length, 1);
+        assert.equal(rows[0].despues.base.muestra, 4);
+        assert.equal(rows[0].despues.casos[0].descuentoCentavos, '2000');
+        assert.equal(rows[0].despues.casos[0].brutoCentavos, '10000');
+    })
+);
+
+test('fallar al guardar el avance revierte solo esa hora y el siguiente ciclo la recupera en lotes', opciones, () =>
+    conProcesador(['primero', 'segundo'], async ([A, B]) => {
+        for (const negocio of [A, B]) {
+            await negocio.guardar();
+            await muestraAutomatica(negocio.pool, hasta);
+        }
+        // El primer intento de la segunda hora falla después de escribir ambos avisos.
+        // La secuencia de prueba no retrocede al revertir la transacción.
+        await A.pool.query(`
+            CREATE SEQUENCE intento_avance;
+            CREATE FUNCTION fallo_avance() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+                IF nextval('intento_avance') = 2 THEN RAISE EXCEPTION 'Fallo de avance'; END IF;
+                RETURN NEW;
+            END $$;
+            CREATE TRIGGER fallo_avance BEFORE INSERT ON eventos_auditoria
+                FOR EACH ROW WHEN (NEW.entidad = 'avance_anomalias') EXECUTE FUNCTION fallo_avance()`);
+        const corte = '2025-06-02T12:00:00.000Z';
+        assert.deepEqual(await ciclo(corte), { horas: 3, creados: 2, fallidos: 1 });
+        assert.equal((await estadoAvisos(A.pool)).avisos, 0);
+        assert.equal((await estadoAvisos(A.pool)).evidencias, 0);
+        assert.equal((await estadoAvisos(B.pool)).avisos, 2);
+        assert.deepEqual(await avances(A.pool), [{ anulacion: desde, descuento: desde }]);
+        assert.deepEqual(await ciclo(corte), { horas: 1, creados: 2, fallidos: 0 });
+        assert.deepEqual(await avances(A.pool), await avances(B.pool));
+        const atraso = '2025-06-03T02:01:00.000Z';
+        assert.deepEqual(await ciclo(atraso), { horas: 24, creados: 0, fallidos: 0 });
+        assert.deepEqual(await ciclo(atraso), { horas: 4, creados: 0, fallidos: 0 });
+        assert.deepEqual(await ciclo(atraso), { horas: 0, creados: 0, fallidos: 0 });
+        for (const negocio of [A, B]) {
+            const horas = await avances(negocio.pool);
+            assert.equal(horas.length, 16);
+            assert.equal(horas.at(-1).anulacion, '2025-06-03T01:00:00.000Z');
+            assert.equal((await estadoAvisos(negocio.pool)).evidencias, 2);
+        }
+    })
+);
+
+// Cada proceso abre pools nuevos sobre el registro y las bases del fixture.
+// La salida contiene solo contadores, nunca las URL del entorno.
+async function cicloEnOtroProceso() {
+    const hijo = spawn(process.execPath, ['-e', `
+        const { procesarAnomaliasPendientes } = require('./server/lib/procesador-anomalias');
+        const { cerrarPoolsPostgres } = require('./database/postgres');
+        procesarAnomaliasPendientes({ reloj: () => new Date('${hasta}') })
+            .then(resumen => process.stdout.write(JSON.stringify(resumen)))
+            .catch(() => { process.exitCode = 1; })
+            .finally(cerrarPoolsPostgres);
+    `], { cwd: `${__dirname}/../..`, stdio: ['ignore', 'pipe', 'ignore'] });
+    let salida = '';
+    hijo.stdout.on('data', datos => { salida += datos; });
+    const [codigo] = await once(hijo, 'close');
+    assert.equal(codigo, 0);
+    return JSON.parse(salida);
+}
+
+test('dos procesos en la misma hora y un reinicio conservan evidencia, IDs, aislamiento y resolución', opciones, () =>
+    conProcesador(['sur', 'norte'], async ([A, B]) => {
+        for (const negocio of [A, B]) {
+            await muestraAutomatica(negocio.pool);
+            await negocio.guardar();
+            // El trabajo automático no necesita una identidad administrativa activa.
+            await negocio.pool.query("UPDATE usuarios SET activo = 0 WHERE rol IN ('admin', 'propietario')");
+        }
+        // No basta lanzar dos promesas. Retener el bloqueo hasta observar ambos
+        // procesos en PostgreSQL garantiza que sus ciclos realmente se solapen.
+        const barrera = await A.pool.connect();
+        let procesos;
+        let esperando = 0;
+        try {
+            await barrera.query('BEGIN');
+            await barrera.query('SELECT pg_advisory_xact_lock(26008, hashtext($1))', [A.admin.tenantId]);
+            procesos = Promise.allSettled([cicloEnOtroProceso(), cicloEnOtroProceso()]);
+            const limite = Date.now() + 10_000;
+            while (esperando < 2 && Date.now() < limite) {
+                const { rows } = await barrera.query(`
+                    SELECT count(*)::int AS cantidad FROM pg_locks
+                    WHERE locktype = 'advisory' AND NOT granted AND classid = 26008
+                        AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`);
+                esperando = rows[0].cantidad;
+                if (esperando < 2) await new Promise(resolver => setTimeout(resolver, 20));
+            }
+        } finally {
+            await barrera.query('ROLLBACK');
+            barrera.release();
+        }
+        const resultados = await procesos;
+        assert.equal(esperando, 2);
+        for (const resultado of resultados) {
+            if (resultado.status === 'rejected') throw resultado.reason;
+            assert.equal(resultado.value.fallidos, 0);
+        }
+        assert.equal(resultados.reduce((total, r) => total + r.value.creados, 0), 4);
+        for (const negocio of [A, B]) {
+            assert.deepEqual(await avances(negocio.pool), [{ anulacion: desde, descuento: desde }]);
+            const { rows } = await negocio.pool.query(`
+                SELECT a.id, a.origen, a.movimiento_id, e.actor_id, e.despues->>'generacion' AS generacion,
+                    e.despues->>'versionReglas' = r.id::text AS vinculada
+                FROM avisos a JOIN eventos_auditoria e ON e.entidad = 'avisos' AND e.entidad_id = a.id
+                JOIN eventos_auditoria r ON r.entidad = 'reglas_anomalias'
+                WHERE a.tenant_id = $1 AND e.evento = 'anomalia_detectada' ORDER BY a.id`, [negocio.admin.tenantId]);
+            assert.deepEqual(rows, [
+                { id: '1', origen: 'anulacion', movimiento_id: '1', actor_id: null, generacion: 'automatica', vinculada: true },
+                { id: '2', origen: 'descuento', movimiento_id: '4', actor_id: null, generacion: 'automatica', vinculada: true }
+            ]);
+        }
+        await A.pool.query('UPDATE usuarios SET activo = 1 WHERE id = 2');
+        const vista = A.visor(A.admin);
+        await A.ejecutar(() => resolverAvisoAnomalia(A.admin, { vista, id: '1', motivo: 'Cuadre correcto' }));
+        await venta(A.pool, { anuladaHistorica: durante });
+        assert.deepEqual(await cicloEnOtroProceso(), { horas: 0, creados: 0, fallidos: 0 });
+        const repetido = await A.recalcular();
+        assert.equal(repetido.indicadores.anulacion.valorObservado, 4);
+        assert.deepEqual(repetido.avisos.map(aviso => [aviso.id, aviso.creado]), [['1', false], ['2', false]]);
+        const { aviso } = await A.ejecutar(() => detalleAviso(A.admin, { vista, id: '1' }));
+        assert.equal(aviso.anomalia.valorObservado, 3);
+        assert.deepEqual(aviso.anomalia.revision, { actorId: '2', motivo: 'Cuadre correcto' });
+        assert.deepEqual(await estadoAvisos(A.pool), { avisos: 2, resueltos: 1, lecturas: 0, evidencias: 2, revisiones: 1 });
+        assert.deepEqual(await estadoAvisos(B.pool), { avisos: 2, resueltos: 0, lecturas: 0, evidencias: 2, revisiones: 0 });
     })
 );

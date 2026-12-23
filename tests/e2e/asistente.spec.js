@@ -5,9 +5,9 @@ const { instalarInvitacionesEnPool } = require('../../database/migraciones-tenan
 const { enTransaccionPostgres } = require('../../database/postgres');
 const { gestionar } = require('../../server/repositories/invitaciones.repo');
 const { crearCsrf, opcionesCookie } = require('../../server/lib/sesion-plataforma');
-const { apiNavegador, conBaseComercial, estacion, iniciarAdmin, prepararEnBaseComercial } = require('./helpers/ciclo-comercial');
+const { apiNavegador, abrirTurnoEnPos, conBaseComercial, estacion, iniciarAdmin, prepararEnBaseComercial } = require('./helpers/ciclo-comercial');
 const { escenarios } = require('./helpers/datos-comerciales');
-const { conPanelSuscripciones, panel } = require('./helpers/plataforma');
+const { conPanelSuscripciones, esperarAccion, panel } = require('./helpers/plataforma');
 
 const slug = escenarios.CA;
 const correo = 'primer-propietario@example.test';
@@ -107,12 +107,15 @@ test('17.05 · reanuda desde otro navegador y recupera la activación sin duplic
                 const codigo = await prepararIncorporacion(local, control, tenantId, central, operacionId);
                 const primero = await navegador();
                 await primero.goto(activar);
-                await primero.getByLabel('Correo invitado').fill(correo);
-                await primero.getByLabel('Código privado').fill(codigo);
-                await primero.getByLabel('Nueva contraseña').fill(clave);
-                await primero.getByLabel('Repite la contraseña').fill(clave);
-                await primero.getByLabel('Confirmo que quiero crear la cuenta de propietario').check();
-                await boton(primero, 'Confirmar canje').press('Enter');
+                const canje = primero.getByRole('main').locator('form:visible');
+                const invitado = canje.getByLabel('Correo invitado', { exact: true });
+                await expect(invitado).toHaveCount(1);
+                await invitado.fill(correo);
+                await canje.getByLabel('Código privado').fill(codigo);
+                await canje.getByLabel('Nueva contraseña').fill(clave);
+                await canje.getByLabel('Repite la contraseña').fill(clave);
+                await canje.getByLabel('Confirmo que quiero crear la cuenta de propietario').check();
+                await boton(canje, 'Confirmar canje').press('Enter');
                 await expect(titulo(primero, 'Identidad del negocio')).toBeVisible();
                 expect((await primero.context().cookies(activar)).map(({ name, path, httpOnly }) => ({ name, path, httpOnly })))
                     .toEqual([{ name: 'admicash_incorporacion', path: '/activar', httpOnly: true }]);
@@ -126,9 +129,10 @@ test('17.05 · reanuda desde otro navegador y recupera la activación sin duplic
 
                 const terminal = await navegador();
                 await terminal.goto(activar);
-                await terminal.getByLabel('Correo de la cuenta').fill(correo);
-                await terminal.getByLabel('Contraseña', { exact: true }).fill(clave);
-                await boton(terminal, 'Entrar a la configuración').click();
+                const acceso = terminal.getByRole('main').locator('form:visible');
+                await acceso.getByLabel('Correo de la cuenta').fill(correo);
+                await acceso.getByLabel('Contraseña', { exact: true }).fill(clave);
+                await boton(acceso, 'Entrar a la configuración').click();
                 await expect(titulo(terminal, 'Configuración operativa')).toBeVisible();
                 await terminal.route(activar, async route => {
                     await expect(terminal.getByText('Consultando progreso…', { exact: true })).toBeVisible();
@@ -186,7 +190,7 @@ test('17.05 · reanuda desde otro navegador y recupera la activación sin duplic
                     await propietario.goto(recuperar);
                     await propietario.getByPlaceholder('Nombre de usuario').fill(correo);
                     await propietario.getByPlaceholder('Ingresa tu PIN o contraseña').fill(clave);
-                    await boton(propietario, 'Entrar al Panel Admin').click();
+                    await esperarAccion(propietario, () => boton(propietario, 'Entrar al Panel Admin').click());
                     await expect(titulo(propietario, 'Confirmación pendiente')).toBeVisible();
                     await expect(propietario.getByRole('link', { name: 'Ir al punto de venta' })).toHaveCount(0);
                 } finally {
@@ -215,16 +219,21 @@ test('17.05 · reanuda desde otro navegador y recupera la activación sin duplic
                 await terminal.getByLabel('PIN / Contraseña').fill(pin);
                 await boton(terminal, 'Ingresar a Caja').click();
                 await expect(terminal.getByText('Estado: Sin Turno Abierto', { exact: true })).toBeVisible();
-                await terminal.getByLabel('Fondo Inicial en Efectivo (Bs):', { exact: true }).fill('20');
-                await boton(terminal, 'Abrir Turno de Caja').click();
-                await expect(terminal.getByText('Catálogo de Productos', { exact: true })).toBeVisible();
+                await abrirTurnoEnPos(terminal, '20');
 
                 const operativo = await navegador();
                 const cafeteria = panel.replace('panel.', 'cafeteria.');
                 await iniciarAdmin(operativo, 'propietario', cafeteria + '/admin/configuracion');
                 await operativo.goto(cafeteria + '/admin/configuracion?incorporacion=1');
                 await expect(operativo.getByRole('status').filter({ hasText: 'no tiene una configuración inicial' })).toBeVisible();
-                await operativo.getByRole('link', { name: 'Volver a configuración del negocio' }).click();
+                // El enlace recarga el panel. La sesión y el resumen se consultan antes de mostrar las pestañas.
+                const [caja, reportes] = await Promise.all([
+                    operativo.waitForResponse(cafeteria + '/api/caja'),
+                    operativo.waitForResponse(cafeteria + '/api/reportes'),
+                    operativo.getByRole('link', { name: 'Volver a configuración del negocio' }).click(),
+                ]);
+                expect(caja.status()).toBe(200);
+                expect(reportes.status()).toBe(200);
                 await expect(operativo.getByRole('tab', { name: 'Modalidad y Régimen Fiscal' })).toBeVisible();
             } finally {
                 await Promise.all(paginas.map(p => p.close()));

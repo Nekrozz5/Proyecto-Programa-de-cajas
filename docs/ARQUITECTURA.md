@@ -62,14 +62,15 @@ Consulta los [diagramas de petición y venta](ESQUEMA_FUNCIONAMIENTO.md).
 `registrarVentaCompleta`. La transacción bloquea la clave de venta, valida el
 turno y confirma cabecera, líneas, pagos, consumo de insumos, Kardex y solicitud
 fiscal cuando corresponde. El descuento de stock se hace con escrituras
-atómicas por insumo agregado. El flujo en línea condiciona la actualización a
-las existencias. La sincronización offline aplica
-[la excepción documentada](REGLAS_NEGOCIO.md#ventas-sin-conexión).
+atómicas por insumo agregado, condicionadas a existencias suficientes.
 
-El POS usa `CajaProvider` para coordinar conectividad y sincronización. La cola
-IndexedDB reenvía el contenido original. El servidor contrasta su identidad
-con la sesión y devuelve el movimiento registrado para una repetición
-válida. Consulta el [procedimiento y garantías de la cola](VENTAS_OFFLINE.md).
+[ConexionServidor](../components/ConexionServidor.js) bloquea la interfaz cuando
+el navegador pierde la red o falla la comprobación de `/api/health`. La caja
+comprueba el servidor antes de enviar el cobro. Al volver la conexión se
+actualiza la caja sin reenviar ventas. Un reintento explícito conserva la clave
+y el servidor devuelve el movimiento anterior si ya confirmó la transacción.
+IndexedDB conserva borradores sin cobrar y las referencias de intentos en
+revisión. Consulta [Cortes y recuperación](VENTAS_OFFLINE.md).
 
 El proveedor fiscal se invoca después del commit. El resultado externo se concilia
 por separado con la solicitud. La venta interna permanece registrada si
@@ -98,6 +99,61 @@ en la base del negocio y puede recurrir a variables de entorno para parámetros
 ausentes. La configuración se lee sin reiniciar la aplicación. Los
 destinatarios se verifican mediante un código de cuatro cifras que dura 15
 minutos. Consulta los [controles de credenciales SMTP](SEGURIDAD.md#controles-de-aplicación-y-despliegue).
+
+## Programación del reporte diario
+
+El [procesador del diario](../server/lib/procesador-reporte-diario.js) es común
+a [la consola](../scripts/reporte-diario.js) y al arranque de Node.js desde
+[instrumentation.js](../instrumentation.js). Recorre el registro activo y
+establece el contexto de cada negocio por separado. El panel permite guardar
+preferencias y consultar resultados. Puede permanecer cerrado.
+
+| `REPORTE_DIARIO_MODO` en el servidor y la consola | Comportamiento |
+| --- | --- |
+| Sin definir | El servidor no instala un temporizador. Se conserva la invocación explícita de `--ejecutar` para instalaciones anteriores. |
+| `interno` | El servidor inicia un ciclo y vuelve a comprobar cada cinco minutos. La consola rechaza `--ejecutar`. Requiere un proceso Node activo. |
+| `externo` | Solo el programador independiente invoca `node scripts/reporte-diario.js --ejecutar`. Configurarlo por separado. |
+| `desactivado` u otro valor no reconocido | Se inhiben el temporizador y `--ejecutar`. |
+
+**Antes de activar el diario o cambiar de modo**, confirma un solo mecanismo
+efectivo de programación en destino. Coteja el valor de esta variable en cada
+réplica y en la tarea externa. Busca `[Diario] Programador interno iniciado.`
+en el último arranque. Revisa cron, temporizadores del sistema y tareas
+administradas, sus comandos y su historial reciente de ejecuciones. Un agente
+externo puede tener un entorno propio. La ausencia de una definición local
+no descarta su existencia. Detén el mecanismo anterior y espera a que termine
+el ciclo en curso antes de habilitar el otro. Aplica el mismo modo en todos
+los procesos, reinicia y comprueba la siguiente ejecución y su historial.
+Para pausar, utiliza `desactivado` y detén las invocaciones externas.
+
+Con `node scripts/reporte-diario.js --comprobar` se consultan las preferencias
+y el vencimiento sin escribir ni enviar. Esta lectura por sí sola no acredita
+que haya un programador en marcha. La revisión manual `--revisar negocio AAAA-MM-DD`
+sigue disponible en todos los modos y puede enviar correo. Consulta
+[M46](calidad/PRUEBAS_MANUALES.md#m46) para el ensayo local del diario de ayer
+en texto. El [correo de cierre con Excel](calidad/PRUEBAS_MANUALES.md#m10)
+tiene su propia cola por arqueo. El ensayo local del diario usa reloj y
+transporte inyectados. Quedan pendientes la programación efectiva en destino
+y la comprobación de recepción real.
+
+Los ciclos internos se alinean a los múltiplos de cinco minutos y añaden un
+último corte a las 23:59 de Bolivia. Cada proceso espera a que termine su ciclo
+antes de programar otro. En el primer ciclo a partir de la hora guardada,
+el bloqueo de la configuración protege la generación de ayer. Si se pierde
+una jornada completa, revisa esa fecha explícitamente. Tampoco se generan
+correcciones automáticas. La cola conserva los reintentos seguros de versiones
+ya generadas, incluso de días anteriores.
+
+Cada ciclo reserva hasta 50 trabajos por negocio con `SKIP LOCKED` y un token
+por reserva. Se revalidan la programación y el buzón activo y verificado
+antes de transmitir. La reserva anterior a la transmisión caduca a los cinco
+minutos. Si ya estaba enviando al vencer, o la respuesta fue ambigua, queda
+incierto. Coteja con el proveedor el `Message-ID` de la forma
+`<diario.tenant_id.fecha.version.destinatario_id@programa-cajas.invalid>`
+antes de decidir cualquier intervención. Un rechazo seguro admite reintento
+desde los 30 segundos, con espera exponencial hasta una hora, en el siguiente
+ciclo elegible. La versión acredita generación y el estado enviado registra
+aceptación del transporte. La recepción en bandeja requiere evidencia aparte.
 
 ## Reportes contables y auditoría
 

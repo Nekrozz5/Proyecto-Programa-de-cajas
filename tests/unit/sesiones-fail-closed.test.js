@@ -2,12 +2,15 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const Module = require('node:module');
+const { SignJWT } = require('jose');
 
 const TENANT_ID = '11111111-1111-4111-8111-111111111111';
 const usuario = { id: 7, nombre: 'Administrador de prueba', rol: 'admin', tenantId: TENANT_ID };
 let tenantDisponible = true;
 let poolDisponible = true;
 let registro = { activo: true };
+let activo = usuario;
+let terminalActiva = true;
 
 const pool = {
     async query() {
@@ -30,8 +33,8 @@ const tenantRegistry = {
     obtenerPoolTenant: async () => poolDisponible ? pool : null
 };
 const authRepo = {
-    obtenerUsuarioPorIdEnTenant: async () => usuario,
-    obtenerEstadoDispositivoParaSesion: async () => true
+    obtenerUsuarioPorIdEnTenant: async () => activo,
+    obtenerEstadoDispositivoParaSesion: async () => terminalActiva
 };
 
 const originalLoad = Module._load;
@@ -51,6 +54,8 @@ test.afterEach(() => {
     tenantDisponible = true;
     poolDisponible = true;
     registro = { activo: true };
+    activo = usuario;
+    terminalActiva = true;
 });
 
 test('sesión administrativa con registro activo se acepta', async () => {
@@ -82,10 +87,25 @@ test('crear sesión administrativa sin pool lanza error y no emite token', async
     await assert.rejects(crearTokenSesion(usuario), /sin acceso al tenant/);
 });
 
-test('sesión de cajero con deviceId conserva su comportamiento', async () => {
+test('cajero exige la revisión firmada, usuario activo, terminal y conexión al negocio', async () => {
     const cajero = { ...usuario, id: 8, rol: 'user', deviceId: 3 };
+    activo = { ...cajero, revisionCajero: 0 };
+    const antigua = await new SignJWT(cajero).setProtectedHeader({ alg: 'HS256' })
+        .setIssuedAt().setExpirationTime('8h').sign(Buffer.from(process.env.SESSION_SECRET));
+    assert.equal(await verificarTokenSesion(antigua), null);
     const token = await crearTokenSesion(cajero);
     const payload = await verificarTokenSesion(token);
     assert.equal(payload.id, cajero.id);
     assert.equal(payload.deviceId, 3);
+    assert.equal(payload.revisionCajero, 0);
+    terminalActiva = false;
+    assert.equal(await verificarTokenSesion(token), null);
+    terminalActiva = true;
+    activo = { ...cajero, revisionCajero: 1 };
+    assert.equal(await verificarTokenSesion(token), null);
+    activo = null;
+    assert.equal(await verificarTokenSesion(token), null);
+    poolDisponible = false;
+    assert.equal(await verificarTokenSesion(token), null);
+    await assert.rejects(crearTokenSesion(cajero));
 });

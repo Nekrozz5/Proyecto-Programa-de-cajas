@@ -12,9 +12,9 @@ el panel del negocio. [Roles y permisos](docs/REGLAS_NEGOCIO.md#roles-configurac
 ## Estado del proyecto
 
 Cada negocio usa la misma aplicación con una base operativa propia. El estado
-del esquema se comprueba por base. El código incluye ventas sin conexión para
-un POS con turno abierto y las migraciones v13 y v14 que registran su origen y
-sus conflictos de inventario. [Arquitectura](docs/ARQUITECTURA.md) · [Ventas sin conexión](docs/VENTAS_OFFLINE.md)
+del esquema se comprueba por base. La versión en la nube necesita conexión
+con el servidor. Si se interrumpe el servicio, las operaciones se detienen.
+[Arquitectura](docs/ARQUITECTURA.md) · [Cortes y recuperación](docs/VENTAS_OFFLINE.md)
 
 La integración Factura.bo v12 está implementada en el repositorio y cuenta con
 pruebas locales y una simulación documentada. Siguen pendientes la validación

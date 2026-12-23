@@ -6,8 +6,9 @@ import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { calcularCostoProducto } from './calcularCostoProducto';
-import FormularioEditarProducto from './FormularioEditarProducto';
+import FormularioEditarProducto, { CampoCodigoBarras } from './FormularioEditarProducto';
 import Simulador from './Simulador';
+import Etiquetas from './Etiquetas';
 import { 
     Package, 
     Sparkles, 
@@ -99,6 +100,10 @@ export default function TabCatalogo({
 
     // Sub-sección interna de Catálogo
     const [subSeccionCatalogo, setSubSeccionCatalogo] = useState('articulos');
+    function cambiarSeccion(seccion) {
+        if (subSeccionCatalogo === 'etiquetas' && seccion !== 'etiquetas') void cargarTodo?.();
+        setSubSeccionCatalogo(seccion);
+    }
 
     // Categorías y Pestañas
     const [categoriaTabActiva, setCategoriaTabActiva] = useState('todas');
@@ -112,6 +117,9 @@ export default function TabCatalogo({
 
     // Formulario de Registro de Producto
     const [prodNombre, setProdNombre] = useState('');
+    const [codigoBarras, setCodigoBarras] = useState('');
+    const [guardandoProducto, setGuardandoProducto] = useState(false);
+    const [errorGuardado, setErrorGuardado] = useState('');
     const [prodPrecio, setProdPrecio] = useState('');
     const [prodCategorias, setProdCategorias] = useState([]);
     const [tipoComposicion, setTipoComposicion] = useState('unitario'); // 'unitario' | 'receta' | 'libre' | 'combo'
@@ -159,6 +167,7 @@ export default function TabCatalogo({
             if (!cats.includes(categoriaTabActiva.toLowerCase())) return false;
         }
         if (busquedaProductos.trim()) {
+            if (p.codigo_barras === busquedaProductos) return true;
             const term = busquedaProductos.toLowerCase();
             const enNombre = (p.nombre || '').toLowerCase().includes(term);
             const enCat = (p.categoria || '').toLowerCase().includes(term);
@@ -386,11 +395,14 @@ export default function TabCatalogo({
     // Creación de Producto
     async function handleCrearProducto(e) {
         e.preventDefault();
+        if (guardandoProducto) return;
+        setErrorGuardado('');
         limpiarAlertas?.();
 
         const catFinal = prodCategorias.join(', ');
         const payload = {
             nombre: prodNombre.trim(),
+            codigoBarras,
             precio: Number(prodPrecio),
             categoria: catFinal,
             tipoComposicion
@@ -458,10 +470,15 @@ export default function TabCatalogo({
         }
 
         try {
+            setGuardandoProducto(true);
             const res = await crearProductoAction(payload);
-            if (!res.ok) throw new Error(res.error || 'Error al crear producto.');
+            if (!res.ok) {
+                setErrorGuardado(res.error || 'Error al crear producto.');
+                return;
+            }
             setMensaje?.(`Artículo "${prodNombre}" registrado en el catálogo.`);
             setProdNombre('');
+            setCodigoBarras('');
             setProdPrecio('');
             setProdDirectoStockIni('0');
             setProdDirectoCostoIni('0');
@@ -480,8 +497,10 @@ export default function TabCatalogo({
             setComboFechaFin('');
             setProdCategorias(categoriaTabActiva !== 'todas' ? [categoriaTabActiva] : []);
             await cargarTodo?.();
-        } catch (err) {
-            setError?.(err.message);
+        } catch {
+            setErrorGuardado('No se pudo confirmar el alta. Revisa el catálogo antes de reintentar.');
+        } finally {
+            setGuardandoProducto(false);
         }
     }
 
@@ -493,7 +512,7 @@ export default function TabCatalogo({
                     type="button"
                     variant={subSeccionCatalogo === 'articulos' ? 'default' : 'ghost'}
                     size="sm"
-                    onClick={() => setSubSeccionCatalogo('articulos')}
+                    onClick={() => cambiarSeccion('articulos')}
                     className={`text-xs font-bold gap-1.5 ${
                         subSeccionCatalogo === 'articulos'
                             ? 'bg-white text-slate-900 shadow-sm hover:bg-white'
@@ -507,7 +526,7 @@ export default function TabCatalogo({
                     type="button"
                     variant={subSeccionCatalogo === 'modificadores' ? 'default' : 'ghost'}
                     size="sm"
-                    onClick={() => setSubSeccionCatalogo('modificadores')}
+                    onClick={() => cambiarSeccion('modificadores')}
                     className={`text-xs font-bold gap-1.5 ${
                         subSeccionCatalogo === 'modificadores'
                             ? 'bg-white text-sky-700 shadow-sm hover:bg-white'
@@ -522,16 +541,24 @@ export default function TabCatalogo({
                     size="sm"
                     variant={subSeccionCatalogo === 'simulador' ? 'default' : 'ghost'}
                     aria-pressed={subSeccionCatalogo === 'simulador'}
-                    onClick={() => setSubSeccionCatalogo('simulador')}
+                    onClick={() => cambiarSeccion('simulador')}
                     className={`text-xs font-bold gap-1.5 ${subSeccionCatalogo === 'simulador'
                         ? 'bg-white text-sky-700 shadow-sm hover:bg-white'
                         : 'text-slate-600 hover:text-sky-700'}`}
                 >
                     Simulador de rentabilidad
                 </Button>
+                <Button type="button" size="sm" variant="ghost"
+                    aria-pressed={subSeccionCatalogo === 'etiquetas'}
+                    onClick={() => cambiarSeccion('etiquetas')}
+                    className="gap-1.5 text-xs font-bold text-slate-600 aria-pressed:bg-white aria-pressed:text-sky-700">
+                    <Tag className="h-4 w-4" /> Etiquetas
+                </Button>
             </div>
 
-            {subSeccionCatalogo === 'simulador' ? (
+            {subSeccionCatalogo === 'etiquetas' ? (
+                <Etiquetas productos={datos?.productos} cargarTodo={cargarTodo} />
+            ) : subSeccionCatalogo === 'simulador' ? (
                 <Simulador datos={datos} cargarTodo={cargarTodo} />
             ) : subSeccionCatalogo === 'modificadores' ? (
                 /* VISTA: MODIFICADORES */
@@ -922,7 +949,7 @@ export default function TabCatalogo({
                                 </p>
                             </div>
 
-                            <form onSubmit={handleCrearProducto} className="flex flex-col gap-3">
+                            <form aria-label="Registrar producto" onSubmit={handleCrearProducto} className="flex flex-col gap-3">
                                 <label className="text-xs font-semibold text-slate-700 flex flex-col gap-1">
                                     Nombre del Artículo / Producto:
                                     <Input
@@ -947,6 +974,8 @@ export default function TabCatalogo({
                                         className="bg-white"
                                     />
                                 </label>
+
+                                <CampoCodigoBarras valor={codigoBarras} cambiar={setCodigoBarras} guardando={guardandoProducto} />
 
                                 {/* BARRA DE ASIGNACIÓN MÚLTIPLE DE CATEGORÍAS */}
                                 <div>
@@ -1002,7 +1031,7 @@ export default function TabCatalogo({
                                     <span className="text-xs font-bold text-slate-700 block mb-1.5">
                                         Composición y Origen de Inventario:
                                     </span>
-                                    <div className="grid grid-cols-4 gap-1.5">
+                                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
                                         {[
                                             { id: 'unitario', label: 'Reventa', sub: '1 a 1 Insumo' },
                                             { id: 'receta', label: 'Receta', sub: 'Insumos' },
@@ -1328,9 +1357,10 @@ export default function TabCatalogo({
                                     </div>
                                 </div>
 
-                                <Button type="submit" className="bg-blue-600 hover:bg-blue-700 text-white font-bold py-2.5 mt-1 gap-1.5">
+                                {errorGuardado && <p role="alert" className="text-sm font-medium text-red-700">{errorGuardado}</p>}
+                                <Button type="submit" disabled={guardandoProducto} className="bg-blue-600 hover:bg-blue-700 text-white font-bold py-2.5 mt-1 gap-1.5">
                                     <Save className="w-4 h-4" />
-                                    <span>Guardar Producto en Catálogo</span>
+                                    <span>{guardandoProducto ? 'Guardando…' : 'Guardar Producto en Catálogo'}</span>
                                 </Button>
                             </form>
                         </section>
@@ -1408,11 +1438,15 @@ export default function TabCatalogo({
 
                             {/* Buscador Rápido y Selector de Límite de Productos */}
                             <div className="flex items-center gap-2 flex-wrap">
-                                <div className="relative min-w-[240px]">
+                                <div className="relative w-full sm:w-80">
                                     <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none" />
                                     <Input
                                         type="text"
-                                        placeholder="Buscar artículo por nombre o categoría..."
+                                        aria-label="Buscar artículos"
+                                        placeholder="Nombre, categoría o código exacto"
+                                        autoCapitalize="none"
+                                        autoComplete="off"
+                                        spellCheck={false}
                                         value={busquedaProductos}
                                         onChange={(e) => {
                                             setBusquedaProductos(e.target.value);
@@ -1453,7 +1487,7 @@ export default function TabCatalogo({
                         </div>
 
                         {productosFiltrados.length === 0 ? (
-                            <div className="p-8 text-center text-slate-500 bg-slate-50 rounded-lg text-sm">
+                            <div role="status" className="p-8 text-center text-slate-500 bg-slate-50 rounded-lg text-sm break-all">
                                 {busquedaProductos
                                     ? <>No se encontraron artículos que coincidan con &ldquo;<strong>{busquedaProductos}</strong>&rdquo;.</>
                                     : 'No hay artículos registrados en esta categoría.'}
@@ -1487,6 +1521,9 @@ export default function TabCatalogo({
                                                         <TableCell className="font-medium text-slate-500">#{p.id}</TableCell>
                                                         <TableCell>
                                                             <strong className="text-slate-900">{p.nombre}</strong>
+                                                            {p.codigo_barras && (
+                                                                <code className="block max-w-56 whitespace-normal break-all text-slate-600">{p.codigo_barras}</code>
+                                                            )}
                                                             {p.grupos_modificadores && p.grupos_modificadores.length > 0 && (
                                                                 <div className="flex gap-1 flex-wrap mt-1">
                                                                     {p.grupos_modificadores.map((g) => (

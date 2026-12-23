@@ -24,7 +24,7 @@ function registrosExcel(hoja, primeraColumna) {
   return registros;
 }
 
-test('I · Excel, CSV y PDF descargan datos representativos del turno cerrado', async ({ page, paginaAdmin, turno }) => {
+test('I · Excel, CSV y PDF descargan datos representativos del turno cerrado', async ({ page, paginaAdmin, turno, consultar }) => {
   test.setTimeout(90000);
   const id = await vender(page, productos.efectivo, 'efectivo', { recibido: 50, cambio: 25 });
   await cerrarTurno(page, turno, 125);
@@ -66,8 +66,13 @@ test('I · Excel, CSV y PDF descargan datos representativos del turno cerrado', 
     }),
     expect.objectContaining({ 'ID Detalle': 'TOTAL VENTAS', 'Ingreso Neto (Bs)': 25, 'Costo Total CMV (Bs)': 2.5 }),
   ]);
+  const [arqueo] = await consultar('SELECT qr_real, diferencia_qr FROM cajas WHERE id = $1', [turno.id]);
+  expect(arqueo).toEqual({ qr_real: null, diferencia_qr: null });
   expect(registrosExcel(libro.getWorksheet('Arqueos de Caja'), 'N° Turno')).toEqual([
-    expect.objectContaining({ 'N° Turno': Number(turno.id), 'Ef. Esperado (Bs)': 125, 'Diferencia Ef. (Bs)': 0 }),
+    expect.objectContaining({
+      'N° Turno': Number(turno.id), 'Ef. Esperado (Bs)': 125, 'Diferencia Ef. (Bs)': 0,
+      'QR Esperado (Bs)': 0, 'QR Real Banco (Bs)': arqueo.qr_real, 'Diferencia QR (Bs)': arqueo.diferencia_qr,
+    }),
   ]);
 
   const csv = await descargar(paginaAdmin,

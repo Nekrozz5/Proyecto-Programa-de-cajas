@@ -1,7 +1,8 @@
 'use server';
 
-import { revalidatePath } from 'next/cache';
-import { ejecutarAction } from './_wrapper';
+import { revalidatePath } from 'next/cache.js';
+import { ejecutarAction } from './_wrapper.js';
+import { resolverCodigoBarras } from '../repositories/barras.repo.js';
 import {
     crearCategoria,
     crearProductoConInsumos,
@@ -12,9 +13,18 @@ import {
     actualizarGrupoModificadores,
     eliminarGrupoModificadores,
     asignarModificadoresAProducto
-} from '../repositories/catalogo.repo';
+} from '../repositories/catalogo.repo.js';
 
 const ROLES_ADMIN = ['admin', 'propietario', 'developer'];
+
+// El negocio y el operador proceden exclusivamente de la sesión.
+export async function resolverCodigoBarrasAction(codigo) {
+    const resultado = await ejecutarAction(['user', ...ROLES_ADMIN], () => resolverCodigoBarras(codigo));
+    if (!resultado.ok && ![400, 401, 403].includes(resultado.status)) {
+        return { ok: false, success: false, data: null, status: 503, error: 'Catálogo no disponible. Vuelve a intentar.' };
+    }
+    return resultado;
+}
 
 /**
  * Registra una nueva categoría en el catálogo de productos.
@@ -46,7 +56,7 @@ export async function crearProductoAction(datos) {
  */
 export async function actualizarProductoAction(datos) {
     return ejecutarAction(ROLES_ADMIN, async (usuario) => {
-        const prodId = Number(datos.productoId || datos.id);
+        const prodId = datos.productoId ?? datos.id;
         const resultado = await actualizarProducto(prodId, datos, usuario.id);
         revalidatePath('/admin');
         revalidatePath('/caja');

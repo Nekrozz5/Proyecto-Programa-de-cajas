@@ -35,7 +35,7 @@ export default function LoginCaja({
         if (typeof onLimpiarAlertas === 'function') onLimpiarAlertas();
 
         if (estaOffline) {
-            onError?.('Sin conexión. El inicio de sesión requiere conexión al servidor. Si ya tenés sesión abierta, podés seguir cobrando ventas.');
+            onError?.('Sin conexión. El inicio de sesión requiere conexión al servidor.');
             return;
         }
 

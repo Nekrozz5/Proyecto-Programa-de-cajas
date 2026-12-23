@@ -60,6 +60,7 @@ export default function CatalogoProductos({
     carrito = [],
     claveFavoritos,
     catalogoConfirmado,
+    captura,
     onSeleccionarProducto
 }) {
     const [busquedaPOS, setBusquedaPOS] = useState('');
@@ -225,6 +226,7 @@ export default function CatalogoProductos({
             </CardHeader>
 
             <CardContent className="p-4 sm:p-5 pt-0">
+                {captura}
                 {claveFavoritos && (
                     <div className="mb-3 flex flex-wrap items-center gap-2">
                         <Button

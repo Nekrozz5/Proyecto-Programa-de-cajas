@@ -2,6 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { validarCodigoEtiqueta, planificarEtiquetas } = require('../../server/domain/etiquetas');
 const { resolverLectura } = require('../../server/domain/barras');
+const { diferenciasLote, precioEtiqueta } = require('../../app/admin/_lib/etiquetas');
 
 function producto(id, codigo_barras, cambios = {}) {
     return Object.freeze({
@@ -129,6 +130,8 @@ test('rechaza selección, estado, catálogo y colisión sin devolver un lote par
         [item('99'), [], 404],
         [item('8'), [producto('8', 'X', { activo: 0 })], 409],
         [item('8'), [producto('8', 'X', { esta_vigente: false })], 409],
+        [item('8'), [producto('8', 'X', { disponible: false })], 409],
+        [item('8', { generarCodigo: true }), [producto('8', null, { disponible: false })], 409],
         [item('8'), [producto('8', 'X'), producto('9', 'X', { activo: 0 })], 409],
         [item('8'), [producto('8', undefined)], 503],
         [item('8'), [producto('8', 'X', { tiene_modificadores: undefined })], 503],
@@ -150,4 +153,13 @@ test('rechaza selección, estado, catálogo y colisión sin devolver un lote par
         assert.throws(() => planificarEtiquetas(solicitud([item(id)]), [sinCodigo]), { status: 400 });
     }
     assert.equal(planificarEtiquetas(solicitud([item('7', { copias: 1000, generarCodigo: true })]), [sinCodigo]).totalCopias, 1000);
+});
+
+test('al revisar la propuesta se distinguen el precio cero, el cambio de nombre y la asignación externa', () => {
+    const previo = { productoId: '7', nombre: 'Café', precioCentavos: 0, codigoBarras: 'POS-7' };
+    assert.equal(precioEtiqueta(5), 'Bs 0.05');
+    assert.deepEqual(diferenciasLote(
+        { resumen: [previo], asignacionesPendientes: [previo] },
+        { resumen: [{ ...previo, nombre: 'Té', precioCentavos: 305, codigoBarras: '000123' }], asignacionesPendientes: [] }
+    ), ['Té · antes Café, POS-7 → 000123, Bs 0.00 → Bs 3.05, ya tiene código']);
 });

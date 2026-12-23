@@ -13,6 +13,10 @@ const { aleatorio, resumen, opcionesCookie, crearCsrf } = require('../../server/
 const {
     listarNegociosPlataforma: listar, obtenerNegocioPlataforma: ficha, listarAuditoriaPlataforma: historial
 } = require('../../server/actions/plataforma.actions.js');
+const { asignarPlanPlataforma } = require('../../server/actions/planes.actions.js');
+const { registrarSuscripcionPlataforma } = require('../../server/actions/suscripciones.actions.js');
+const { consultarCuposPlataforma } = require('../../server/repositories/cupos.repo');
+const { responderCasoSoportePlataforma } = require('../../server/actions/soporte.actions.js');
 
 const origen = 'http://panel.localhost:3000';
 const marca = 'MARCADOR_PRIVADO';
@@ -164,6 +168,28 @@ test('15.03 · historial por día boliviano, actor y destino sin repetir ni salt
         const resto = datos(await historial({ csrf, limite: 100, cursor: inicio.siguiente }));
         assert.deepEqual(resto.eventos, antes.slice(1));
         assert.equal(resto.siguiente, null);
+    }));
+
+test('PANEL-002 y SOP-001 · el titular puede identificar los rechazos sin recibir el formulario', t =>
+    laboratorio(t, async ({ control, actor, csrf }) => {
+        for (const [operacion, ejecutar] of [
+            ['planes.asignar', asignarPlanPlataforma],
+            ['suscripciones.gestionar', registrarSuscripcionPlataforma],
+            ['cupos.leer', consultarCuposPlataforma],
+            ['soporte.panel.responder', responderCasoSoportePlataforma]
+        ]) {
+            rechazo(await ejecutar({ csrf, tenantId: randomUUID(), texto: marca }), 403);
+            const { rows } = await control.query(`SELECT id, instante, correlacion
+                FROM plataforma_eventos WHERE actor = $1 AND operacion = $2`, [actor, operacion]);
+            assert.equal(rows.length, 1, operacion);
+            const [fila] = rows;
+            const { eventos } = datos(await historial({ csrf, actor }));
+            assert.deepEqual(eventos.find(e => e.id === fila.id), {
+                id: fila.id, instante: fila.instante.toISOString(), actor, destino: null,
+                operacion, resultado: 'rechazado', motivo: operacion === 'soporte.panel.responder' ? 'otro' : 'permiso',
+                correlacion: fila.correlacion
+            });
+        }
     }));
 
 test('15.03 · acciones directas, dos negocios con IDs locales iguales y ninguna conexión operativa', t =>

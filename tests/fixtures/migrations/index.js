@@ -3,7 +3,7 @@ const { randomUUID } = require('node:crypto');
 const { crearEsquemaDePrueba, ejecutarMigracionesEnPool } = require('../../../database/migraciones-tenant');
 const { crearTenant } = require('../../../server/tenancy/tenant-registry');
 
-const VERSION_VIGENTE = 29;
+const VERSION_VIGENTE = 30;
 
 async function negocioDeSedes(pools, plan, slug, { historico = true, otro = false } = {}) {
     const pool = pools[slug];

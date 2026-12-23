@@ -2,6 +2,7 @@
 
 import { useCajaContext } from '../_context/CajaContext';
 import CatalogoProductos from '../_components/CatalogoProductos';
+import Barras from '../_components/Barras';
 import CarritoVenta from '../_components/CarritoVenta';
 import AperturaTurno from '../_components/AperturaTurno';
 import VentasEnEspera from '../_components/VentasEnEspera';
@@ -67,6 +68,7 @@ export default function PosPage() {
                     key={claveFavoritos}
                     claveFavoritos={claveFavoritos}
                     catalogoConfirmado={catalogoConfirmado}
+                    captura={<Barras key={ambitoTicket} />}
                     productos={productos}
                     categorias={categorias}
                     carrito={carrito}
@@ -75,13 +77,6 @@ export default function PosPage() {
             </div>
 
             <div className="xl:col-span-5 2xl:col-span-4 sticky top-4">
-                {ultimoTicket?.propina && (
-                    <div role="status" className="mb-3 rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-950">
-                        <strong>Venta #{ultimoTicket.movimientoId} · Total Bs {ultimoTicket.totalConPropina.toFixed(2)}</strong>
-                        <p>Productos Bs {ultimoTicket.montoTotal.toFixed(2)} · Propina Bs {ultimoTicket.propina.importe.toFixed(2)} en {ultimoTicket.propina.medio === 'qr' ? 'QR' : 'efectivo'}</p>
-                        {ultimoTicket.repetida && <p>Registro recuperado. No vuelvas a cobrar.</p>}
-                    </div>
-                )}
                 <CarritoVenta
                     key={ambitoTicket}
                     carrito={carrito}

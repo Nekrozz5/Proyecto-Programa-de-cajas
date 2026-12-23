@@ -8,8 +8,47 @@ import { Edit2, X, Check, Tag, Plus, Save } from 'lucide-react';
 import { actualizarProductoAction } from '../../../server/actions/catalogo.actions';
 import { calcularCostoProducto } from './calcularCostoProducto';
 
+export function CampoCodigoBarras({ valor, cambiar, guardando, edicion = false }) {
+    return (
+        <label className="flex min-w-0 flex-col gap-1 text-xs font-semibold text-slate-700">
+            Código de barras (opcional)
+            <Input
+                type="text"
+                autoComplete="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                placeholder="Escanea, pega o escribe el código"
+                pattern="[!-~]{1,128}"
+                title="Usa de 1 a 128 caracteres ASCII visibles, sin espacios."
+                value={valor}
+                disabled={guardando}
+                onChange={e => cambiar(e.target.value)}
+                onKeyDown={e => {
+                    // El sufijo del lector no debe guardar el formulario.
+                    if (e.key === 'Enter') e.preventDefault();
+                }}
+                onPaste={e => {
+                    // Un input de una línea uniría silenciosamente varios códigos.
+                    if (/[\r\n]/.test(e.clipboardData.getData('text'))) {
+                        e.preventDefault();
+                        e.currentTarget.setCustomValidity('Pega un solo código sin saltos de línea.');
+                        e.currentTarget.reportValidity();
+                        e.currentTarget.setCustomValidity('');
+                    }
+                }}
+                className="bg-white font-mono placeholder:font-sans"
+            />
+            <span className="text-xs font-normal text-slate-500">
+                Hasta 128 caracteres sin espacios. {edicion && 'Déjalo vacío para retirar el código.'}
+            </span>
+        </label>
+    );
+}
+
 export default function FormularioEditarProducto({ productoAEditar, datos, onClose, cargarTodo, setMensaje, setError, limpiarAlertas, obtenerUnidadesCompatibles, convertirMedidaReceta }) {
     const [editNombre, setEditNombre] = useState(productoAEditar.nombre || '');
+    const [codigoBarras, setCodigoBarras] = useState(productoAEditar.codigo_barras ?? '');
+    const [errorGuardado, setErrorGuardado] = useState('');
     const [editPrecio, setEditPrecio] = useState(productoAEditar.precio != null ? String(productoAEditar.precio) : '0');
     const [editCategorias, setEditCategorias] = useState(
         typeof productoAEditar.categoria === 'string'
@@ -85,6 +124,8 @@ export default function FormularioEditarProducto({ productoAEditar, datos, onClo
 
     async function handleGuardarEdicionProducto(e) {
         e.preventDefault();
+        if (guardandoEdicion) return;
+        setErrorGuardado('');
         limpiarAlertas?.();
         const nom = editNombre.trim();
         if (!nom) {
@@ -102,6 +143,9 @@ export default function FormularioEditarProducto({ productoAEditar, datos, onClo
             precio: precioNum,
             categorias: editCategorias
         };
+        if (codigoBarras !== (productoAEditar.codigo_barras ?? '')) {
+            payload.codigoBarras = codigoBarras || null;
+        }
         if (productoAEditar.tipo_inventario === 'receta') {
             const insumosLimpio = editFilasReceta
                 .filter((f) => f.insumoId && Number(f.cantidad) > 0)
@@ -123,12 +167,15 @@ export default function FormularioEditarProducto({ productoAEditar, datos, onClo
         try {
             setGuardandoEdicion(true);
             const res = await actualizarProductoAction(payload);
-            if (!res.ok) throw new Error(res.error || 'Error al actualizar el producto.');
+            if (!res.ok) {
+                setErrorGuardado(res.error || 'Error al actualizar el producto.');
+                return;
+            }
             setMensaje?.(`Producto "${nom}" actualizado con éxito.`);
-            onClose();
             await cargarTodo?.();
-        } catch (err) {
-            setError?.(err.message);
+            onClose();
+        } catch {
+            setErrorGuardado('No se pudo confirmar el cambio. Revisa el catálogo antes de reintentar.');
         } finally {
             setGuardandoEdicion(false);
         }
@@ -136,11 +183,11 @@ export default function FormularioEditarProducto({ productoAEditar, datos, onClo
 
     return (
                 <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-150">
-                    <div className="bg-white rounded-xl shadow-2xl border border-slate-200 max-w-2xl w-full max-h-[92vh] flex flex-col overflow-hidden">
+                    <div role="dialog" aria-labelledby="titulo-editar-producto" className="bg-white rounded-xl shadow-2xl border border-slate-200 max-w-2xl w-full max-h-[92vh] flex flex-col overflow-hidden">
                         {/* Cabecera del Modal */}
                         <div className="px-5 py-4 border-b border-slate-200 bg-slate-50 flex justify-between items-center shrink-0">
                             <div>
-                                <h3 className="text-base font-bold text-slate-900 flex items-center gap-2 m-0">
+                                <h3 id="titulo-editar-producto" className="text-base font-bold text-slate-900 flex flex-wrap items-center gap-2 m-0">
                                     <Edit2 className="w-4 h-4 text-sky-600" />
                                     <span>Editar Producto #{productoAEditar.id}</span>
                                     <Badge variant="outline" className="text-[11px] capitalize bg-white text-slate-700">
@@ -191,6 +238,8 @@ export default function FormularioEditarProducto({ productoAEditar, datos, onClo
                                     />
                                 </label>
                             </div>
+
+                            <CampoCodigoBarras valor={codigoBarras} cambiar={setCodigoBarras} guardando={guardandoEdicion} edicion />
 
                             {/* Categorías del Producto */}
                             <div>
@@ -348,6 +397,7 @@ export default function FormularioEditarProducto({ productoAEditar, datos, onClo
                                 </div>
                             </div>
 
+                            {errorGuardado && <p role="alert" className="text-sm font-medium text-red-700">{errorGuardado}</p>}
                             {/* Botones de Acción */}
                             <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
                                 <Button

@@ -66,7 +66,8 @@ export async function POST(request) {
                 usuario.deviceId = dispositivo.id;
             }
             const token = await crearTokenSesion(usuario);
-            const response = NextResponse.json({ ok: true, usuario }, { headers: HEADERS_SIN_CACHE });
+            const { revisionCajero, ...usuarioPublico } = usuario;
+            const response = NextResponse.json({ ok: true, usuario: usuarioPublico }, { headers: HEADERS_SIN_CACHE });
             adjuntarCookieSesion(response, token, usuario.rol, request);
             return response;
         }

@@ -3,11 +3,11 @@ const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const bcrypt = require('bcryptjs');
 const { setTimeout: esperar } = require('node:timers/promises');
-const { conBasesPostgres } = require('../postgres-fixture');
+const { conBasesPostgres, contextoOperativo } = require('../postgres-fixture');
 const { ejecutarMigracionesControl } = require('../../database/migraciones-control');
 const { ejecutarMigracionesEnPool } = require('../../database/migraciones-tenant');
 const { crearTenant, configurarResolverSecretoTenant } = require('../../server/tenancy/tenant-registry');
-const { exigirContextoTenant } = require('../../server/tenancy/tenant-context');
+const { ejecutarConContextoTenant, exigirContextoTenant } = require('../../server/tenancy/tenant-context');
 const { ejecutarAction } = require('../../server/actions/_wrapper');
 const { obtenerUsuarioSesion, exigirUsuarioSesionAction } = require('../../server/lib/sesion');
 
@@ -152,13 +152,16 @@ test('4. el propietario puede iniciar sesión sin dispositivo POS registrado', {
 });
 
 prueba('5. revocar el dispositivo invalida una sesión de cajero previamente abierta', async ({ pool, terminalA }) => {
-    const token = await crearTokenSesion({ id: 7, nombre: 'Ana A', rol: 'user', tenantId: TENANT_A, deviceId: terminalA.id });
-    assert.ok(await verificarTokenSesion(token), 'el JWT sigue siendo criptográficamente válido');
-    assert.equal(await obtenerEstadoDispositivoParaSesion(TENANT_A, terminalA.id, pool), true);
+    await ejecutarConContextoTenant(contextoOperativo(pool, 'a', TENANT_A), async () => {
+        const token = await crearTokenSesion({ id: 7, nombre: 'Ana A', rol: 'user', tenantId: TENANT_A, deviceId: terminalA.id });
+        assert.ok(await verificarTokenSesion(token), 'la sesión es válida con la terminal activa');
+        assert.equal(await obtenerEstadoDispositivoParaSesion(TENANT_A, terminalA.id, pool), true);
 
-    await revocar(pool, terminalA);
+        await revocar(pool, terminalA);
 
-    assert.equal(await obtenerEstadoDispositivoParaSesion(TENANT_A, terminalA.id, pool), false);
+        assert.equal(await obtenerEstadoDispositivoParaSesion(TENANT_A, terminalA.id, pool), false);
+        assert.equal(await verificarTokenSesion(token), null);
+    });
 });
 
 prueba('6. dos tenants pueden tener usuarios y dispositivos con el mismo nombre sin mezclarse', async ({ pool, poolB, terminalA, terminalB }) => {

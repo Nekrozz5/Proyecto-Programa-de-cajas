@@ -130,10 +130,13 @@ async function darAlta(central, { control, nombre, base }) {
     await promisify(execFile)(process.execPath, ['scripts/procesar-altas.js', nombre, operacion, base], {
         env: { NODE_ENV: 'test', POSTGRES_TEST_URL: urlPruebas().href }
     });
+    expect(await filas(control, `SELECT operacion FROM plataforma_eventos
+        WHERE destino = $1 AND correlacion = $2 AND resultado = 'aceptado'`, [id, operacion]))
+        .toContainEqual({ operacion: 'altas.procesar' });
     await boton(central, 'Actualizar estado').click();
     await expect(central.getByText('Pendiente de primer propietario')).toBeVisible();
     expect(await filas(control, 'SELECT estado, schema_version FROM control_tenants WHERE tenant_id = $1', [id]))
-        .toEqual([{ estado: 'suspendido', schema_version: 29 }]);
+        .toEqual([{ estado: 'suspendido', schema_version: 30 }]);
     expect(await filas(control, 'SELECT codigo, version, revision, operacion_id FROM plataforma_asignaciones WHERE tenant_id = $1', [id]))
         .toEqual([{ codigo: 'basico', version: 1, revision: 1, operacion_id: operacion }]);
     expect(await filas(control, 'SELECT revision FROM plataforma_suscripciones WHERE tenant_id = $1', [id])).toEqual([]);
@@ -280,11 +283,12 @@ async function comprobarSesiones(central, propietario, vecino) {
 
 async function soporte(central, propietario, vecino, { control }, { id, actor }) {
     const asunto = 'Consulta de apertura A';
+    const descripcion = 'Quiero confirmar la apertura del turno.';
     const nota = 'Detalle reservado del ensayo';
     const publica = 'Apertura revisada';
     await propietario.goto(hostA + '/admin/soporte');
     await propietario.getByLabel('Asunto', { exact: true }).fill(asunto);
-    await propietario.getByLabel('Descripción del problema').fill('Quiero confirmar la apertura del turno.');
+    await propietario.getByLabel('Descripción del problema').fill(descripcion);
     await boton(propietario, 'Enviar solicitud').click();
     await expect(propietario.getByRole('heading', { name: new RegExp(asunto) })).toBeVisible();
     const caso = new URL(propietario.url()).searchParams.get('caso');
@@ -318,28 +322,47 @@ async function soporte(central, propietario, vecino, { control }, { id, actor })
     expect(await filas(control, 'SELECT tipo, interno FROM soporte_historial WHERE caso_id = $1 ORDER BY orden', [caso]))
         .toEqual([{ tipo: 'crear', interno: false }, { tipo: 'asignar', interno: true },
             { tipo: 'nota', interno: true }, { tipo: 'responder', interno: false }]);
-    const eventos = await filas(control, `SELECT id, actor, operacion, resultado, destino, motivo
+    const eventos = await filas(control, `SELECT id, instante, actor, operacion, resultado, destino, motivo
         FROM plataforma_eventos WHERE correlacion = $1`, [caso]);
     const respuestaAuditada = eventos.filter(e => e.operacion === 'soporte.panel.responder');
     expect(respuestaAuditada).toEqual([expect.objectContaining({
-        actor, operacion: 'soporte.panel.responder', resultado: 'aceptado', destino: id
+        actor, operacion: 'soporte.panel.responder', resultado: 'aceptado', destino: id, motivo: 'ok'
     })]);
-    expect([nota, asunto, publica].some(dato => JSON.stringify(eventos).includes(dato))).toBe(false);
+    const privados = [nota, asunto, descripcion, publica];
+    expect(privados.some(dato => JSON.stringify(eventos).includes(dato))).toBe(false);
+
+    // Fila histórica sintética en el control desechable, con prefijo válido y textos ajenos al catálogo.
+    const desconocida = 'soporte.panel.responder.contenido-privado';
+    const motivo = 'motivo reservado del ensayo';
+    const [rechazado] = await filas(control, `INSERT INTO plataforma_eventos
+        (id, actor, operacion, destino, resultado, motivo, correlacion)
+        VALUES (gen_random_uuid(), $1, $2, $3, 'rechazado', $4, gen_random_uuid())
+        RETURNING id, correlacion`, [actor, desconocida, id, motivo]);
     await central.goto(panel + '/plataforma?vista=ficha&id=' + id);
     await central.getByRole('link', { name: 'Ver auditoría del negocio' }).click();
-    // La vista abrevia las operaciones de soporte como «otra». Contrastar
-    // la fila con el evento persistido y su correlación, sin inferir por orden.
     await expect(central.getByText('negocios.leer', { exact: true }).first()).toBeVisible();
-    const evento = central.locator('main li').filter({ hasText: respuestaAuditada[0].id });
-    await evento.locator('summary').click({ timeout: 5000 });
-    if (await evento.locator('strong').innerText() === 'otra') {
-        console.warn('M58 · La auditoría muestra «otra» para la respuesta de soporte.');
+    await expect(central.getByLabel('Destino (UUID)')).toHaveValue(id);
+    const [aceptado] = respuestaAuditada;
+    const evento = central.locator('main li').filter({ hasText: aceptado.id });
+    await expect(evento.locator('strong:visible')).toHaveText('soporte.panel.responder');
+    await expect(evento.getByText('aceptado · ok', { exact: true })).toBeVisible();
+    await expect(evento.locator('time')).toHaveAttribute('datetime', aceptado.instante.toISOString());
+    await expect(evento.locator('time:visible')).toHaveText(aceptado.instante.toLocaleString('es-BO', {
+        timeZone: 'America/La_Paz', dateStyle: 'medium', timeStyle: 'medium'
+    }));
+    await evento.locator('summary').click();
+    await expect(evento.locator('details[open] dd:visible')).toHaveText(['soporte.panel.responder', actor, id, caso, aceptado.id]);
+
+    const antiguo = central.locator('main li').filter({ hasText: rechazado.id });
+    await expect(antiguo.locator('strong:visible')).toHaveText('otra');
+    await expect(antiguo.getByText('rechazado · otro', { exact: true })).toBeVisible();
+    await antiguo.locator('summary').click();
+    await expect(antiguo.locator('details[open] dd:visible')).toHaveText(['otra', actor, id, rechazado.correlacion, rechazado.id]);
+    await expect(central.getByRole('main')).toHaveCount(1);
+    for (const textoPrivado of [...privados, desconocida, motivo]) {
+        // Incluye la vista anterior si sigue montada durante la transición.
+        await expect(central.locator('main').filter({ hasText: textoPrivado })).toHaveCount(0);
     }
-    for (const referencia of [id, actor, caso]) {
-        await expect(evento.getByText(referencia, { exact: true })).toBeVisible();
-    }
-    await expect(evento).toContainText('aceptado');
-    await expect(central.locator('main')).not.toContainText(nota);
 }
 
 async function estadoB({ control, b }) {

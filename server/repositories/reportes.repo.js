@@ -14,6 +14,7 @@ const {
 const { obtenerConfiguracionNegocio } = require('./configuracion.repo');
 const { proyeccionesMensuales, obtenerProyeccionServicios } = require('./servicios.repo');
 const { mesConsulta } = require('../domain/servicios');
+const { protegerEfectivoHistorico } = require('../domain/cobro-comercial');
 const { validarMargen } = require('../../lib/rentabilidad-servicios');
 const { exigirTurno, exigirSedeUnica, sedeOperacion, denegar } = require('./sucursales.repo');
 const { calcularCreditoFiscalDocumento } = require('../domain/fiscal');
@@ -522,7 +523,8 @@ async function generarReporteCSV(cajaId = null, filtros = {}) {
         'Estado', 'Anulado_Por', 'Fecha_Anulacion', 'Motivo_Anulacion', 'Descripcion'
     ].join(';');
 
-    const lineas = filas.map((r) => {
+    const lineas = filas.map((fila) => {
+        const r = protegerEfectivoHistorico(fila);
         const esCompletado = r.estado === 'completado';
         const esVenta = r.tipo === 'ingreso' && r.categoria_contable === 'venta';
         const esVentaCompletada = esCompletado && esVenta;
@@ -561,8 +563,8 @@ async function generarReporteCSV(cajaId = null, filtros = {}) {
             Number(r.monto_efectivo || 0).toFixed(2),
             Number(r.monto_qr || 0).toFixed(2),
             sanitizarTextoCSV(r.referencia_qr),
-            Number(r.monto_recibido || 0).toFixed(2),
-            Number(r.cambio || 0).toFixed(2),
+            r.monto_recibido == null ? '' : Number(r.monto_recibido).toFixed(2),
+            r.cambio == null ? '' : Number(r.cambio).toFixed(2),
             costoCmv.toFixed(2),
             utilidadBruta.toFixed(2),
             ivaNum.toFixed(2),
@@ -652,8 +654,9 @@ async function cargarDatosReporteExcel(cajaId, filtros) {
                 COALESCE(m.subtotal_bruto, m.monto) as subtotal_bruto,
                 COALESCE(m.descuento_total, 0) as descuento_total,
                 m.monto,
-                COALESCE((SELECT SUM(mp.monto) FROM movimientos_pagos mp WHERE mp.movimiento_id = m.id AND mp.metodo_pago = 'efectivo'), m.monto_efectivo, CASE WHEN m.metodo_pago = 'efectivo' THEN m.monto ELSE 0 END) as monto_efectivo,
-                COALESCE((SELECT SUM(mp.monto) FROM movimientos_pagos mp WHERE mp.movimiento_id = m.id AND mp.metodo_pago = 'qr'), m.monto_qr, CASE WHEN m.metodo_pago = 'qr' THEN m.monto ELSE 0 END) as monto_qr,
+                COALESCE(pagos.total, 0) AS pagos_registrados,
+                COALESCE(pagos.efectivo, m.monto_efectivo, CASE WHEN m.metodo_pago = 'efectivo' THEN m.monto ELSE 0 END) as monto_efectivo,
+                COALESCE(pagos.qr, m.monto_qr, CASE WHEN m.metodo_pago = 'qr' THEN m.monto ELSE 0 END) as monto_qr,
                 COALESCE(m.referencia_qr, '') as referencia_qr,
                 COALESCE(m.monto_recibido, 0) as monto_recibido,
                 COALESCE(m.cambio, 0) as cambio,
@@ -673,6 +676,12 @@ async function cargarDatosReporteExcel(cajaId, filtros) {
          LEFT JOIN cajas_fisicas cf ON c.caja_fisica_id = cf.id
          LEFT JOIN usuarios u ON m.usuario_id = u.id
          LEFT JOIN usuarios ua ON m.anulado_por = ua.id
+         CROSS JOIN LATERAL (
+             SELECT SUM(mp.monto) AS total,
+                    SUM(mp.monto) FILTER (WHERE mp.metodo_pago = 'efectivo') AS efectivo,
+                    SUM(mp.monto) FILTER (WHERE mp.metodo_pago = 'qr') AS qr
+             FROM movimientos_pagos mp WHERE mp.movimiento_id = m.id
+         ) pagos
          ${whereMov}
          ORDER BY m.id DESC`,
         paramsMov
@@ -915,7 +924,7 @@ async function cargarDatosReporteExcel(cajaId, filtros) {
         negocio,
         usuarioGenerador,
         periodoTexto,
-        movimientos,
+        movimientos: movimientos.map(protegerEfectivoHistorico),
         cajas,
         detallesVentas,
         rentabilidadPorProducto,

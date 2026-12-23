@@ -5,7 +5,8 @@ import {
     consultarSuscripcionPlataforma, registrarSuscripcionPlataforma, resumenSuscripcionesPlataforma
 } from '@/server/actions/suscripciones.actions';
 import { boton, campo, ejecutar, enlace, fecha, tarjeta } from '../_lib/plataforma';
-import { aviso, cambios, dia, estados, siguiente } from '../_lib/suscripciones';
+import { aviso, cambios, dia, esVigenciaDePrueba, estados, siguiente } from '../_lib/suscripciones';
+import { avisoAltaTrasPrueba, DetallePrueba } from '../_lib/prueba';
 
 const ruta = id => '?vista=suscripciones&id=' + id;
 const requiereIngreso = res => res.status === 401 || res.status === 403 && res.motivo !== 'permiso_suscripciones';
@@ -166,12 +167,19 @@ export default function Suscripciones({ negocio, ...sesion }) {
                 <h3 className="text-lg font-bold">Vigencia comercial · {estados[ficha.estado]}</h3>
                 <p>Estado técnico · {ficha.estadoTecnico}</p>
                 <p>Motivo · {aviso(ficha)}</p>
-                {ficha.venceEl && ficha.venceEl !== ficha.proximaFecha && <p>Vencimiento del periodo · {dia(ficha.venceEl)}</p>}
-                <p className="font-semibold text-teal-800">Próxima fecha · {siguiente(ficha)}</p>
+                {esVigenciaDePrueba(ficha) ? <>
+                    {ficha.prueba && <DetallePrueba prueba={ficha.prueba} resumido />}
+                    {ficha.estado === 'prueba' ?
+                        <a className={enlace} href={'?vista=prueba&id=' + ficha.tenantId}>Periodos de prueba gratuitos</a> :
+                        <p>{avisoAltaTrasPrueba(ficha.puedeGestionar)}</p>}
+                </> : <>
+                    {ficha.venceEl && ficha.venceEl !== ficha.proximaFecha && <p>Vencimiento del periodo · {dia(ficha.venceEl)}</p>}
+                    <p className="font-semibold text-teal-800">Próxima fecha · {siguiente(ficha)}</p>
+                </>}
                 {ficha.programado && <p>Cambio programado · {cambios[ficha.programado.tipo]} el {dia(ficha.programado.efectivaDesde)}</p>}
                 <p className="text-sm">Consulta del {dia(ficha.hoy)} en La Paz · Revisión {ficha.revision}</p>
             </section>
-            {ficha.puedeGestionar && <Gestion {...sesion} ficha={ficha} negocio={negocio} actualizar={actualizar} />}
+            {ficha.puedeGestionar && ficha.estado !== 'prueba' && <Gestion {...sesion} ficha={ficha} negocio={negocio} actualizar={actualizar} />}
             <section className={tarjeta + ' space-y-3'}>
                 <h3 className="text-lg font-bold">Historial de la suscripción</h3>
                 {!ficha.historial.length ? <p>Sin cambios registrados.</p> : <>

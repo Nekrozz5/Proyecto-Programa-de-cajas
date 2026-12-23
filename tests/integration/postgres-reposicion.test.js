@@ -136,14 +136,15 @@ prueba('la corrección de compra usa el saldo final y una merma concurrente cons
     assert.equal((await detalleAviso(admin, { vista, id: historial[1].id })).aviso.stock.causa, 'merma');
 });
 
-prueba('el fallo al guardar el aviso revierte saldo, Kardex y ticket; una venta offline puede abrir con déficit', async ({ admin, vista }) => {
+prueba('el fallo al guardar el aviso revierte saldo, Kardex y ticket al vender la última unidad', async ({ admin, vista }) => {
     const id = await inventario.crearInsumo('Botella', 'unidades', 1, 2, 0);
     const vender = await prepararReventa(admin, id);
     const clave = randomUUID();
-    const offline = { origen_offline: true, created_at: new Date().toISOString() };
+    await assert.rejects(vender(3, clave, { origen_offline: true }), { status: 422 });
+    await assert.rejects(vender(3, clave), /Stock insuficiente/);
     await assert.rejects(enTransaccion(async () => {
         await runQuery(`ALTER TABLE avisos ADD CONSTRAINT fallo_aviso_prueba CHECK (origen <> 'stock') NOT VALID`);
-        await vender(3, clave, offline);
+        await vender(1, clave);
     }), { code: '23514', constraint: 'fallo_aviso_prueba' });
     assert.equal(await saldo(id), 1);
     assert.deepEqual(await episodios(id), []);
@@ -151,18 +152,18 @@ prueba('el fallo al guardar el aviso revierte saldo, Kardex y ticket; una venta 
     assert.deepEqual(await allQuery("SELECT tipo FROM movimientos_insumos WHERE insumo_id = $1", [id]),
         [{ tipo: 'inventario_inicial' }]);
 
-    const venta = await vender(3, clave, offline);
-    assert.equal((await vender(3, clave, offline)).movimientoId, venta.movimientoId);
-    assert.equal(await saldo(id), -2);
+    const venta = await vender(1, clave);
+    assert.equal((await vender(1, clave)).movimientoId, venta.movimientoId);
+    assert.equal(await saldo(id), 0);
     const historial = await episodios(id);
     assert.equal(historial.length, 1);
     assert.deepEqual((await detalleAviso(admin, { vista, id: historial[0].id })).aviso.stock, {
-        nombre: 'Botella', existencia: -2, unidad: 'unidades', minimo: 0,
-        enMinimo: true, negativo: true, causa: 'venta'
+        nombre: 'Botella', existencia: 0, unidad: 'unidades', minimo: 0,
+        enMinimo: true, negativo: false, causa: 'venta'
     });
     assert.deepEqual(await allQuery(`
         SELECT tipo, cantidad FROM movimientos_insumos WHERE movimiento_id = $1 ORDER BY id`, [venta.movimientoId]),
-    [{ tipo: 'consumo_venta', cantidad: 3 }, { tipo: 'ajuste_offline', cantidad: 0 }]);
+    [{ tipo: 'consumo_venta', cantidad: 1 }]);
 });
 
 prueba('la reconciliación concurrente recupera un déficit previo y cierra una recuperación omitida', async ({ admin, vista }) => {

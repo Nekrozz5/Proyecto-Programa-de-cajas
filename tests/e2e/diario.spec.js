@@ -4,10 +4,10 @@ const {
 const { escenarios } = require('./helpers/datos-comerciales');
 const { ejecutarConContextoTenant } = require('../../server/repositories/db');
 const { configurarTransporterPrueba } = require('../../server/lib/mailer');
-const { procesarDiario } = require('../../scripts/reporte-diario');
+const { procesarDiario, iniciarProcesadorReporteDiario } = require('../../server/lib/procesador-reporte-diario');
 
 const fechaReporte = '2026-01-01';
-const horaEnvio = Date.parse('2026-01-02T04:01:00Z');
+const horaEnvio = Date.parse('2026-01-02T07:00:00-04:00');
 const rutaConfiguracion = '/admin/configuracion';
 
 test.use({ escenario: 'BR' });
@@ -31,7 +31,7 @@ async function ventaHistorica(cliente, { titular, turno, producto, efectivo, qr 
   `, [venta.id, efectivo, qr]);
 }
 
-test('BR · programa, consulta y recupera una entrega del diario desde el panel', async ({
+test('BR · recibe el diario con el panel cerrado y comprueba su entrega al volver', async ({
   paginaAdmin, poolComercial, consultar,
 }) => {
   const [propietario] = await consultar("SELECT id, tenant_id FROM usuarios WHERE rol = 'propietario'");
@@ -65,7 +65,7 @@ test('BR · programa, consulta y recupera una entrega del diario desde el panel'
   const guardar = panel.getByRole('button', { name: 'Guardar programación', exact: true });
   await expect(panel.getByText('Todavía no se ha generado un reporte para este día.')).toBeVisible();
   await expect(activar).not.toBeChecked();
-  await expect(hora).toHaveValue('00:00');
+  await expect(hora).toHaveValue('07:00');
   await fecha.fill('2025-12-31');
   await consultarResumen.click();
   await expect(panel.getByText(/Día sin actividad comercial/)).toBeVisible();
@@ -120,23 +120,46 @@ test('BR · programa, consulta y recupera una entrega del diario desde el panel'
 
   await activar.press('Space');
   await expect(activar).toBeChecked();
-  await hora.fill('00:01');
   await guardar.press('Enter');
   await expect(panel.getByRole('status')).toHaveText('Programación guardada.');
-  expect(await consultar('SELECT activo, hora FROM programacion_diario')).toEqual([{ activo: true, hora: '00:01' }]);
+  expect(await consultar('SELECT activo, hora FROM programacion_diario')).toEqual([{ activo: true, hora: '07:00' }]);
   expect(await consultar('SELECT version FROM reportes_diarios')).toEqual([]);
+  await admin.goto('about:blank');
 
-  const ciclo = (segundos, { aceptado = true, comprobar = false, fecha: dia } = {}) => (
+  const ciclo = (segundos, { automatico = false, comprobar = false, fecha: dia } = {}) => (
     conBaseComercial('BR', async pool => {
       const tenantId = propietario.tenant_id;
       const tenant = { tenant_id: tenantId, slug: escenarios.BR };
       const mensajes = [];
+      const buzon = [];
       configurarTransporterPrueba({ async sendMail({ to, messageId, text, subject }) {
         mensajes.push({ to, messageId, text, subject });
-        return !aceptado && to === direccionDos ? { rejected: [to] } : { accepted: [to] };
+        if (automatico && to === direccionDos) return { rejected: [to] };
+        buzon.push({ to, messageId, text, subject });
+        return { accepted: [to] };
       } });
       try {
-        const reloj = () => new Date(horaEnvio + segundos * 1000);
+        let instante = horaEnvio + segundos * 1000;
+        const reloj = () => new Date(instante);
+        if (automatico) {
+          let siguiente;
+          iniciarProcesadorReporteDiario({
+            modo: 'interno', reloj, listar: async () => [tenant],
+            programar(fn, ms) {
+              siguiente = { fn, ms };
+              return { unref() {} };
+            },
+          });
+          expect(siguiente.ms).toBe(0);
+          await siguiente.fn();
+          expect(mensajes).toEqual([]);
+          expect(await consultar('SELECT version FROM reportes_diarios')).toEqual([]);
+          expect(siguiente.ms).toBe(60_000);
+          instante += siguiente.ms;
+          await siguiente.fn();
+          expect(siguiente.ms).toBe(300_000);
+          return { mensajes, buzon };
+        }
         const resultado = await ejecutarConContextoTenant({ tenantId, tenant, pool },
           () => procesarDiario({ reloj, comprobar, fecha: dia }));
         return { resultado, mensajes };
@@ -149,11 +172,19 @@ test('BR · programa, consulta y recupera una entrega del diario desde el panel'
   const comprobacion = await ciclo(0, { comprobar: true });
   expect(comprobacion.resultado).toMatchObject({ vencido: true, version: 0, envios: [] });
   expect(comprobacion.mensajes).toEqual([]);
-  const inicial = await ciclo(0, { aceptado: false });
-  expect(inicial.resultado).toMatchObject({ resultado: 'generado', estados: { enviado: 1, fallido: 1 } });
+  const inicial = await ciclo(-60, { automatico: true });
   expect(inicial.mensajes.map(mensaje => mensaje.to)).toEqual([direccionUno, direccionDos]);
+  expect(inicial.buzon).toEqual([inicial.mensajes[0]]);
+  expect(inicial.buzon[0].subject).toContain(fechaReporte);
   expect(inicial.mensajes.every(mensaje => mensaje.text.includes('Total: 30,00 / 0,00 / 30,00'))).toBe(true);
+  await admin.goto(rutaConfiguracion);
+  await admin.getByRole('tab', { name: 'Servidor SMTP y Notificaciones' }).click();
+  await expect(hora).toHaveValue('07:00');
+  await fecha.fill(fechaReporte);
   await consultarResumen.click();
+  await expect(panel.getByRole('heading', { name: `Vista previa del ${fechaReporte}` })).toBeVisible();
+  await expect(panel.getByText(/^Versión 1 · Generada/)).toBeVisible();
+  await expect(total.getByRole('cell')).toHaveText(['Bs 30,00', 'Bs 0,00', 'Bs 30,00']);
   const envios = panel.getByRole('list', { name: 'Envíos por destinatario' });
   const primerBuzon = envios.getByRole('listitem').filter({ hasText: 'Primer buzón' });
   const segundoBuzon = envios.getByRole('listitem').filter({ hasText: 'Segundo buzón' });
@@ -183,7 +214,10 @@ test('BR · programa, consulta y recupera una entrega del diario desde el panel'
   await expect(panel.getByText(/La vista previa difiere/)).toHaveCount(0);
 
   await activar.press('Space');
+  await hora.fill('00:01');
   await guardar.press('Enter');
   await expect(panel.getByRole('status')).toHaveText('Programación guardada.');
+  await expect(hora).toHaveValue('00:01');
+  expect(await consultar('SELECT activo, hora FROM programacion_diario')).toEqual([{ activo: false, hora: '00:01' }]);
   expect((await ciclo(120)).resultado.resultado).toBe('inactivo');
 });

@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { validarCodigoBarras, resolverLectura } = require('../../server/domain/barras');
+const { validarCodigoBarras, codigoBarrasParaGuardar, resolverLectura } = require('../../server/domain/barras');
 
 const simple = Object.freeze({
     id: '7', codigo_barras: '000123', activo: 1, esta_vigente: true, tiene_modificadores: false
@@ -13,6 +13,18 @@ test('solo texto visible exacto, incluidos los ceros iniciales y el límite de l
     for (const valor of [123, null, undefined, false, ['000123'], {}, '', ' 123', '123 ', '1 2',
         '000123\n', '123\r', '12\t3', '12\0', '１２３', '9'.repeat(129)]) {
         assert.throws(() => resolverLectura(valor, [simple]), { status: 400 });
+    }
+});
+
+test('el alta acepta ausencia y la edición distingue omisión, retirada y texto exacto', () => {
+    assert.equal(codigoBarrasParaGuardar(), null);
+    assert.equal(codigoBarrasParaGuardar(''), null);
+    assert.equal(codigoBarrasParaGuardar(undefined, '000123'), '000123');
+    assert.equal(codigoBarrasParaGuardar('', '000123'), null);
+    assert.equal(codigoBarrasParaGuardar(null, '000123'), null);
+    assert.equal(codigoBarrasParaGuardar('!Ab09~', '000123'), '!Ab09~');
+    for (const codigo of [0, false, ' ', 'abc ', '\t', 'á', 'x'.repeat(129)]) {
+        assert.throws(() => codigoBarrasParaGuardar(codigo, '000123'), { status: 400 });
     }
 });
 
@@ -51,4 +63,7 @@ test('sin coincidencia única, activa y vigente no se indica producto ni cantida
     assert.deepEqual(resolverLectura('000123', [baja, simple]), { estado: 'duplicado' });
     assert.deepEqual(resolverLectura('000123', [baja]), { estado: 'inactivo' });
     assert.deepEqual(resolverLectura('000123', [{ ...simple, esta_vigente: false }]), { estado: 'fuera_de_vigencia' });
+    assert.deepEqual(resolverLectura('000123', [{ ...simple, disponible: false }]), { estado: 'no_disponible' });
+    assert.deepEqual(resolverLectura('000123', [{ ...simple, disponible: false, tiene_modificadores: true }]),
+        { estado: 'no_disponible' });
 });

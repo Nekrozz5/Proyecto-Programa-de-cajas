@@ -1,12 +1,15 @@
 const { getQuery, allQuery, runQuery, enTransaccion } = require('./db');
 const { destinatarioGestionAnomalias, emitirAviso } = require('./avisos.repo');
-const { validarVista } = require('../domain/avisos');
+const { exigirContextoTenant } = require('../tenancy/tenant-context');
+const { validarVista, errorAviso } = require('../domain/avisos');
 const {
+    REGLAS_PROPUESTAS, iniciosReglas, siguienteHoraAnomalias,
     PREFIJO_ANOMALIA, HORA_MS, validarPeriodoAnomalias, validarReglasAnomalias, evaluarIndicadores
 } = require('../domain/anomalias');
 
 const LIMITE_CASOS = 50;
 const ESPACIO_BLOQUEO_AVISOS_HORARIOS = 26007;
+const ESPACIO_BLOQUEO_PROGRAMACION = 26008;
 
 // La fecha de anulación de la cabecera coincide con la transición auditada
 // del POS y también permite contar anulaciones históricas previas a la bitácora.
@@ -69,48 +72,140 @@ const INDICADORES = `
            ) AS "casosDescuento"
     FROM ventas`;
 
-// Productor interno. El llamador de servidor aporta las reglas aprobadas
-// para el negocio. El navegador no puede suministrar reglas ni identidades.
+// Tanto el recálculo autorizado como el procesador entran con transacción y
+// contexto de negocio. Solo la primera emisión registra evidencia.
+async function evaluarHora({ periodo, reglas, actorId, origenes, versionReglas }) {
+    const { tenantId } = exigirContextoTenant();
+    const incidencia = `${PREFIJO_ANOMALIA}${periodo.desde}`;
+
+    // En la base operativa solo se serializan recalculaciones de la misma hora.
+    // La primera evidencia se conserva incluso si luego aparecen ventas tardías.
+    await getQuery('SELECT pg_advisory_xact_lock($1::int, $2::int)',
+        [ESPACIO_BLOQUEO_AVISOS_HORARIOS, Date.parse(periodo.desde) / HORA_MS]);
+    const previos = await allQuery(`
+        SELECT origen, id FROM avisos
+        WHERE tenant_id = $1 AND incidencia = $2 AND origen IN ('anulacion', 'descuento')`,
+    [tenantId, incidencia]);
+    const totales = await getQuery(INDICADORES,
+        [tenantId, periodo.desde, periodo.hasta, reglas.descuentoMinimoPuntosBase, LIMITE_CASOS]);
+    const indicadores = evaluarIndicadores(periodo, reglas, totales);
+    const casosPorOrigen = { anulacion: totales.casosAnulacion, descuento: totales.casosDescuento };
+    const avisos = [];
+    for (const origen of origenes ?? Object.keys(indicadores)) {
+        const indicador = indicadores[origen];
+        const previo = previos.find(aviso => aviso.origen === origen);
+        if (previo) {
+            avisos.push({ origen, id: previo.id, creado: false });
+        } else if (indicador.cumple) {
+            const casos = casosPorOrigen[origen];
+            const emitido = await emitirAviso({ origen, incidencia, prioridad: 'media', objetoId: casos[0].movimientoId });
+            if (emitido.creado) {
+                const evidencia = {
+                    ...indicador, casos, casosOmitidos: indicador.valorObservado - casos.length,
+                    ...(actorId === null ? { generacion: 'automatica', versionReglas } : { generacion: 'manual' })
+                };
+                await runQuery(`
+                    INSERT INTO eventos_auditoria (entidad, entidad_id, evento, actor_id, despues)
+                    VALUES ('avisos', $1, 'anomalia_detectada', $2, $3::jsonb)`,
+                [emitido.id, actorId, JSON.stringify(evidencia)]);
+            }
+            avisos.push({ origen, ...emitido });
+        }
+    }
+    return { indicadores, avisos };
+}
+
 async function recalcularAnomalias(usuario, datos, reglasConfiguradas) {
     return enTransaccion(async () => {
-        const { vista, params: [tenantId, actorId] } = await destinatarioGestionAnomalias(usuario);
+        const { vista, params: [, actorId] } = await destinatarioGestionAnomalias(usuario);
         validarVista(datos, vista, ['desde']);
         const periodo = validarPeriodoAnomalias(datos.desde);
         const reglas = validarReglasAnomalias(reglasConfiguradas);
-        const incidencia = `${PREFIJO_ANOMALIA}${periodo.desde}`;
-
-        // En la base operativa solo se serializan recalculaciones de la misma hora.
-        // La primera evidencia se conserva incluso si luego aparecen ventas tardías.
-        await getQuery('SELECT pg_advisory_xact_lock($1::int, $2::int)',
-            [ESPACIO_BLOQUEO_AVISOS_HORARIOS, Date.parse(periodo.desde) / HORA_MS]);
-        const previos = await allQuery(`
-            SELECT origen, id FROM avisos
-            WHERE tenant_id = $1 AND incidencia = $2 AND origen IN ('anulacion', 'descuento')`,
-        [tenantId, incidencia]);
-        const totales = await getQuery(INDICADORES,
-            [tenantId, periodo.desde, periodo.hasta, reglas.descuentoMinimoPuntosBase, LIMITE_CASOS]);
-        const indicadores = evaluarIndicadores(periodo, reglas, totales);
-        const casosPorOrigen = { anulacion: totales.casosAnulacion, descuento: totales.casosDescuento };
-        const avisos = [];
-        for (const [origen, indicador] of Object.entries(indicadores)) {
-            const previo = previos.find(aviso => aviso.origen === origen);
-            if (previo) {
-                avisos.push({ origen, id: previo.id, creado: false });
-            } else if (indicador.cumple) {
-                const casos = casosPorOrigen[origen];
-                const emitido = await emitirAviso({ origen, incidencia, prioridad: 'media', objetoId: casos[0].movimientoId });
-                if (emitido.creado) {
-                    const evidencia = { ...indicador, casos, casosOmitidos: indicador.valorObservado - casos.length };
-                    await runQuery(`
-                        INSERT INTO eventos_auditoria (entidad, entidad_id, evento, actor_id, despues)
-                        VALUES ('avisos', $1, 'anomalia_detectada', $2, $3::jsonb)`,
-                    [emitido.id, actorId, JSON.stringify(evidencia)]);
-                }
-                avisos.push({ origen, ...emitido });
-            }
-        }
-        return { vista, indicadores, avisos };
+        return { vista, ...await evaluarHora({ periodo, reglas, actorId }) };
     });
 }
 
-module.exports = { recalcularAnomalias };
+// La configuración y el avance son dos historiales de un único negocio por base.
+// El índice (entidad, entidad_id, id) permite recuperar solo la última entrada.
+// El avance horario no cambia la versión de las preferencias de la pantalla.
+async function ultimaEntrada(tenantId, entidad) {
+    return getQuery(`
+        SELECT id, despues FROM eventos_auditoria
+        WHERE entidad = $1 AND entidad_id = 1 AND despues->>'tenantId' = $2
+        ORDER BY id DESC LIMIT 1`, [entidad, tenantId]);
+}
+
+async function leerProgramacion(tenantId) {
+    const fila = await ultimaEntrada(tenantId, 'reglas_anomalias');
+    if (!fila) return { version: '0', reglas: REGLAS_PROPUESTAS, inicios: { anulacion: null, descuento: null } };
+    return { version: fila.id, reglas: validarReglasAnomalias(fila.despues.reglas), inicios: fila.despues.inicios };
+}
+
+function presentarConfiguracion(vista, { version, reglas, inicios }) {
+    return {
+        vista, version, reglas,
+        activas: { anulacion: Boolean(inicios.anulacion), descuento: Boolean(inicios.descuento) }
+    };
+}
+
+async function consultarReglasAnomalias(usuario, datos) {
+    return enTransaccion(async () => {
+        const { vista, params: [tenantId] } = await destinatarioGestionAnomalias(usuario);
+        validarVista(datos, vista, []);
+        return presentarConfiguracion(vista, await leerProgramacion(tenantId));
+    });
+}
+
+// La lectura del avance se hace DESPUÉS del bloqueo, también al cambiar las
+// preferencias. Dos procesos no pueden avanzar con el mismo estado anterior.
+async function bloquearProgramacion(tenantId) {
+    await getQuery('SELECT pg_advisory_xact_lock($1::int, hashtext($2))',
+        [ESPACIO_BLOQUEO_PROGRAMACION, tenantId]);
+}
+
+async function guardarReglasAnomalias(usuario, datos, { reloj = Date.now } = {}) {
+    return enTransaccion(async () => {
+        const { vista, params: [tenantId, actorId] } = await destinatarioGestionAnomalias(usuario);
+        validarVista(datos, vista, ['reglas', 'activas', 'version']);
+        const reglas = validarReglasAnomalias(datos.reglas);
+        await bloquearProgramacion(tenantId);
+        const anterior = await leerProgramacion(tenantId);
+        if (datos.version !== anterior.version) {
+            throw errorAviso(409, 'Las reglas cambiaron. Vuelve a consultarlas antes de guardar.');
+        }
+        const inicios = iniciosReglas(datos.activas, anterior.inicios, Number(reloj()));
+        const { lastID: version } = await runQuery(`
+            INSERT INTO eventos_auditoria (entidad, entidad_id, evento, actor_id, despues)
+            VALUES ('reglas_anomalias', 1, 'configuracion_guardada', $1, $2::jsonb) RETURNING id`,
+        [actorId, JSON.stringify({ tenantId, reglas, inicios })]);
+        return presentarConfiguracion(vista, { version, reglas, inicios });
+    });
+}
+
+async function procesarHoraPendiente(ahora) {
+    const { tenantId } = exigirContextoTenant();
+    return enTransaccion(async () => {
+        await runQuery("SET LOCAL statement_timeout = '30s'");
+        await bloquearProgramacion(tenantId);
+        const { version, reglas, inicios } = await leerProgramacion(tenantId);
+        if (!inicios.anulacion && !inicios.descuento) return null;
+        const avance = await ultimaEntrada(tenantId, 'avance_anomalias');
+        const completadas = avance?.despues.completadas ?? {};
+        const siguiente = siguienteHoraAnomalias(inicios, completadas, ahora);
+        if (!siguiente) return null;
+
+        const { avisos } = await evaluarHora({ ...siguiente, reglas, actorId: null, versionReglas: version });
+        for (const origen of siguiente.origenes) completadas[origen] = siguiente.periodo.desde;
+        // Incluso sin avisos, la hora queda terminada. Un fallo revierte también
+        // las emisiones de esta hora y deja intactas las anteriores.
+        await runQuery(`
+            INSERT INTO eventos_auditoria (entidad, entidad_id, evento, actor_id, despues)
+            VALUES ('avance_anomalias', 1, 'hora_completada', NULL, $1::jsonb)`,
+        [JSON.stringify({ tenantId, versionReglas: version, completadas })]);
+        return { creados: avisos.filter(aviso => aviso.creado).length };
+    });
+}
+
+module.exports = {
+    recalcularAnomalias, consultarReglasAnomalias, guardarReglasAnomalias, procesarHoraPendiente
+};

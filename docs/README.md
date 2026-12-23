@@ -35,7 +35,7 @@ operarlo y la evidencia fechada acredita el entorno que se comprobó.
 | Necesidad | Tipo | Documento |
 | --- | --- | --- |
 | Comprobar invariantes de roles, turnos, pagos, stock y fiscalidad | Referencia | [Reglas de negocio del POS](REGLAS_NEGOCIO.md) |
-| Conciliar tickets guardados durante una interrupción | Procedimiento | [Ventas sin conexión](VENTAS_OFFLINE.md) |
+| Actuar ante un corte o una respuesta perdida | Procedimiento | [Conexión del POS en la nube](VENTAS_OFFLINE.md) |
 | Entender el piloto, la oferta propuesta y el tablero del equipo | Explicación | [Modelo de negocio y planes](MODELO_NEGOCIO_Y_PLANES.md) |
 | Consultar el estado y las condiciones de reactivación de capacidades ocultas | Material reservado | [Funciones ocultas y reservadas](FUNCIONES_OCULTAS_Y_RESERVADAS.md) |
 

@@ -1,5 +1,5 @@
 export const estados = {
-    vigente: 'Vigente', gracia: 'En gracia', vencida: 'Vencida',
+    prueba: 'En prueba', vigente: 'Vigente', gracia: 'En gracia', vencida: 'Vencida',
     cancelada: 'Cancelada', programada: 'Programada', sin_registro: 'Sin registro'
 };
 
@@ -14,11 +14,20 @@ export function dia(fecha) {
 export function siguiente({ programado, proximaFecha, estado }) {
     if (!proximaFecha) return 'Sin cambios previstos';
     const causa = programado?.efectivaDesde === proximaFecha ? cambios[programado.tipo] :
-        estado === 'gracia' ? 'Fin de gracia' : 'Vencimiento';
+        estado === 'gracia' ? 'Fin de gracia' : estado === 'prueba' ? 'Fin de prueba' : 'Vencimiento';
     return causa + ' el ' + dia(proximaFecha);
 }
 
-export function aviso({ estado, venceEl, finGracia, programado }) {
+export function esVigenciaDePrueba({ estado, venceEl, finGracia }) {
+    return estado === 'prueba' || (estado === 'vencida' && venceEl != null && finGracia === null);
+}
+
+export function aviso(datos) {
+    const { estado, venceEl, finGracia, programado } = datos;
+    if (esVigenciaDePrueba(datos)) {
+        const corte = estado === 'prueba' ? 'finaliza' : 'terminó';
+        return 'La prueba gratuita ' + corte + ' el ' + dia(venceEl) + ' a las 00:00 de La Paz, sin gracia.';
+    }
     const reactivacion = programado?.tipo === 'reactivar' ? '' : ' Se requiere reactivación.';
     switch (estado) {
         case 'vigente': return 'El periodo actual sigue en curso.';

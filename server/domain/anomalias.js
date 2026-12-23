@@ -2,6 +2,43 @@ const { errorAviso } = require('./avisos');
 
 const PREFIJO_ANOMALIA = 'anomalia:v1:';
 const HORA_MS = 3_600_000;
+const ORIGENES = ['anulacion', 'descuento'];
+const REGLAS_PROPUESTAS = Object.freeze({
+    anulacionesMinimas: 3, descuentoMinimoPuntosBase: 2000, ventasMinimasDescuento: 4
+});
+
+function ultimaHoraCerrada(ahora) {
+    if (!Number.isFinite(ahora)) throw new RangeError('Reloj de avisos inválido.');
+    return new Date((Math.floor(ahora / HORA_MS) - 1) * HORA_MS).toISOString();
+}
+
+// Cada regla conserva su propio inicio al editar los umbrales. Una reactivación
+// omite las horas de la pausa y nunca hace retroceder el avance confirmado.
+function iniciosReglas(activas, anteriores, ahora) {
+    if (!activas || Object.getPrototypeOf(activas) !== Object.prototype ||
+        Object.keys(activas).length !== ORIGENES.length ||
+        ORIGENES.some(origen => !Object.hasOwn(activas, origen) || typeof activas[origen] !== 'boolean')) {
+        throw errorAviso(400, 'Indica qué reglas de avisos quieres activar.');
+    }
+    const ultima = ultimaHoraCerrada(ahora);
+    return Object.fromEntries(ORIGENES.map(origen =>
+        [origen, activas[origen] ? anteriores[origen] ?? ultima : null]));
+}
+
+function siguienteHoraAnomalias(inicios, completadas, ahora) {
+    const limite = Date.parse(ultimaHoraCerrada(ahora));
+    const pendientes = ORIGENES.filter(origen => inicios[origen]).map(origen => {
+        const anterior = completadas[origen];
+        const inicio = Date.parse(inicios[origen]);
+        return { origen, hora: anterior ? Math.max(inicio, Date.parse(anterior) + HORA_MS) : inicio };
+    });
+    const hora = Math.min(...pendientes.map(pendiente => pendiente.hora));
+    if (hora > limite) return null;
+    return {
+        periodo: validarPeriodoAnomalias(new Date(hora).toISOString(), ahora),
+        origenes: pendientes.filter(pendiente => pendiente.hora === hora).map(pendiente => pendiente.origen)
+    };
+}
 
 function validarPeriodoAnomalias(desde, ahora = Date.now()) {
     const inicio = typeof desde === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:00:00\.000Z$/.test(desde)
@@ -56,6 +93,7 @@ function validarMotivoRevision(motivo) {
 }
 
 module.exports = {
+    REGLAS_PROPUESTAS, ultimaHoraCerrada, iniciosReglas, siguienteHoraAnomalias,
     PREFIJO_ANOMALIA, HORA_MS, validarPeriodoAnomalias, validarReglasAnomalias,
     evaluarIndicadores, validarMotivoRevision
 };

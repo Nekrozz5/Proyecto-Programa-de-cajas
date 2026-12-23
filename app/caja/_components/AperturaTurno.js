@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Store, KeyRound, ArrowRight, User } from 'lucide-react';
 import { abrirTurnoAction } from '../../../server/actions/turnos.actions';
-import IndicadorConectividad from './IndicadorConectividad';
+import { bolivianosACentavos } from '../../../lib/dinero';
 import { useCaja } from '../_context/CajaContext';
 
 export default function AperturaTurno({
@@ -30,20 +30,15 @@ export default function AperturaTurno({
         if (typeof onLimpiarAlertas === 'function') onLimpiarAlertas();
 
         if (estaOffline) {
-            onError?.('Sin conexión. La apertura de turno requiere conexión al servidor. Las ventas siguen disponibles.');
-            return;
-        }
-
-        const montoNum = Number(montoInicial);
-        if (isNaN(montoNum) || montoNum < 0) {
-            onError?.('Ingresa un monto inicial en efectivo válido mayor o igual a 0.');
+            onError?.('Sin conexión. La apertura de turno requiere conexión al servidor.');
             return;
         }
 
         try {
+            bolivianosACentavos(montoInicial);
             setAbriendo(true);
             const res = await abrirTurnoAction({
-                montoInicial: montoNum,
+                montoInicial,
                 cajaFisicaId: cajaFisicaSeleccionada ? Number(cajaFisicaSeleccionada) : null
             });
 
@@ -75,7 +70,6 @@ export default function AperturaTurno({
             </CardHeader>
 
             <CardContent className="p-5 pt-4">
-                <IndicadorConectividad />
                 {!puedeAbrirCaja ? (
                     <div className="bg-amber-50 border border-amber-200 text-amber-900 p-4 rounded-xl space-y-2">
                         <div className="flex items-center gap-2 font-bold text-sm">

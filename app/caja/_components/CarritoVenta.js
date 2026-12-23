@@ -42,31 +42,20 @@ function obtenerEstadoVencimiento(fechaStr) {
 function UltimoTicket({ ticket, conectado, cajaId, marcarIntentoOriginal }) {
     const [mostrarVista, setMostrarVista] = useState(false);
     const confirmado = Boolean(ticket.movimientoId);
-    const mostrarImportes = !ticket.local || !confirmado;
-    const referencia = confirmado ? ticket.movimientoId : `offline-${ticket.claveVenta?.slice(0, 8)}`;
-    const cobrado = mostrarImportes && ticket.montoTotal != null
+    const cobrado = ticket.montoTotal != null
         ? `: Cobrado Bs ${Number(ticket.montoTotal).toFixed(2)} (${ticket.metodoPago?.toUpperCase()})`
         : '';
-    const avisoLocal = {
-        con_error: 'Guardada localmente — sincronización en revisión.',
-        sincronizada: 'Guardada localmente — falta identificar el movimiento confirmado. Revisa el historial.',
-        sin_verificar: 'Guardada localmente — confirmación sin verificar.',
-        pendiente: 'Guardada localmente — pendiente de confirmación del servidor.'
-    }[ticket.estadoLocal];
 
     return (
         <div className={`p-3.5 rounded-xl text-xs space-y-1.5 ${confirmado ? 'bg-emerald-50 border border-emerald-200 text-emerald-950' : 'bg-amber-50 border border-amber-200 text-amber-950'}`}>
             <div className="font-semibold flex items-center gap-1.5">
                 {confirmado && <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />}
-                <span>{confirmado || ticket.local ? `Último Ticket #${referencia}${cobrado}` : 'Movimiento sin identificar. Revisa el historial.'}</span>
-                {mostrarImportes && Number(ticket.descuentoTotal) > 0 && (
+                <span>{confirmado ? `Último Ticket #${ticket.movimientoId}${cobrado}` : 'Movimiento sin identificar. Revisa el historial.'}</span>
+                {Number(ticket.descuentoTotal) > 0 && (
                     <span className="text-rose-600 font-bold">(-Bs {Number(ticket.descuentoTotal).toFixed(2)})</span>
                 )}
             </div>
-            {ticket.local && !confirmado && (
-                <p role="status">{avisoLocal ?? avisoLocal.pendiente}</p>
-            )}
-            {mostrarImportes && ticket.metodoPago === 'mixto' && ticket.montoEfectivo != null && ticket.montoQr != null && (
+            {ticket.metodoPago === 'mixto' && ticket.montoEfectivo != null && ticket.montoQr != null && (
                 <div className="text-slate-600 flex items-center gap-2 flex-wrap text-[11px]">
                     <span>Desglose Mixto:</span>
                     <span className="inline-flex items-center gap-1 font-medium text-slate-700 bg-emerald-100/60 px-1.5 py-0.5 rounded">
@@ -80,7 +69,7 @@ function UltimoTicket({ ticket, conectado, cajaId, marcarIntentoOriginal }) {
                     </span>
                 </div>
             )}
-            {mostrarImportes && (ticket.metodoPago === 'efectivo' || ticket.metodoPago === 'mixto') && (
+            {(ticket.metodoPago === 'efectivo' || ticket.metodoPago === 'mixto') && (
                 <div className="flex flex-wrap gap-x-2 text-slate-600">
                     {ticket.recibido != null && <span>Entregó cliente: Bs {Number(ticket.recibido).toFixed(2)}</span>}
                     {ticket.cambio != null && <strong className="text-emerald-700">Cambio entregado: Bs {Number(ticket.cambio).toFixed(2)}</strong>}

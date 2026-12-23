@@ -8,7 +8,7 @@ import { useAdmin } from '../_context/AdminContext';
 import { FILTROS_INICIALES, useAvisos } from '../_lib/avisos';
 import { reconciliarStockDeAvisos } from '../_lib/reposicion';
 import { reconciliarVencimientosDeAvisos } from '../_lib/vencimientos';
-import Anomalias from './Anomalias';
+import Anomalias, { ReglasAnomalias } from './Anomalias';
 
 const fechaBolivia = new Intl.DateTimeFormat('es-BO', {
     dateStyle: 'short', timeStyle: 'short', timeZone: 'America/La_Paz'
@@ -79,12 +79,14 @@ export default function Avisos() {
     const [guardandoAnomalia, setGuardandoAnomalia] = useState(false);
     const [errorAnomalia, setErrorAnomalia] = useState(null);
     const [resultadoAnomalia, setResultadoAnomalia] = useState(null);
+    const [mostrarReglas, setMostrarReglas] = useState(false);
     const cancelarAnomalia = useCallback(() => {
         peticionAnomalia.current?.abort();
         peticionAnomalia.current = null;
         setGuardandoAnomalia(false);
         setErrorAnomalia(null);
         setResultadoAnomalia(null);
+        setMostrarReglas(false);
     }, []);
     const cancelarReconciliacion = useCallback(() => {
         peticionRevision.current?.abort();
@@ -300,12 +302,22 @@ export default function Avisos() {
                             <button type="button" className={boton} aria-disabled={ocupado} onClick={refrescar}>
                                 Actualizar avisos
                             </button>
+                            {puedeResolver && vistaActual && (
+                                <button type="button" className={boton} aria-expanded={mostrarReglas}
+                                    aria-controls={mostrarReglas ? 'reglas-anomalias' : undefined}
+                                    onClick={() => setMostrarReglas(valor => !valor)}>
+                                    Reglas de avisos horarios
+                                </button>
+                            )}
                             {!reconciliando && sinLeer.length > 0 && (
                                 <button type="button" className={boton} aria-disabled={ocupado} onClick={() => leer(sinLeer)}>
                                     Marcar visibles como leídos ({sinLeer.length})
                                 </button>
                             )}
                         </div>
+                        {mostrarReglas && puedeResolver && vistaActual && (
+                            <ReglasAnomalias key={vistaActual} vista={vistaActual} boton={boton} />
+                        )}
                         {!reconciliando && pagina?.avisos.length === 0 && <p className="text-sm text-slate-600">No hay avisos para estos filtros.</p>}
                         {!reconciliando && pagina?.avisos.length > 0 && (
                             <ul aria-label="Avisos" className="space-y-2">

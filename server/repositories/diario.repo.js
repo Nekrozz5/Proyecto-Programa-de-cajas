@@ -84,7 +84,7 @@ async function configuracion(bloquear = false) {
     const { tenantId } = exigirContextoTenant();
     return await getQuery(`
         SELECT activo, hora FROM programacion_diario WHERE tenant_id = $1 ${bloquear ? 'FOR UPDATE' : ''}
-    `, [tenantId]) || { activo: false, hora: '00:00' };
+    `, [tenantId]) || { activo: false, hora: '07:00' };
 }
 
 function ultimaVersion(fecha) {

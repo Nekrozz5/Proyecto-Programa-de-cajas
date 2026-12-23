@@ -8,8 +8,8 @@ const { negocioDeSedes } = require('../fixtures/migrations');
 const { conBasesPostgres, simularPeticionAccion, cabecerasNegocio } = require('../postgres-fixture');
 const { crearTokenSesion, obtenerUsuarioSesion, ejecutarConSesionAction, revocarSesionesAdministrativas } = require('../../server/lib/sesion');
 const { ejecutarAction } = require('../../server/actions/_wrapper');
-const { panelSedesAction, recuperarPendienteAction, resumenSedesAction } = require('../../server/actions/sucursales.actions');
-const { acreditarPendiente } = require('../../server/repositories/ventas.repo');
+const { panelSedesAction, resumenSedesAction } = require('../../server/actions/sucursales.actions');
+const { registrarVentaCompleta } = require('../../server/repositories/ventas.repo');
 const { crearSedeAction, cambiarAccesoSedeAction, desactivarSedeAction, consultarSedeAction } = require('../../server/actions/sucursales.actions');
 const { obtenerCajerosParaLogin, crearUsuario, crearUsuarioConPermiso, borrarUsuarioConPermiso,
     reactivarUsuarioConPermiso } = require('../../server/repositories/auth.repo');
@@ -83,23 +83,19 @@ prueba('18.07 · directorio, alcance administrativo, turno abierto y consolidaci
     assert.equal((await resumenSedesAction({ sedes: [1,2] })).status, 403);
 });
 
-prueba('18.07 · censo, reingreso, revocación y recuperación única con IDs coincidentes', async ({
+prueba('18.07 · reingreso, revocación y cobro en línea con IDs coincidentes', async ({
     pools, plan, a, titular, cajera, peticion
 }) => {
     const b = await negocioDeSedes(pools, plan, 'b', { otro: true });
     const claveVenta = randomUUID();
-    const payload = { claveVenta, cajaId: 1, usuarioId: 2, origen_offline: true, items: [{ productoId: 1, cantidad: 1 }],
+    const payload = { claveVenta, cajaId: 1, usuarioId: 2, items: [{ productoId: 1, cantidad: 1 }],
         metodoPago: 'efectivo', montoEfectivo: 15, montoQr: 0, montoRecibido: 15, cambioEntregado: 0,
         datosEntrega: null, referenciaExterna: null };
-    const ticket = { tenantId: a.tenantId, claveVenta, cajaId: 1, usuarioId: 2,
-        timestamp: new Date().toISOString(), payload };
     await instalarSucursalesEnPool(pools.a, a, { operacion: true });
     await instalarSucursalesEnPool(pools.b, b, { operacion: true });
     peticion('a', cajera);
-    assert.equal((await recuperarPendienteAction(ticket)).status, 403);
+    assert.equal('pendientes' in (await consultarSedeAction()).data, false);
     peticion('a', titular);
-    await local(() => acreditarPendiente({ ...payload, tenantId: a.tenantId, deviceId: 1, apertura: 0,
-        created_at: ticket.timestamp }));
     assert.ok((await crearSedeAction(sur)).ok);
     assert.ok((await cambiarAccesoSedeAction({ sedeId: 2, usuarioId: 2, activo: true })).ok);
     peticion('a', await token(a, 1, 'propietario', { sedeId: 2 }));
@@ -110,35 +106,27 @@ prueba('18.07 · censo, reingreso, revocación y recuperación única con IDs co
     peticion('a', titular);
     await local(() => cerrarCaja(1, 110, 1, 20));
     peticion('a', await enSur());
-    assert.deepEqual((await consultarSedeAction()).data.pendientes, []);
-    assert.equal((await recuperarPendienteAction(ticket)).status, 403);
+    assert.equal('pendientes' in (await consultarSedeAction()).data, false);
     peticion('b', await token(b, 2, 'user', { deviceId: 1 }));
-    assert.deepEqual((await consultarSedeAction()).data.pendientes, []);
-    assert.equal((await recuperarPendienteAction(ticket)).status, 403);
-    assert.equal((await recuperarPendienteAction({ ...ticket, tenantId: b.tenantId })).status, 403);
+    assert.equal('pendientes' in (await consultarSedeAction()).data, false);
     assert.equal((await local(() => obtenerResumenCaja(1))).total_ventas, 70);
     peticion('a', titular);
     const acceso = activo => cambiarAccesoSedeAction({ sedeId: 1, usuarioId: 2, activo });
     assert.ok((await acceso(false)).ok);
     peticion('a', cajera);
-    assert.equal((await recuperarPendienteAction(ticket)).status, 401);
+    assert.equal((await consultarSedeAction()).status, 401);
     peticion('a', titular);
     assert.ok((await acceso(true)).ok);
     await local(() => reabrirCajaConPermiso(1, 1));
     peticion('a', cajera);
-    assert.equal((await recuperarPendienteAction(ticket)).status, 401);
+    assert.equal((await consultarSedeAction()).status, 401);
     peticion('a', await token(a, 2, 'user', { deviceId: 1 }));
-    assert.equal((await consultarSedeAction()).data.pendientes[0].claveVenta, claveVenta);
-    for (const cambios of [{ sedeId: 2 }, { deviceId: 2 }, { apertura: 1 }, { cajaFisicaId: 2 }, { rol: 'admin' },
-        { payload: { ...payload, opcionesExtra: {} } }, { payload: { ...payload, caja_id: 2 } },
-        { payload: { ...payload, montoEfectivo: 30 } }]) {
-        assert.equal((await recuperarPendienteAction({ ...ticket, ...cambios })).status, 403);
-    }
-    const actual = { ...ticket, sedeId: 'unica', rol: 'user', deviceId: 1, apertura: 0, cajaFisicaId: 1 };
-    const [primera, segunda] = await Promise.all([recuperarPendienteAction(ticket), recuperarPendienteAction(actual)]);
-    assert.ok(primera.ok, primera.error);
-    assert.equal(primera.data.claveVenta, claveVenta);
-    assert.deepEqual(primera, segunda);
+    assert.equal('pendientes' in (await consultarSedeAction()).data, false);
+    await assert.rejects(local(() => registrarVentaCompleta({ ...payload, origen_offline: true })), { status: 422 });
+    const cobrar = () => local(() => registrarVentaCompleta({ ...payload, deviceId: 1, apertura: 1 }));
+    const [primera, segunda] = await Promise.all([cobrar(), cobrar()]);
+    assert.equal(primera.claveVenta, claveVenta);
+    assert.equal(primera.movimientoId, segunda.movimientoId);
     assert.equal((await local(() => obtenerResumenCaja(1))).total_ventas, 45);
     peticion('a', titular);
     const resumen = (await resumenSedesAction()).data;
@@ -147,8 +135,8 @@ prueba('18.07 · censo, reingreso, revocación y recuperación única con IDs co
     assert.equal(Number(resumen.existenciasActuales[0].unidades), 7);
     assert.deepEqual((await pools.a.query(`SELECT apertura_origen, apertura_registro, count(p.*)::int AS pagos
         FROM operacion.cobros c JOIN operacion.movimientos_pagos p USING (movimiento_id)
-        WHERE c.movimiento_id=$1 GROUP BY 1,2`, [primera.data.movimientoId])).rows,
-    [{ apertura_origen: 0, apertura_registro: 1, pagos: 1 }]);
+        WHERE c.movimiento_id=$1 GROUP BY 1,2`, [primera.movimientoId])).rows,
+    [{ apertura_origen: 1, apertura_registro: 1, pagos: 1 }]);
 });
 
 prueba('sede única, IDs repetidos, selección ajena, límites de acciones y terminal', async ({

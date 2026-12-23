@@ -233,20 +233,14 @@ async function iniciarServidorE2E() {
     process.send(port);
 }
 
-const escenariosOffline = {
-    L: 'e2e-offline-pestanas',
-    M: 'e2e-offline-respuesta',
-    N: 'e2e-offline-sesion',
-    O: 'e2e-offline-cierre',
-    P: 'e2e-offline-negocio',
-    Q: 'e2e-offline-espera',
-    R: 'e2e-offline-respuesta-tardia',
-};
-
 function prepararPlaywright(args) {
     // El escenario de tickets necesita inicializar otro-negocio desde cero.
-    const negocios = ['cafeteria', 'otro-negocio', 'segunda-cafeteria', ...Object.values(escenarios), ...Object.values(escenariosOffline)];
-    return conBasesPostgres(['control', ...negocios], async (pools, plan) => {
+    const negocios = ['cafeteria', 'otro-negocio', 'segunda-cafeteria', ...Object.values(escenarios)];
+    // Alta e invitaciones necesitan bases vacías fuera del inventario. Cada intento
+    // de invitaciones (inicial y dos reintentos de CI) puede dejar la suya migrada.
+    // El fixture las elimina una vez cerrados Playwright y el servidor Next.
+    const invitaciones = ['invitacion', 'invitacionReintento1', 'invitacionReintento2'];
+    return conBasesPostgres(['control', ...negocios, 'altaVacia', ...invitaciones], async (pools, plan) => {
         process.env.CONTROL_DATABASE_URL = plan.control.url;
         await ejecutarMigracionesControl();
         await ejecutarMigracionesPlataforma();
@@ -295,7 +289,11 @@ function prepararPlaywright(args) {
                 await prepararDatosComerciales(pools[slug]);
             }
         }
-        return conServidorE2E(env, (entorno) => correrPlaywright(entorno, args));
+        return conServidorE2E(env, (entorno) => correrPlaywright({
+            ...entorno,
+            POS_E2E_BASE_ALTA: plan.altaVacia.base,
+            POS_E2E_BASES_INVITACION: JSON.stringify(invitaciones.map(nombre => plan[nombre].base)),
+        }, args));
     }, { max: 1, idleTimeoutMillis: 1000 });
 }
 
@@ -315,5 +313,5 @@ if (require.main === module) {
 }
 
 module.exports = {
-    urlPruebas, conBasesPostgres, contextoOperativo, escenariosOffline, cabecerasNegocio, simularPeticionAccion
+    urlPruebas, conBasesPostgres, contextoOperativo, cabecerasNegocio, simularPeticionAccion
 };

@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { cerrarTurnoAction } from '../../../server/actions/turnos.actions';
-import { contarVentasPendientes } from '../_lib/offline-db';
+import { bolivianosACentavos } from '../../../lib/dinero';
 import { conControlCierre } from '../_lib/espera-db';
 import { useCaja } from '../_context/CajaContext';
 import { Lock, Banknote, QrCode, Smartphone, X } from 'lucide-react';
@@ -22,10 +22,7 @@ export default function ModalArqueoCiego({
     const [observacionesCierre, setObservacionesCierre] = useState('');
     const [guardando, setGuardando] = useState(false);
 
-    const { movimientos, estaOffline, sincronizacion, ventasEnEspera, verificarCierre, turnoVigente } = useCaja();
-    const sinConfirmar = sincronizacion.tickets.some(v =>
-        String(v.cajaId) === String(cajaAbierta?.id) && v.estado !== 'sincronizada'
-    );
+    const { movimientos, estaOffline, ventasEnEspera, verificarCierre, turnoVigente } = useCaja();
 
     const totalAppsDesdeCaja = Number(cajaAbierta?.ventas_apps_total ?? 0) > 0
         ? Number(cajaAbierta.ventas_apps_total)
@@ -50,7 +47,7 @@ export default function ModalArqueoCiego({
         if (typeof onLimpiarAlertas === 'function') onLimpiarAlertas();
 
         if (estaOffline) {
-            onError?.('Sin conexión. El cierre de caja requiere conexión al servidor. Las ventas siguen disponibles.');
+            onError?.('Sin conexión. El cierre de caja requiere conexión al servidor.');
             return;
         }
 
@@ -59,35 +56,20 @@ export default function ModalArqueoCiego({
             return;
         }
 
-        const montoDeclarado = Number(efectivoReal);
-        if (isNaN(montoDeclarado) || montoDeclarado < 0) {
-            onError?.('Ingresa un monto de efectivo físico válido mayor o igual a 0.');
-            return;
-        }
-
-        const qrDeclarado = qrRealCierre !== '' ? Number(qrRealCierre) : null;
-        if (qrDeclarado !== null && (isNaN(qrDeclarado) || qrDeclarado < 0)) {
-            onError?.('El monto QR verificado debe ser un número válido mayor o igual a 0.');
-            return;
-        }
-
         try {
+            bolivianosACentavos(efectivoReal);
+            if (qrRealCierre !== '') bolivianosACentavos(qrRealCierre);
             setGuardando(true);
             const turno = {
                 tenantId: usuarioActual.tenantId, cajaId: Number(cajaAbierta.id),
                 vecesReabierta: cajaAbierta.veces_reabierta
             };
             const res = await conControlCierre(turno, verificarCierre, async () => {
-                // Recontar después de reservar el cierre. Un intento de espera
-                // pudo transferirse a la cola durante la conciliación.
-                if (await contarVentasPendientes(usuarioActual.tenantId, cajaAbierta.id)) {
-                    throw new Error('Hay ventas locales sin confirmar en este turno. Revisa la cola en el POS antes de cerrar.');
-                }
                 if (!turnoVigente()) throw new Error('Cambió la sesión o el turno.');
                 return cerrarTurnoAction({
                     cajaId: cajaAbierta.id,
-                    efectivoReal: montoDeclarado,
-                    qrReal: qrDeclarado,
+                    efectivoReal,
+                    qrReal: qrRealCierre === '' ? null : qrRealCierre,
                     observacionesCierre: observacionesCierre.trim()
                 });
             });
@@ -101,7 +83,7 @@ export default function ModalArqueoCiego({
 
             onCierreExitoso?.({
                 cajaId: res.data?.arqueo?.cajaId || cajaAbierta.id,
-                efectivoDeclarado: montoDeclarado,
+                efectivoDeclarado: res.data.arqueo.efectivoReal,
                 cerradoPor: usuarioActual?.nombre || 'Operador'
             });
 
@@ -120,11 +102,6 @@ export default function ModalArqueoCiego({
                 Una vez cerrada la caja, solo el Administrador podrá volver a abrirla y revisar el cuadre.
             </div>
 
-            {sinConfirmar && (
-                <p role="alert" className="text-sm text-red-700">
-                    Hay ventas locales sin confirmar en este turno. Revisa la cola en el POS antes de cerrar.
-                </p>
-            )}
             {ventasEnEspera.aviso && <p role="alert" className="break-words text-sm text-red-700">{ventasEnEspera.aviso}</p>}
             {ventasEnEspera.borradores.length > 0 && (
                 <p role="alert" className="text-sm text-amber-900">

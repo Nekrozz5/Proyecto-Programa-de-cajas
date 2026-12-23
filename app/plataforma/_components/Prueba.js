@@ -3,8 +3,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { consultarSuscripcionPlataforma, registrarSuscripcionPlataforma, resumenSuscripcionesPlataforma } from '@/server/actions/suscripciones.actions';
 import { boton, campo, ejecutar, enlace, fecha, tarjeta } from '../_lib/plataforma';
-import { cambios, dia, estados as estadosComerciales } from '../_lib/suscripciones';
-import { CondicionesPrueba, DetallePrueba, estadosPrueba } from '../_lib/prueba';
+import { aviso, cambios, dia, esVigenciaDePrueba, estados, siguiente } from '../_lib/suscripciones';
+import { avisoAltaTrasPrueba, CondicionesPrueba, DetallePrueba } from '../_lib/prueba';
 
 const titulos = { conceder_prueba: 'Conceder prueba gratuita', convertir_prueba: 'Convertir a plan' };
 const ruta = id => '?vista=prueba&id=' + id;
@@ -64,7 +64,7 @@ export function ResumenPruebas({ totalTecnico, ...sesion }) {
                 {enPrueba.length ? <ul aria-label="Negocios en prueba" className="divide-y divide-slate-200">
                     {enPrueba.map(n => <li key={n.tenantId} className="flex flex-wrap items-center justify-between gap-2 py-2">
                         <a className={enlace} href={ruta(n.tenantId)}>{n.slug}</a>
-                        <span>Finaliza el {dia(n.proximoVencimiento)} a las 00:00</span>
+                        <span>Finaliza el {dia(n.proximoVencimiento)} a las 00:00 de La Paz</span>
                     </li>)}
                 </ul> : <p>Sin negocios en prueba.</p>}
                 <h3 className="font-bold">Próximos vencimientos ({fechas})</h3>
@@ -78,7 +78,7 @@ export function ResumenPruebas({ totalTecnico, ...sesion }) {
                     <ul aria-label="Listado comercial" className="divide-y divide-slate-200">
                         {listado.map(n => <li key={n.tenantId} className="grid items-center gap-2 py-3 text-sm sm:grid-cols-3">
                             <a className={enlace} href={link(n)}>{n.slug}</a>
-                            <div><strong>{n.estado === 'prueba' ? estadosPrueba.prueba : estadosComerciales[n.estado]}</strong><p>Estado técnico · {n.estadoTecnico}</p></div>
+                            <div><strong>{estados[n.estado]}</strong><p>Estado técnico · {n.estadoTecnico}</p></div>
                             <div>{n.proximoVencimiento && <p>Vence el {dia(n.proximoVencimiento)}</p>}
                                 {n.programado && <p>{cambios[n.programado.tipo]} el {dia(n.programado.efectivaDesde)}</p>}</div>
                         </li>)}
@@ -95,7 +95,7 @@ export function VistaPrueba({ negocio, ...sesion }) {
         <h2 className="text-2xl font-bold">{negocio.nombre} · {negocio.slug}</h2>
         <ConsultaPrueba {...sesion} tenantId={negocio.tenantId}>{(ficha, actualizar) => <>
             <Prueba {...sesion} ficha={ficha} negocio={negocio} actualizar={actualizar} />
-            {ficha.prueba?.estado !== 'prueba' && <a className={enlace} href={'?vista=suscripciones&id=' + negocio.tenantId}>Suscripciones y vencimientos</a>}
+            {ficha.estado !== 'prueba' && <a className={enlace} href={'?vista=suscripciones&id=' + negocio.tenantId}>Suscripciones y vencimientos</a>}
             {ficha.prueba?.conversion && <p>Historial de la suscripción · #1 · Alta desde el {dia(ficha.prueba.conversion.efectivaDesde)}</p>}
         </>}</ConsultaPrueba>
     </div>;
@@ -163,17 +163,24 @@ export default function Prueba({ ficha, negocio, csrf, bloquear, actividad, actu
     }
 
     if (!Object.hasOwn(ficha, 'elegiblePrueba')) return <p role="alert">Pruebas gratuitas no disponibles en este control.</p>;
+    const esPruebaActual = esVigenciaDePrueba(ficha);
     return <section className={tarjeta + ' space-y-3'} aria-labelledby="prueba-gratuita">
         <h3 id="prueba-gratuita" className="text-lg font-bold">Periodos de prueba gratuitos</h3>
         {recuperada && <p role="status">Decisión recuperada del historial del negocio.</p>}
         {ficha.prueba ? <>
+            {!esPruebaActual && <>
+                <h4 className="font-bold">Vigencia comercial · {estados[ficha.estado]}</h4>
+                <p>{aviso(ficha)} {siguiente(ficha)}.</p>
+                <h4 className="font-bold">Historial de la prueba gratuita</h4>
+            </>}
             <DetallePrueba prueba={ficha.prueba} />
             <p>Concedida el {fecha(ficha.prueba.concedidaEn)} (La Paz).</p>
             {ficha.prueba.conversion && <p>Conversión registrada el {fecha(ficha.prueba.conversion.registradaEn)} (La Paz).
                 Revisión de asignación {ficha.prueba.conversion.revisionPlan} · Alta desde el {dia(ficha.prueba.conversion.efectivaDesde)}
                 {' · '}Vencimiento original {dia(ficha.prueba.conversion.venceEl)}.</p>}
         </> : <p>Sin prueba concedida.</p>}
-        <CondicionesPrueba />
+        {(ficha.elegiblePrueba || ficha.estado === 'prueba') && <CondicionesPrueba />}
+        {esPruebaActual && ficha.estado === 'vencida' && <p>La prueba terminó sin gracia. {avisoAltaTrasPrueba(ficha.puedeGestionar)}</p>}
         {!ficha.puedeGestionar ? <p>Consulta de solo lectura.</p> : <>
             {ficha.elegiblePrueba && <form onSubmit={evento => {
                 evento.preventDefault();
@@ -185,7 +192,7 @@ export default function Prueba({ ficha, negocio, csrf, bloquear, actividad, actu
                 </fieldset>
             </form>}
             {!ficha.elegiblePrueba && !ficha.prueba && <p>El negocio no reúne las condiciones para una prueba (activo y sin suscripción previa).</p>}
-            {ficha.prueba?.estado === 'prueba' && <>
+            {ficha.estado === 'prueba' && <>
                 {ficha.convertible ? <>
                     <p>Asignación actual · Revisión {ficha.revisionPlan}. <a className={enlace} href={'?vista=planes&id=' + ficha.tenantId}>Consultar plan asignado</a></p>
                     <button className={boton} disabled={!!previa} onClick={() => preparar('convertir_prueba', {
@@ -193,7 +200,6 @@ export default function Prueba({ ficha, negocio, csrf, bloquear, actividad, actu
                     })}>Revisar conversión</button>
                 </> : <p>Para convertir, el negocio debe estar activo y tener un <a className={enlace} href={'?vista=planes&id=' + ficha.tenantId}>plan asignado</a>.</p>}
             </>}
-            {ficha.prueba?.estado === 'vencida' && <p>La prueba terminó. Si procede, registra un alta ordinaria.</p>}
         </>}
         {previa && ficha.puedeGestionar && <div className="space-y-3 rounded-lg bg-slate-50 p-4">
             <h4 ref={confirmacion} tabIndex={-1} className="font-bold">{titulos[previa.tipo]} · {negocio.slug}</h4>

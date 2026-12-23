@@ -11,6 +11,14 @@ local y el túnel histórico que se instalaba en la computadora del cliente
 quedan retirados del producto. Para acceder al servicio, al cliente le basta
 un navegador.
 
+La prioridad es completar el servicio en la nube. Todos sus planes requieren
+conexión. Si el servidor deja de responder, se pausa la operación y la caja
+no guarda cobros para enviarlos después.
+
+Una futura edición local se plantea como un producto independiente de pago
+único y con menos funciones. Queda fuera del alcance de la versión actual.
+No hay fecha, precio ni lista de funciones definidos para esa edición.
+
 La instalación local de Node.js y PostgreSQL y el archivo `.env.local` se usan
 exclusivamente para desarrollo y pruebas. El equipo puede ejecutar el proyecto
 localmente siguiendo el [inicio rápido del README](../README.md#inicio-rápido-para-desarrollo-local).

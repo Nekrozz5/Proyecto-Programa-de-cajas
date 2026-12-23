@@ -1,5 +1,5 @@
 const { test, expect } = require('@playwright/test');
-const { randomBytes, randomInt } = require('node:crypto');
+const { randomBytes } = require('node:crypto');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { createServer } = require('node:http');
@@ -60,27 +60,27 @@ async function conBuzon(base, fn) {
     }
 }
 
-async function conBaseDelLote(control, fn) {
+async function conBaseDelLote(control, intento, fn) {
     const { rows: [{ nombre }] } = await control.query('SELECT current_database() AS nombre');
     expect(nombre).toMatch(/^pos_f3_[a-f0-9]{20}_0$/);
     const mantenimiento = urlPruebas();
     const url = new URL(mantenimiento);
     url.pathname = '/' + nombre;
     expect(url.href === process.env.CONTROL_DATABASE_URL).toBe(true);
-    const base = nombre.slice(0, -1) + randomInt(100000, 999999);
-    const admin = new Pool({ connectionString: mantenimiento.href, max: 1 });
+
+    const base = JSON.parse(process.env.POS_E2E_BASES_INVITACION)[intento];
+    expect(base).toMatch(/^pos_f3_[a-f0-9]{20}_[1-9]\d*$/);
+    expect(base.startsWith(nombre.slice(0, -1))).toBe(true);
+    expect(base).not.toBe(process.env.POS_E2E_BASE_ALTA);
+    const negocios = Object.values(JSON.parse(process.env.TENANT_DATABASE_URLS_JSON));
+    expect(negocios.some(destino => new URL(destino).pathname === '/' + base)).toBe(false);
+
+    url.pathname = '/' + base;
+    const local = new Pool({ connectionString: url.href, max: 1 });
     try {
-        await admin.query(`CREATE DATABASE ${base} TEMPLATE template0`);
-        url.pathname = '/' + base;
-        const local = new Pool({ connectionString: url.href, max: 1 });
-        try {
-            await fn(local, nombre, base);
-        } finally {
-            await local.end();
-            await admin.query(`DROP DATABASE ${base} WITH (FORCE)`);
-        }
+        await fn(local, nombre, base);
     } finally {
-        await admin.end();
+        await local.end();
     }
 }
 
@@ -95,7 +95,7 @@ async function limpiar(control) {
     });
 }
 
-test('17.03 · entrega privada, visita previa, corte tras canje y vuelta al acceso restringido', async ({ browser }) => {
+test('17.03 · entrega privada, visita previa, corte tras canje y vuelta al acceso restringido', async ({ browser }, info) => {
     test.setTimeout(90000);
     await conPanelSuscripciones(browser, { negocios: [] }, async ({ control, central }) => {
         await ejecutarMigracionesPlataforma({ altas: true });
@@ -103,7 +103,7 @@ test('17.03 · entrega privada, visita previa, corte tras canje y vuelta al acce
             SELECT DISTINCT unnest(permisos || ARRAY['negocios.crear','planes.asignar','planes.leer'])
         ) WHERE titular`);
         try {
-            await conBaseDelLote(control, (local, baseControl, base) => conBuzon(baseControl, async entregas => {
+            await conBaseDelLote(control, info.retry, (local, baseControl, base) => conBuzon(baseControl, async entregas => {
                 await central.goto(panel + '/plataforma?vista=alta');
                 await central.getByLabel('Nombre del negocio').fill('Negocio invitado');
                 await central.getByLabel('Subdominio').fill(slug);
@@ -119,13 +119,16 @@ test('17.03 · entrega privada, visita previa, corte tras canje y vuelta al acce
                 await boton(central, 'Actualizar estado').click();
                 await boton(central, 'Consultar invitación').click();
                 await central.getByLabel('Correo del destinatario').fill(correo);
+                const entrega = central.getByText('Entrega simulada en el buzón privado de pruebas.', { exact: true });
                 await boton(central, 'Emitir invitación').click();
-                await expect(central.getByText('Entrega simulada en el buzón privado de pruebas.')).toBeVisible();
+                await expect(entrega).toBeVisible();
+                await expect(central.getByText('Invitación vigente')).toBeVisible();
                 expect(entregas.length).toBe(1);
                 await boton(central, 'Revocar invitación').click();
                 await expect(central.getByText('Invitación revocada')).toBeVisible();
                 await boton(central, 'Reenviar invitación').click();
                 await expect(central.getByText('Invitación vigente')).toBeVisible();
+                await expect(entrega).toBeVisible();
                 expect(entregas.length).toBe(2);
                 const { enlace, codigo, destinatario } = entregas.at(-1);
                 const hostNegocio = panel.replace('panel.', slug + '.');
@@ -137,15 +140,19 @@ test('17.03 · entrega privada, visita previa, corte tras canje y vuelta al acce
                 try {
                     expect((await consultar(propietario, 'HEAD', enlace)).status()).toBe(200);
                     await propietario.goto(enlace);
-                    await expect(propietario.getByRole('heading', { name: 'Canjear invitación' })).toBeVisible();
+                    // Durante la navegación puede coexistir una copia oculta del formulario.
+                    const formulario = propietario.getByRole('main').locator('form:visible');
+                    const invitado = propietario.getByLabel('Correo invitado', { exact: true }).filter({ visible: true });
+                    await expect(formulario.getByRole('heading', { name: 'Canjear invitación' })).toBeVisible();
                     expect((await local.query('SELECT FROM cupos_operaciones')).rowCount).toBe(0);
                     expect((await consultar(propietario, 'GET', panel.replace('panel.', 'cafeteria.') + '/activar')).status()).toBe(404);
                     expect((await consultar(propietario, 'GET', panel + '/activar')).status()).toBe(404);
-                    await propietario.getByLabel('Correo invitado').fill(correo);
-                    await propietario.getByLabel('Código privado').fill(codigo);
-                    await propietario.getByLabel('Nueva contraseña').fill(clave);
-                    await propietario.getByLabel('Repite la contraseña').fill(clave);
-                    await propietario.getByLabel('Confirmo que quiero crear la cuenta de propietario').check();
+                    await expect(invitado).toHaveCount(1);
+                    await invitado.fill(correo);
+                    await formulario.getByLabel('Código privado').fill(codigo);
+                    await formulario.getByLabel('Nueva contraseña').fill(clave);
+                    await formulario.getByLabel('Repite la contraseña').fill(clave);
+                    await formulario.getByLabel('Confirmo que quiero crear la cuenta de propietario').check();
                     let confirmarCorte;
                     const cortada = new Promise(resolve => { confirmarCorte = resolve; });
                     await propietario.route(enlace, async route => {
@@ -161,15 +168,17 @@ test('17.03 · entrega privada, visita previa, corte tras canje y vuelta al acce
                             confirmarCorte(estado);
                         }
                     });
-                    await boton(propietario, 'Confirmar canje').click();
+                    await boton(formulario, 'Confirmar canje').click();
                     expect([200, 303]).toContain(await cortada);
                     await propietario.unroute(enlace);
                     expect((await local.query('SELECT FROM cupos_operaciones')).rowCount).toBe(1);
                     await propietario.goto(enlace);
-                    await propietario.getByLabel('Correo de la cuenta').fill(correo);
-                    await propietario.getByLabel('Contraseña', { exact: true }).fill(clave);
-                    await boton(propietario, 'Entrar a la configuración').click();
-                    await expect(propietario.getByText('Acceso de configuración confirmado')).toBeVisible();
+                    await expect(formulario.getByRole('heading', { name: 'Volver a la configuración' })).toBeVisible();
+                    await expect(invitado).toHaveCount(0);
+                    await formulario.getByLabel('Correo de la cuenta').fill(correo);
+                    await formulario.getByLabel('Contraseña', { exact: true }).fill(clave);
+                    await boton(formulario, 'Entrar a la configuración').click();
+                    await expect(propietario.getByRole('main').getByText('Acceso de configuración confirmado', { exact: true })).toBeVisible();
                     const cookies = await propietario.context().cookies(enlace);
                     expect(cookies.map(({ name, path, httpOnly }) => ({ name, path, httpOnly }))).toEqual([
                         { name: 'admicash_incorporacion', path: '/activar', httpOnly: true }

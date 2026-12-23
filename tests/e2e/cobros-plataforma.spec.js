@@ -7,7 +7,7 @@ const bcrypt = require('bcryptjs');
 const { ejecutarMigracionesPlataforma } = require('../../database/migraciones-control');
 const { cifrarFactor } = require('../../server/lib/sesion-plataforma');
 const { apiNavegador } = require('./helpers/ciclo-comercial');
-const { panel, ingresarPlataforma } = require('./helpers/plataforma');
+const { panel, ingresarPlataforma, esperarAccion } = require('./helpers/plataforma');
 
 test.use({ trace: 'off', screenshot: 'off', video: 'off', actionTimeout: 15_000 });
 
@@ -65,6 +65,9 @@ async function retirarDatos(control, ids, actor, tarifaId, asignacionId) {
     try {
         await cliente.query('BEGIN');
         if (actor) {
+            // El ingreso bloquea esta fila hasta confirmar su sesión. Esperarlo
+            // antes de enumerar y retirar los datos del actor de prueba.
+            await cliente.query('SELECT id FROM plataforma_identidad WHERE id = $1 FOR UPDATE', [actor.id]);
             await cliente.query('ALTER TABLE plataforma_cobros DISABLE TRIGGER plataforma_cobros_inmutables');
             await cliente.query('DELETE FROM plataforma_cobros WHERE actor = $1 AND tenant_id = ANY($2::uuid[])', [actor.id, ids]);
             await cliente.query('ALTER TABLE plataforma_cobros ENABLE TRIGGER plataforma_cobros_inmutables');
@@ -191,7 +194,7 @@ test('PLAN-005 · concilia cobros del titular, verifica la sesión reciente y se
             const ahora = Date.now();
             if (titular.paso === Math.floor(ahora / 30000) || ahora % 30000 > 26000) await esperar(30100 - ahora % 30000);
             await codigo.fill(generateSync({ secret: titular.semilla }));
-            await boton(page, 'Verificar código').press('Enter');
+            await esperarAccion(page, () => boton(page, 'Verificar código').press('Enter'));
             await expect(boton(page, 'Reintentar el mismo movimiento')).toBeVisible();
             await boton(page, 'Reintentar el mismo movimiento').press('Enter');
             await expect(historial(page)).toContainText('REC-2');
@@ -217,7 +220,7 @@ test('PLAN-005 · concilia cobros del titular, verifica la sesión reciente y se
             await aLaVista(page);
             await page.getByRole('combobox', { name: 'Negocio', exact: true }).selectOption(a);
             await page.getByRole('combobox', { name: 'Moneda', exact: true }).selectOption('BOB');
-            await page.getByLabel('Periodo', { exact: true }).fill('2024-03');
+            await page.getByRole('main').getByLabel('Periodo', { exact: true }).fill('2024-03');
             await boton(page, 'Filtrar cobros').click();
             await expect(moneda(page, 'USD')).toHaveCount(0);
             await expect(monto(moneda(page, 'BOB'), 'Recibido neto')).toHaveText('60,00 BOB');

@@ -1,15 +1,19 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
 const { randomUUID, randomBytes, generateKeyPairSync } = require('node:crypto');
 const { setTimeout: esperar } = require('node:timers/promises');
 const { conBasesPostgres, cabecerasNegocio, simularPeticionAccion } = require('../postgres-fixture');
 const { ejecutarMigracionesControl, ejecutarMigracionesPlataforma } = require('../../database/migraciones-control');
 const { ejecutarMigracionesEnPool } = require('../../database/migraciones-tenant');
 const { crearTenant } = require('../../server/tenancy/tenant-registry');
-const { ejecutarConContextoTenant } = require('../../server/repositories/db');
-const { crearTokenSesion } = require('../../server/lib/sesion');
+const { ejecutarConContextoTenant, enTransaccion } = require('../../server/repositories/db');
+const { crearTokenSesion, obtenerUsuarioSesion, ejecutarConSesionAction, verificarTokenSesion } = require('../../server/lib/sesion');
+const { abrirCaja, obtenerCajaAbierta } = require('../../server/repositories/cajas.repo');
+const { prepararDatosComerciales, consultarEstadoComercial } = require('../e2e/helpers/datos-comerciales');
 const {
-    crearUsuario, crearUsuarioEnTenant, crearUsuarioConPermiso, borrarUsuarioConPermiso, reactivarUsuarioConPermiso
+    crearUsuario, crearUsuarioEnTenant, crearUsuarioConPermiso, borrarUsuarioConPermiso, reactivarUsuarioConPermiso,
+    verificarUsuarioEnTenant
 } = require('../../server/repositories/auth.repo');
 const { emparejarDispositivo, revocarDispositivo } = require('../../server/repositories/dispositivos.repo');
 const { crearDesafioEmparejamiento, confirmarEmparejamiento } = require('../../server/tenancy/device-auth');
@@ -22,6 +26,8 @@ const { POST } = require('../../app/api/auth/device/route.js');
 
 const opciones = { timeout: 60000, skip: !process.env.POSTGRES_TEST_URL };
 const clave = 'A1' + randomBytes(18).toString('hex');
+// El emisor mantiene el secreto en memoria durante todo el proceso de prueba.
+const secretoSesion = randomBytes(32).toString('hex');
 const pin = '4826';
 
 function terminal(nombre, codigo) {
@@ -37,7 +43,7 @@ function laboratorio(t, ejecutar) {
     return conBasesPostgres(['control', 'uno', 'dos'], async ({ control, uno, dos }, bases) => {
         process.env.CONTROL_DATABASE_URL = bases.control.url;
         process.env.TENANT_DATABASE_URLS_JSON = JSON.stringify({ uno: bases.uno.url, dos: bases.dos.url });
-        process.env.SESSION_SECRET = randomBytes(32).toString('hex');
+        process.env.SESSION_SECRET = secretoSesion;
         await ejecutarMigracionesControl();
         await ejecutarMigracionesPlataforma({ suscripciones: true });
 
@@ -191,6 +197,10 @@ test('baja, dos reactivaciones en competencia y reintento tras otra baja respeta
         assert.deepEqual(intentos.map(x => x.status).sort(), ['fulfilled', 'rejected']);
         const i = intentos.findIndex(x => x.status === 'fulfilled');
         assert.equal(intentos[1 - i].reason.status, 409);
+        const recibos = () => a.pool.query(`SELECT usuario_id, operacion_id FROM cupos_operaciones
+            WHERE tenant_id = $1 AND tipo = 'reactivacion'`, [a.tenantId]).then(r => r.rows);
+        const unico = [{ usuario_id: ids[i], operacion_id: operaciones[i].operacionId }];
+        assert.deepEqual(await recibos(), unico);
         assert.equal(await reactivar(operaciones[i]), ids[i]);
         assert.equal(await reactivar({ usuarioId: ids[i] }), ids[i]);
         assert.equal((await a.local(consultarCuposLocales)).usuarios.usados, 3);
@@ -206,13 +216,111 @@ test('baja, dos reactivaciones en competencia y reintento tras otra baja respeta
         assert.deepEqual(respuesta.data, { usuarioId: ids[i] });
         await a.local(() => borrarUsuarioConPermiso(admin, ids[i]));
         assert.equal(await reactivar(operaciones[i]), ids[i]);
+        assert.deepEqual(await recibos(), unico);
         assert.equal((await a.local(consultarCuposLocales)).usuarios.usados, 2);
         assert.equal((await a.pool.query("SELECT * FROM eventos_auditoria WHERE evento = 'reactivacion_usuario'")).rowCount, 1);
         assert.equal((await b.local(consultarCuposLocales)).usuarios.usados, 2);
         await assert.rejects(a.local(() => reactivarUsuarioConPermiso(admin, a.titular)), /Permiso denegado/);
         await a.local(() => borrarUsuarioConPermiso(a.titular, admin));
+        assert.equal(await verificarTokenSesion(cookie), null);
         await a.local(() => reactivarUsuarioConPermiso(a.titular, admin, randomUUID()));
         assert.equal((await consultarCuposLocalesAction()).status, 401);
+        assert.equal(await verificarTokenSesion(cookie), null);
+    }));
+
+test('AUTH-001 · reactivar en el mismo segundo exige otro ingreso sin cambiar el turno ni el otro negocio', opciones,
+    t => laboratorio(t, async ({ a, b, sesion }) => {
+        async function preparar(negocio) {
+            await prepararDatosComerciales(negocio.pool);
+            const id = await negocio.alta('Operador');
+            const pos = await negocio.canjear(terminal('Caja', (await negocio.desafio()).codigo));
+            const turno = await negocio.local(() => abrirCaja(id, 100));
+            return { id, deviceId: pos.dispositivo.id, turno };
+        }
+        const { id, deviceId, turno } = await preparar(a);
+        assert.deepEqual(await preparar(b), { id, deviceId, turno });
+        const companero = await a.alta('Segundo');
+        const estado = negocio => consultarEstadoComercial(async sql => (await negocio.pool.query(sql)).rows);
+        const inicialB = await estado(b);
+        const plazas = await a.local(consultarCuposLocales);
+        const baja = () => a.local(() => borrarUsuarioConPermiso(a.titular, id));
+        const operacion = randomUUID();
+        const reactivar = () => a.local(() => reactivarUsuarioConPermiso(a.titular, id, operacion));
+        function verificarEnOtroProceso(credenciales, esperadas) {
+            const proceso = spawnSync(process.execPath, ['-e', `
+                const { verificarTokenSesion } = require('./server/lib/sesion');
+                const { cerrarPoolsPostgres } = require('./database/postgres');
+                const entradas = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+                Promise.all(entradas.map(verificarTokenSesion))
+                    .then(filas => process.stdout.write(JSON.stringify(filas.map(Boolean))))
+                    .finally(cerrarPoolsPostgres);
+            `], {
+                input: JSON.stringify(credenciales), encoding: 'utf8', timeout: 15_000,
+                env: {
+                    NODE_ENV: 'test', SESSION_SECRET: secretoSesion,
+                    CONTROL_DATABASE_URL: process.env.CONTROL_DATABASE_URL,
+                    TENANT_DATABASE_URLS_JSON: process.env.TENANT_DATABASE_URLS_JSON,
+                    PG_SSL: process.env.PG_SSL, PG_SSL_CA: process.env.PG_SSL_CA
+                }
+            });
+            assert.equal(proceso.status, 0);
+            assert.deepEqual(JSON.parse(proceso.stdout), esperadas);
+        }
+        async function acceso(slug, credencial) {
+            const usuario = await obtenerUsuarioSesion({ method: 'GET', headers: cabecerasNegocio(slug, credencial) });
+            sesion(slug, credencial);
+            const accion = await ejecutarConSesionAction(['user'], actor => obtenerCajaAbierta(actor.id))
+                .then(caja => caja.id, error => error.status);
+            return [usuario?.id ?? null, accion];
+        }
+
+        const ingreso = await verificarUsuarioEnTenant(a.pool, a.tenantId, 'Operador', pin);
+        t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+        const anterior = await a.token(id, 'user', deviceId);
+        const otra = await b.token(id, 'user', deviceId);
+        const compartida = await a.token(companero, 'user', deviceId);
+        const inicio = await verificarTokenSesion(anterior);
+        const permitido = [id, turno];
+        assert.deepEqual(await acceso('uno', anterior), permitido);
+        assert.deepEqual(await acceso('dos', otra), permitido);
+        assert.deepEqual(await acceso('dos', anterior), [null, 401]);
+        verificarEnOtroProceso([anterior, otra], [true, true]);
+        await baja();
+        assert.deepEqual(await acceso('uno', anterior), [null, 401]);
+        await assert.rejects(a.local(() => enTransaccion(async () => {
+            await reactivarUsuarioConPermiso(a.titular, id, operacion);
+            throw new Error('Revertir reactivación');
+        })), /Revertir reactivación/);
+        assert.deepEqual(await acceso('uno', anterior), [null, 401]);
+        await reactivar();
+        assert.deepEqual(await acceso('uno', anterior), [null, 401]);
+        await assert.rejects(crearTokenSesion({ ...ingreso, deviceId }), { status: 401 });
+        const nueva = await a.token(id, 'user', deviceId);
+        verificarEnOtroProceso([anterior, nueva, compartida, otra], [false, true, true, true]);
+        const vigente = await verificarTokenSesion(nueva);
+        assert.equal(vigente.revisionCajero, 1);
+        assert.equal(vigente.iat, inicio.iat);
+        assert.deepEqual(await acceso('uno', nueva), permitido);
+        assert.equal(await reactivar(), id);
+        await assert.rejects(a.local(() => reactivarUsuarioConPermiso(a.titular, id, randomUUID())), { status: 409 });
+        assert.deepEqual(await acceso('uno', nueva), permitido);
+        await assert.rejects(a.local(() => enTransaccion(async () => {
+            await borrarUsuarioConPermiso(a.titular, id);
+            throw new Error('Revertir baja');
+        })), /Revertir baja/);
+        assert.deepEqual(await acceso('uno', nueva), permitido);
+        assert.deepEqual(await a.local(consultarCuposLocales), plazas);
+        await baja();
+        await a.local(() => reactivarUsuarioConPermiso(a.titular, id, randomUUID()));
+        assert.deepEqual(await acceso('uno', anterior), [null, 401]);
+        assert.deepEqual(await acceso('uno', nueva), [null, 401]);
+        const ultima = await a.token(id, 'user', deviceId);
+        assert.deepEqual(await acceso('uno', ultima), permitido);
+        await a.local(() => revocarDispositivo({ administradorId: a.titular, dispositivoId: deviceId }));
+        assert.deepEqual(await acceso('uno', ultima), [null, 401]);
+        assert.equal(await verificarTokenSesion(ultima), null);
+        assert.deepEqual(await acceso('dos', otra), permitido);
+        assert.deepEqual(await estado(b), inicialB);
     }));
 
 test('sesión local, aislamiento por host y control de intentos en la ruta de canje', opciones,

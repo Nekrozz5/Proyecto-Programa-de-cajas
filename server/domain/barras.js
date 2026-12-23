@@ -6,6 +6,12 @@ function validarCodigoBarras(codigo) {
     return codigo;
 }
 
+function codigoBarrasParaGuardar(codigo, anterior = null) {
+    if (codigo === undefined) return anterior;
+    if (codigo === null || codigo === '') return null;
+    return validarCodigoBarras(codigo);
+}
+
 // Las coincidencias proceden del catálogo del negocio autenticado, incluidas las bajas.
 function resolverLectura(codigo, coincidencias) {
     validarCodigoBarras(codigo);
@@ -17,6 +23,7 @@ function resolverLectura(codigo, coincidencias) {
     const producto = exactas[0];
     if (producto.activo !== 1) return { estado: 'inactivo' };
     if (producto.esta_vigente === false) return { estado: 'fuera_de_vigencia' };
+    if (producto.disponible === false) return { estado: 'no_disponible' };
     if (producto.id == null || producto.esta_vigente !== true || typeof producto.tiene_modificadores !== 'boolean') {
         return { estado: 'sin_catalogo' };
     }
@@ -28,4 +35,4 @@ function resolverLectura(codigo, coincidencias) {
     };
 }
 
-module.exports = { validarCodigoBarras, resolverLectura };
+module.exports = { validarCodigoBarras, codigoBarrasParaGuardar, resolverLectura };

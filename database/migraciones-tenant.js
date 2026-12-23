@@ -1646,6 +1646,16 @@ const migraciones = [
             CREATE TRIGGER costos_servicios_inmutables BEFORE UPDATE OR DELETE OR TRUNCATE ON costos_servicios
                 FOR EACH STATEMENT EXECUTE FUNCTION proteger_eventos_auditoria();
         `
+    },
+    {
+        version: 30,
+        sql: `
+            ALTER TABLE productos ADD COLUMN codigo_barras TEXT COLLATE "C"
+                CONSTRAINT productos_codigo_barras_ck CHECK (codigo_barras ~ '^[!-~]{1,128}$');
+            -- La baja lógica también reserva el código en esta base.
+            CREATE UNIQUE INDEX productos_codigo_barras_uq ON productos (codigo_barras)
+                WHERE codigo_barras IS NOT NULL;
+        `
     }
 ];
 
@@ -2171,7 +2181,7 @@ module.exports = {
 // Solo los fixtures pueden iniciar un historial parcial. El CLI siempre aplica la secuencia completa.
 if (require.main !== module && process.env.NODE_ENV !== 'production' && process.env.POSTGRES_TEST_URL) {
     module.exports.crearEsquemaDePrueba = async (pool, version) => {
-        if (![7, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28].includes(version)) throw new Error('Versión de prueba no admitida.');
+        if (![7, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29].includes(version)) throw new Error('Versión de prueba no admitida.');
         const { rows: [destino] } = await pool.query(`
             SELECT current_database() AS base,
                    EXISTS (SELECT 1 FROM pg_tables WHERE schemaname = 'public') AS tiene_tablas

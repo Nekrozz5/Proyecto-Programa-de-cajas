@@ -186,11 +186,20 @@ test('Tickets internos · lectura autorizada en dos negocios', { timeout: 60_000
             });
         });
 
-        await t.test('OFF-002 · QR y recuperación solo como copia', { skip: 'Ventas offline en desarrollo' }, async () => {
+        await t.test('Histórico · QR anterior al retiro del modo local, solo como copia', async () => {
             const fecha = '2026-01-01T16:00:00.000Z';
-            const qr = await b.ejecutar(() => b.cobrar({
-                metodoPago: 'qr', origen_offline: true, claveVenta: randomUUID(), created_at: fecha
-            }));
+            const qr = await b.ejecutar(async () => {
+                const { lastID } = await runQuery(`
+                    INSERT INTO movimientos (caja_id, usuario_id, tipo, subtotal_bruto, monto, metodo_pago,
+                        monto_qr, origen_offline, fecha_hora, sincronizado_en, clave_venta)
+                    VALUES ($1, $2, 'ingreso', 45.87, 45.87, 'qr', 45.87, true, $3, NOW(), $4) RETURNING id
+                `, [b.cajaId, b.usuarios.user, fecha, randomUUID()]);
+                await runQuery(`INSERT INTO detalle_movimientos
+                    (movimiento_id, producto_id, cantidad, precio_unitario, costo_unitario, subtotal)
+                    VALUES ($1,$2,1,45.87,0,45.87)`, [lastID, b.productoId]);
+                await runQuery("INSERT INTO movimientos_pagos (movimiento_id, metodo_pago, monto) VALUES ($1, 'qr', 45.87)", [lastID]);
+                return { movimientoId: lastID };
+            });
             await sinCambios([b], async () => {
                 await denegado(b.tokens.user, qr.movimientoId, 404, 'original', 'dos');
                 const copia = (await leer(b.tokens.user, qr.movimientoId, undefined, 'dos')).data;
