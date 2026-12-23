@@ -98,6 +98,20 @@ En producción, la cookie de sesión usa `Secure` cuando la conexión se identif
 
 En producción, `instrumentation.js` comprueba la configuración de arranque mediante `server/lib/secretos.js`. Exige `SESSION_SECRET` de al menos 32 caracteres y valida `DEVELOPER_PASSWORD` si la variable heredada está presente.
 
+### Sesiones tras una recuperación
+
+Cada sesión del POS lleva una huella firmada de la base, la relación de usuarios
+y la generación de acceso del negocio. El servidor comprueba el registro activo
+incluso si el proceso ya tiene una conexión abierta. La incorporación previa al
+alta tiene alcance separado y comprueba la identidad física de su base y usuarios.
+Las cookies anteriores a esta versión requieren nuevo ingreso una vez. Las
+recuperaciones autorizadas posteriores cambian solo la generación del negocio
+afectado. La pantalla de caja ignora cookies inválidas y permite volver a entrar.
+
+Antes de activar esta versión, sigue el [procedimiento de recuperación](RESPALDOS_S3.md#autorización-de-una-base-recuperada).
+Una restauración de datos sobre las mismas tablas o un retroceso físico de
+todo el clúster puede conservar las identidades. Mantén esos destinos aislados.
+
 ### Límites de inicio de sesión
 
 `server/repositories/auth.repo.js` guarda los fallos de credenciales en `login_intentos` de la base operativa del negocio.

@@ -114,6 +114,32 @@ done
 npm run test:e2e -- --retries=0
 ```
 
+### Reapertura desde una copia
+
+En el clúster desechable, usa clientes `pg_dump` y `pg_restore` de la
+misma versión principal que el servidor. Para cubrir todas las pruebas de
+restauración usa un socket privado en `POSTGRES_TEST_URL`. Las pruebas de
+integración que lo requieren indican una omisión si el destino usa TCP.
+
+```bash
+NODE_ENV=test node --test --test-concurrency=1 tests/integration/postgres-restore.test.js
+npm run test:e2e -- --retries=0 recuperacion-pos.spec.js
+```
+
+El primer comando verifica el control, los dos negocios y los cortes antes y
+después de actualizar v29 a v30 con S3 simulado. Comprueba el rechazo de
+sesiones y accesos en una copia previa a las bajas, el turno del otro negocio,
+las diferencias de stock, secuencias y operaciones posteriores al diagnóstico.
+El segundo recupera un dump local en una base nueva del mismo lote. La aplicación
+ya está arrancada y solo recibe la conexión del destino para ese negocio.
+El ingreso debe devolver 503 sin entregar cookie. Un cambio de precio confirmado
+en otra conexión entre la instantánea y `pg_dump` debe bloquear la autorización.
+Tras conciliar el precio, el ensayo comprueba el selector con cookie inválida.
+En Chromium el cajero debe ingresar, cobrar el precio vigente y descontar una
+unidad solo en la copia. El evento `reapertura_pos` informa los milisegundos de
+recuperación funcional y antigüedad del corte. Consulta los
+[objetivos de recuperación](RESPALDOS_S3.md#aceptación-por-negocio).
+
 ### Interrupciones de conexión
 
 Usa la copia aislada descrita arriba. El servidor y las bases se preparan con datos de prueba. Los recorridos interrumpen la conexión de Chromium y simulan una respuesta perdida.

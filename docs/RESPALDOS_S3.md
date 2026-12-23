@@ -1,9 +1,9 @@
 # Respaldos PostgreSQL en S3
 
 El respaldo lógico es una capacidad general del POS: cada negocio tiene su
-propia base y su propio dump. `cafeteria` y `verificacion-rds` son los nombres
-usados en las pruebas de AWS dev; las restricciones de la tarea de restauración
-de este entorno no limitan el esquema ni las funciones de otros negocios.
+propia base y su propio dump. El ensayo de AWS dev distingue la pareja actual
+(`cafeteria` y `tresaromas`) y la histórica (`cafeteria` y `verificacion-rds`).
+El restaurador limita los destinos de ensayo a esas parejas.
 
 El bucket de dev es `programa-cajas-dev-tenant-backups-195920580707` en `us-east-2`.
 El stack `ProgramaCajasBackupDev` declara Block Public Access, propiedad del
@@ -50,19 +50,32 @@ bash deploy/aws-dev.sh backup-storage deploy
 bash deploy/aws-dev.sh backup-storage status
 ```
 
-Las tareas puntuales usan la imagen de ECR, las subredes y el security group
+Las tareas puntuales usan imágenes de ECR, las subredes y el security group
 de la aplicación para acceder al RDS privado. El servicio web no requiere
 permisos sobre S3. La tarea de respaldo tiene `s3:PutObject` solo para las
-claves de dumps y exige SSE-S3. La tarea de restauración tiene
-`s3:GetObjectVersion` solo sobre los dumps de `cafeteria`. Una identidad
+claves de dumps y exige SSE-S3. La tarea de restauración necesita
+`s3:GetObjectVersion` para el prefijo exacto del negocio elegido. Una identidad
 operadora necesita `s3:ListBucketVersions` para elegir una versión manualmente
 y los permisos de ECS para lanzar y supervisar las tareas.
 
-La tarea de restauración lee el registro con `CONTROL_DATABASE_URL` y comprueba
-el segundo tenant con la conexión de aplicación de `verificacion-rds`. El
-permiso de Secrets Manager de esa tarea se limita al secreto de ese tenant
-(`programa-cajas/dev/tenants/verificacion-rds` en dev). Si el nombre cambia,
-exporta `RESTORE_PROBE_SECRET_NAME` con el nombre nuevo al desplegar ECS.
+La tarea de restauración lee el registro con `CONTROL_DATABASE_URL` y necesita
+acceso a la conexión de aplicación del otro negocio para comprobar que responde.
+Resuelve el secreto desde la referencia del registro. Su nombre puede diferir
+del slug. Verifica cada dirección por separado.
+
+**AWS dev, 23 de diciembre de 2026.** La revisión 18 de recuperación usa
+[una imagen dedicada](AWS-DEV.md#imagen-y-permisos-del-ensayo-de-recuperación)
+que admite v9, v10, v29 y v30. Con la pareja actual, las únicas referencias
+de sonda permitidas bajo el prefijo de negocios son `cafeteria-local-20261216`
+y `tresaromas`, con la versión vigente. Los prefijos de objetos siguen los
+slugs `cafeteria` y `tresaromas`. La política excluye el secreto del propietario.
+Verifica que las referencias sigan coincidiendo con el registro antes de
+repetir la prueba. Si cambian, actualiza el mapeo en CDK y valida su política
+con `aws:RequestedRegion=us-east-2` antes del despliegue autorizado.
+
+Se canceló la eliminación de `restore-admin` después de verificar el rol
+dedicado de PostgreSQL. Mantén disponible el secreto mientras esta tarea lo
+necesite. El servicio web sigue con su propia imagen y sus permisos.
 
 Para crear y eliminar la base temporal, el ejecutor requiere una URL de
 mantenimiento dirigida a `postgres` en el RDS de dev, en el campo
@@ -104,11 +117,30 @@ el script registra el error por slug y continúa con las demás. Comprueba que
 cada negocio incluido tenga un resultado `ok`. ECS devuelve un código distinto
 de cero si hay algún fallo o si el inventario está vacío.
 
-Cada ejecución comparte un identificador UTC con UUID. Las claves tienen la
-forma `<slug>/caja-backup-<slug>-<ejecución>.dump`. Se usa `pg_dump` en
+Cada ejecución comparte un identificador UTC con UUID. La candidata de
+mantenimiento usa `<slug>/caja-backup-<slug>-s1-<ejecución>.dump` en S3.
+El restaurador también admite el nombre anterior sin `s1-`. Se usa `pg_dump` en
 formato custom. El script exige confirmación de SHA-256 y `VersionId` de S3
 antes de actualizar `ultimo_backup_exitoso` y emitir el resultado `ok`.
 Una subida individual admite dumps de hasta 5 GiB.
+
+El formato `s1` registra en los metadatos del objeto la versión efectiva del
+historial, la hora UTC del corte, el número de tablas y una huella SHA-256
+del contenido. La tarea exporta una instantánea de PostgreSQL y mantiene
+abierta la transacción de lectura mientras `pg_dump --snapshot` toma la copia.
+Así, una escritura confirmada tras el corte queda fuera de ambas lecturas.
+Por cada tabla ordinaria se ordenan las huellas de las filas y se consumen
+en lotes de 512. Esto limita la memoria del cliente. Hay que medir CPU,
+lecturas, espacio temporal para ordenar y duración de la transacción en
+bases grandes. Evita migraciones de esquema simultáneas al corte.
+
+Exige `coincide=true` en el evento final para dar por conciliada una copia
+con inventario. La verificación abarca filas de tablas ordinarias, incluidos
+pagos, ventas, existencias, saldos y registros históricos. Las secuencias,
+funciones, permisos y objetos grandes requieren comprobaciones específicas.
+Los archivos históricos sin metadatos mantienen los controles de integridad y
+esquema anteriores. Conserva evidencia separada del contenido del origen para
+aceptar esos archivos. Los dumps locales sin S3 mantienen su nombre y rotación.
 
 `bash deploy/aws-dev.sh backup cafeteria` respalda un tenant.
 `npm run backup -- cafeteria` mantiene el respaldo local si no se configura
@@ -128,18 +160,40 @@ aws s3api list-object-versions --bucket "$bucket" --prefix "$tenant/" \
 
 ## Ensayo aislado de restauración
 
-Selecciona `key` y `versionId` de una misma línea exitosa del respaldo de
-`cafeteria` o `verificacion-rds`. Indica `v9` o `v10` según el esquema de esa
-copia; un esquema diferente falla la verificación. El ensayo exige que esa
-versión almacene un SHA-256 en S3. Pide
-autorización para crear y eliminar una base temporal en el RDS compartido;
-`--apply` indica que esa autorización ya existe.
+Selecciona `key` y `versionId` de la misma línea exitosa. Confirma el
+esquema **del archivo al momento del corte** con el inventario de origen.
+El restaurador local admite exclusivamente `v9`, `v10`, `v29` y `v30`. La versión actual
+del negocio puede haber cambiado desde el respaldo. La versión del objeto
+identifica los bytes guardados y debe tener SHA-256 en S3.
+
+**Corte de una migración.** `bash deploy/aws-dev.sh migrate --all` ejecuta
+`backup --all` **antes** de migrar. Esas copias sirven para volver al estado
+anterior. El campo `schema_version` del registro central cambia después y
+no clasifica los objetos históricos. Guarda por negocio el historial del
+corte, la hora UTC, la clave, el VersionId y el SHA-256. Tras comprobar el
+nuevo esquema, genera con autorización una segunda copia para ensayar la
+recuperación de esa versión. Conserva las dos. Si falta evidencia del
+historial del archivo, evita adivinar la versión o saltar validaciones.
+
+Los dos negocios deben estar activos, en bases distintas, con usuarios
+propios y al menos una estación activa para la sonda. `--probe` identifica
+el negocio que debe seguir disponible. Para recuperar `cafeteria` en el par
+actual usa `--probe tresaromas`. Para recuperar `tresaromas` usa
+`--probe cafeteria`. Sin ese argumento solo se admite la pareja histórica.
+El envoltorio usa Node y las dependencias del proyecto para validar los
+argumentos antes de llamar a AWS. Si faltan [permisos](#infraestructura-y-permisos),
+detente sin ampliarlos desde el ensayo.
+
+**Solo en destino autorizado.** Acuerda los [criterios de recuperación](#aceptación-por-negocio)
+y pide autorización específica para crear y eliminar la base temporal en
+el RDS compartido. La confirmación `--apply` es obligatoria.
 
 ```bash
 read -r -p 'Clave del dump: ' clave
 read -r -p 'VersionId de la misma línea: ' version_id
-read -r -p 'Esquema del dump (v9 o v10): ' esquema
-bash deploy/aws-dev.sh backup-restore "$clave" "$version_id" "$esquema" --apply
+read -r -p 'Esquema del dump (v9, v10, v29 o v30): ' esquema
+read -r -p 'Slug del otro negocio que debe seguir disponible: ' sonda
+bash deploy/aws-dev.sh backup-restore "$clave" "$version_id" "$esquema" --probe "$sonda" --apply
 ```
 
 El ejecutor descarga esa versión exacta, compara su SHA-256 y genera el nombre
@@ -147,8 +201,31 @@ El ejecutor descarga esa versión exacta, compara su SHA-256 y genera el nombre
 y crea la base desde `template0` con conexiones inicialmente deshabilitadas.
 Revoca acceso a `PUBLIC` antes de habilitar conexiones. Ejecuta `pg_restore`
 en una sola transacción sin recrear la base de origen ni aplicar ACL o dueños
-del dump. Verifica las migraciones, la presencia de cajas y hasta diez usuarios
-del tenant restaurado. Los logs solo registran resultados y conteos.
+del dump. La comprobación posterior se ejecuta en una transacción de solo
+lectura. Verifica nombre, OID e historial exacto, descarta usuarios ajenos y
+cuenta una muestra de hasta diez usuarios propios. Requiere una estación
+física. Una base en incorporación sin estación queda fuera del ensayo.
+
+- **v9** comprueba el retiro del stock directo y los lotes y la restricción de tipos.
+- **v10** comprueba auditoría, proveedores, ámbito fiscal y los índices propios de esa versión.
+- **v29** exige las migraciones de 1 a 29 y rechaza la columna, la restricción
+  o el índice de códigos de barras de v30.
+- **v30** exige las migraciones de 1 a 30, la columna de barras, la
+  restricción de formato y el índice único parcial que incluye las bajas.
+- **v29 y v30** verifican la estructura de costos de servicios, PL/pgSQL,
+  la función de UUID, la separación del registro central y una estación activa.
+  Se contrasta el negocio en las tablas con `tenant_id`, los vínculos de turnos
+  y movimientos y el último saldo físico del Kardex por insumo y sede cuando
+  hay historial. Si hay pagos, su suma debe coincidir con el importe de cada
+  movimiento. Compara `movimientos_sin_desglose` con el inventario del corte.
+  Conserva los históricos sin desglose y detén la aceptación si aparece
+  una omisión nueva. Se identifican las ampliaciones de invitaciones, sedes y operación.
+  Coteja las ampliaciones detectadas con el inventario del corte. Un historial
+  1–30 por sí solo no dice cuáles estaban instaladas.
+
+No se migra la copia ni se cambia el registro de conexiones. Los conteos y
+controles internos deben complementarse con la comparación independiente
+del corte. Conserva el inventario en un canal privado, sin volcar datos al log.
 
 La prueba del segundo tenant verifica su base, el acceso a una caja activa y
 la presencia de usuarios de ese tenant antes, durante y después de
@@ -163,7 +240,199 @@ evento `creacion_temporal_inicio`. Comprueba su propietario, OID y ausencia
 en el registro central antes de pedir autorización para borrarla manualmente.
 Conserva el respaldo en S3 como evidencia.
 
-[Evidencia de la validación en AWS](EVIDENCIA_RDS_ECS_DEV.md#validación-de-respaldos-por-tenant-en-s3-del-30-de-noviembre-de-2026)
+[Antecedentes de la validación en AWS](EVIDENCIA_RDS_ECS_DEV.md#validación-de-respaldos-por-tenant-en-s3-del-30-de-noviembre-de-2026)
+
+### Evidencia de laboratorio
+
+El 22 de diciembre de 2026, con PostgreSQL 18.7 por socket privado, la
+[integración](../tests/integration/postgres-restore.test.js) preparó dos
+negocios sintéticos desde v11, los actualizó hasta v30 y comprobó en ambos
+sentidos `pg_dump` custom y `pg_restore` reales. Coincidieron el historial,
+las extensiones, los usuarios, los dispositivos, las estaciones, los turnos, los productos,
+los documentos fiscales, las ventas, los pagos y las existencias. Se midió
+la lectura simultánea del otro negocio y se verificó la retirada de las
+temporales. Se rechazó un descuadre de un centavo y se simuló el fallo de
+la sonda en cada fase, incluida la última lectura después de la retirada.
+
+En ensayos adicionales de 21.03 se recuperaron archivos sintéticos completos
+v9 y v10 y copias v30 con las variantes de sedes y operación. Otro ensayo
+v30 cotejó 100.001 ventas mientras el segundo negocio seguía disponible.
+El informe local de 21.03 conserva los comandos y las mediciones. Las
+[pruebas unitarias](../tests/unit/restore-postgres.test.js) de v9 y v10
+usan respuestas simuladas y se ejecutan sin PostgreSQL.
+
+Se repitieron los ensayos con PostgreSQL 16.13 local y los clientes 16.16
+de la imagen de ECS, montando en lectura las fuentes actualizadas. Se
+recuperaron copias sintéticas de la pareja actual en v29 y v30 y del par
+histórico en v30. La subida y la descarga de laboratorio usaron un doble.
+Al añadir una versión de esquema, mantener los validadores históricos y
+añadir la nueva versión al selector, al envoltorio y a las regresiones.
+La prueba unitaria exige que se reconozca la versión operativa vigente.
+
+### Evidencia de AWS dev
+
+El 23 de diciembre de 2026, la revisión 18 leyó la versión seleccionada del
+respaldo de `cafeteria` del día 22 y comprobó su SHA-256. La carga con
+`pg_restore` duró 0,911 segundos. El otro negocio, `tresaromas`, respondió en
+las cuatro fases, con cuatro lecturas solapadas. **El primer ensayo salió con
+código 1** en el control de identidad, historial o estructura de v29. El
+ejecutor confirmó la eliminación de su temporal y se detuvo la secuencia.
+Una carga completada no acredita por sí sola la recuperación del negocio.
+
+El respaldo empezó a las 00:11:19 UTC del día 22. Los registros de migración
+confirmaron v29 a las 00:12:45 y 00:12:46 UTC. En ambas bases se encontraron
+migraciones posteriores al inicio de ese respaldo. Se conservaron los archivos
+anteriores y se generaron dos copias nuevas el día 23 con el historial 1–29
+ya comprobado. El mismo validador aceptó ambas sin cambiar sus condiciones.
+
+| Base recuperada | Inicio del respaldo UTC del 23/12 | Bytes | Otra base disponible | Lecturas solapadas | Duración de pg_restore | Desde creación de tarea hasta validación final |
+| --- | --- | ---: | --- | ---: | ---: | ---: |
+| cafeteria | 13:43:45.662 | 268085 | tresaromas | 4 | 1,015 s | 28,559 s |
+| tresaromas | 13:44:58.184 | 256017 | cafeteria | 4 | 1,025 s | 27,871 s |
+
+Las dos tareas finalizaron con código 0 y `restauracion_verificada`. Se
+verificaron VersionId, SHA-256, 29 migraciones, aislamiento, controles de
+negocio, las cuatro fases de lectura del otro negocio y retirada de cada
+temporal por nombre y OID. Los tiempos incluyen el arranque de ECS en la
+última columna. No se cambió la conexión del POS ni se probó una reapertura.
+Se requiere una conciliación independiente al corte para aceptar la pérdida
+de datos y el tiempo de recuperación del servicio. El control central se
+evalúa por separado.
+
+### Aceptación por negocio
+
+Los objetivos acordados para desarrollo son **15 minutos** hasta poder
+operar (RTO) y **5 minutos** de pérdida máxima admisible (RPO). El ensayo
+sintético en Chromium mide desde el incidente simulado hasta comprobar
+el cobro y el inventario con el servidor de aplicación ya arrancado. El
+intervalo entre el corte y el incidente se calcula con el reloj de la base.
+El recorrido local con conciliación obtuvo 2,645 s y 0,149 s respectivamente.
+La copia quedó bloqueada hasta incorporar el cambio de precio posterior al
+corte. Estos tiempos corresponden al escenario sintético.
+
+Para el destino, mide también el aprovisionamiento, la conmutación y la
+reapertura. Contrasta la última transacción incluida con la última confirmada
+y concilia cualquier diferencia. Los dumps manuales no garantizan un RPO de
+cinco minutos durante todo el día. Revisa periódicamente la antigüedad del
+último punto recuperable y prueba la recuperación a un instante concreto,
+incluida la separación de negocios. Detén la aceptación si falta evidencia o
+si se supera cualquiera de los dos límites.
+
+1. Administración de bases y el titular confirman negocio, responsable,
+   revisión, ventana, permisos, costo, reversión y retención. Fijan el tiempo
+   máximo para recuperar el servicio (RTO) y la pérdida máxima admisible (RPO).
+2. Conserva una copia cifrada por base. Registra corte UTC, versión de esquema,
+   ampliaciones, versiones de servidor y clientes, clave, VersionId, tamaño y
+   SHA-256. Contrasta acceso, TLS, cifrado y retención efectiva con lo acordado.
+3. Ensaya cada dirección por separado en una base nueva sin tráfico. Exige
+   salida cero, evento final `restauracion_verificada`, las cuatro fases de
+   lectura del otro negocio y al menos una lectura solapada. Coteja la
+   evidencia con los totales, pagos, saldos y marcadores de cada origen.
+   Si necesitas consultar datos adicionales, prepara una recuperación
+   aislada supervisada con autorización propia. La CLI retira su temporal.
+4. Mide hasta la validación funcional, identifica la última operación
+   recuperable y concilia el intervalo perdido y las operaciones posteriores.
+   Registra tiempos y pérdida frente a RTO y RPO. Ante una diferencia o un
+   fallo, detén el cambio de conexión, conserva origen y respaldo y aísla
+   cualquier copia residual. Para revertir usa una aplicación compatible con
+   el historial y concilia los cobros antes de reabrir. No sustituyas bases.
+
+### Autorización de una base recuperada
+
+**Instalación inicial.** Con el tráfico detenido, verifica que el registro
+central vigente y cada base original coinciden con el inventario aprobado.
+Guarda sus respaldos y verifica que las bases están en el mismo clúster.
+Solo después, con autorización para ese entorno y la conexión de control
+inyectada, ejecuta `npm run migrate:control` antes de renovar todos los
+procesos de la aplicación. El primer paso fija las bases presentes por nombre
+y OID, identifica la tabla central y asigna una generación por negocio. Una
+base ausente queda sin autorización. Repetir la migración conserva los vínculos.
+El alta ordinaria requiere crear primero la base y luego registrar el negocio.
+Las sesiones emitidas por versiones anteriores requieren volver a ingresar.
+La versión de las bases operativas se conserva.
+
+**Cambio planificado en el mismo clúster.** Usa una base nueva y aislada,
+creada desde un respaldo confiable. El ensayo de restauración elimina su
+temporal. Para abrir otra base conserva la original y procede así.
+
+1. Verifica integridad, versión, estructura, extensiones, restricciones y
+   permisos. Suspende solo el negocio afectado en control. Detén sus procesos,
+   drena las conexiones, comprueba colas de terminales y concilia pagos
+   externos. Impide escrituras, cambios de esquema y uso de secuencias en
+   ambas bases hasta terminar la conmutación.
+2. Desde el repositorio usa `CONTROL_DATABASE_URL` con un rol de mantenimiento
+   autorizado en las tres bases. El origen se toma del registro central. El
+   primer comando compara y el segundo repite la comparación antes de cambiar
+   el registro. Define `NEGOCIO` y `BASE_RECUPERADA` según el inventario aprobado.
+
+   ```bash
+   node scripts/autorizar-recuperacion.js "$NEGOCIO" "$BASE_RECUPERADA"
+   node scripts/autorizar-recuperacion.js "$NEGOCIO" "$BASE_RECUPERADA" --apply
+   ```
+
+3. La herramienta bloquea escrituras en tablas ordinarias mientras compara
+   todas las filas, el historial, secuencias, columnas, restricciones, índices,
+   vistas y disparadores de usuario. Incluye tablas nuevas sin
+   mantener una lista manual. Si falta el origen autorizado o hay diferencias,
+   detén el cambio. Recupera una copia actual o concilia con evidencia independiente
+   y repite la verificación. La herramienta no inventa ni reproduce operaciones.
+4. Con `aplicado=true`, el registro apunta al destino, cambia la generación de
+   acceso e invalida la fecha de respaldo anterior. El negocio sigue suspendido.
+   Actualiza la conexión de ese negocio, verifica el destino y los permisos,
+   genera un respaldo nuevo y valida revocaciones, dispositivos, turnos,
+   saldos y stock. Con aprobación operativa, reactiva el negocio y exige
+   nuevo ingreso. Comprueba continuidad del vecino. Para volver al origen
+   anterior se exige el mismo procedimiento con los datos vigentes.
+
+**Límites.** Los OID son locales al clúster. Evita restaurar sobre la base en
+uso. Un reemplazo de filas en las mismas tablas, la restauración física del
+clúster entero o un destino en otro clúster pueden conservar identificadores.
+Esos casos y la pérdida del origen requieren una fuente externa vigente de
+recuperación y un procedimiento independiente con el tráfico cerrado.
+Una copia lógica de control con otro OID de tabla no habilita automáticamente
+los negocios. Nunca uses una copia anterior del control como prueba de vigencia.
+
+### Recuperación independiente de control_plane
+
+El ensayo local de 21.03 recuperó por separado ocho tablas de control
+sintético con ampliaciones. En AWS dev se observó una tabla pública con
+tres registros, dos activos, y ausencia de `plataforma_migraciones`.
+Usa como referencia el inventario del destino al momento del corte.
+La retención de RDS se verificó en siete días. Queda pendiente el ensayo
+independiente del control.
+
+La tarea central de la [imagen candidata](AWS-DEV.md#imagen-y-permisos-del-ensayo-de-recuperación)
+usa un rol distinto con permisos limitados a `control_plane/control-*.dump`.
+El permiso de escritura exige AES256. El de lectura requiere una versión
+concreta. Se inyectan la conexión de control y la de mantenimiento.
+Los dos comandos siguientes quedan reservados para una intervención
+autorizada tras el despliegue. Antes del segundo, toma la clave y el
+VersionId del mismo evento `control_respaldado` y coteja los metadatos en S3.
+
+```bash
+bash deploy/aws-dev.sh backup-control --apply
+bash deploy/aws-dev.sh restore-control "$clave" "$version" --apply
+```
+
+La restauración exige el inventario de control y una base nueva
+`restore_control_plane_<uuid>`, excluye tablas operativas y contrasta el
+contenido completo del corte. Verifica `temporal_eliminada` por nombre y OID
+y `restauracion_verificada` con `coincide=true`. El ensayo se limita a lectura
+de la copia y limpieza. Ningún panel se conecta a la temporal y ninguna sesión
+recuperada puede usarse en este flujo. Un corte central y los cortes de los
+negocios se realizan en transacciones independientes. Comprueba cada asociación
+contra el inventario de la misma ventana antes de cambiar conexiones.
+
+El responsable de continuidad debe preparar otra copia cifrada y versionada
+del registro central, con sus propios permisos, integridad, custodia, retención,
+RTO y RPO. El script de negocios excluye el control. Restaura el control sin
+tráfico en un destino distinto, con el panel y las altas cerrados. Verifica
+titulares, migraciones de plataforma, ampliaciones, inventario, planes,
+asignaciones, suscripciones, altas, casos y auditoría. Concilia el corte con
+cada operativa por identificador, nombre y versión, incluidas las suspendidas
+y las altas incompletas. Verifica revocaciones sin reactivar sesiones antiguas.
+Mide tiempos y pérdida, conserva origen y versiones y documenta la reversión.
+Mientras falte esta aceptación, mantén cerrado el panel.
 
 ## Auditoría de objetos
 

@@ -73,6 +73,8 @@ COPY --from=builder /app/scripts/bootstrap-tenant-migration.js ./scripts/bootstr
 COPY --from=builder /app/scripts/migrate-registered-tenants.js ./scripts/migrate-registered-tenants.js
 COPY --from=builder /app/scripts/backup-postgres.js ./scripts/backup-postgres.js
 COPY --from=builder /app/scripts/restore-postgres.js ./scripts/restore-postgres.js
+COPY --from=builder /app/scripts/control-recovery.js ./scripts/control-recovery.js
+COPY --from=builder /app/scripts/recovery-snapshot.js ./scripts/recovery-snapshot.js
 
 # Next.js escribe en .next/cache durante la ejecución; las dependencias y el
 # código solo requieren lectura y no necesitan cambiar de propietario.

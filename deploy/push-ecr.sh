@@ -11,6 +11,38 @@ TARGET_ACCOUNT_ID=195920580707
 REGISTRY="${TARGET_ACCOUNT_ID}.dkr.ecr.${REGION}.amazonaws.com"
 IMAGE="${REGISTRY}/${REPOSITORY}"
 
+# Candidato de mantenimiento para la web v3.13.3. No incluye un build de la web.
+RESTORE_TAG=restore-3.13.3-r2
+prepare_restore() (
+  set -euo pipefail
+  local base=programa-cajas:v3.13.3 context
+  docker info >/dev/null
+  [[ $(docker image inspect "$base" --format '{{.Id}}') == sha256:6e8863e11d7d842c47ab0a582ce28afa54e9f5f5c8fb847d596fde092e82dcb4 ]] || {
+    echo "La imagen base local difiere de v3.13.3 de ECR." >&2
+    exit 1
+  }
+  context=$(mktemp -d)
+  trap 'rm -rf -- "$context"' EXIT
+  cd "$(dirname "${BASH_SOURCE[0]}")/.."
+  local -a sources=(database/migraciones-tenant.js scripts/{backup-postgres,restore-postgres,control-recovery,recovery-snapshot,migrate-registered-tenants}.js)
+  cp --parents "${sources[@]}" "$context/"
+  docker build --pull=false --network=none --platform=linux/amd64 --provenance=false \
+    -t "${REPOSITORY}:${RESTORE_TAG}" -f - "$context" <<'EOF'
+FROM programa-cajas:v3.13.3
+COPY --chmod=0644 scripts/ /app/scripts/
+COPY --chmod=0644 database/migraciones-tenant.js /app/database/migraciones-tenant.js
+EOF
+  sha256sum "${sources[@]}" | docker run --rm -i --network none --read-only --cap-drop ALL \
+    "${REPOSITORY}:${RESTORE_TAG}" sha256sum -c -
+  docker run --rm --network none --read-only --cap-drop ALL "${REPOSITORY}:${RESTORE_TAG}" \
+    node -e "require('./scripts/control-recovery'); require('./scripts/migrate-registered-tenants')"
+)
+
+if [[ $TAG == --prepare-restore && $# == 1 ]]; then
+  prepare_restore
+  exit 0
+fi
+
 if command -v aws >/dev/null 2>&1; then
   AWS_CLI="aws"
 elif command -v aws.exe >/dev/null 2>&1; then
@@ -25,8 +57,8 @@ DOCKER_CONFIG_TMP="$(mktemp -d)"
 trap 'rm -rf "$DOCKER_CONFIG_TMP"' EXIT
 export DOCKER_CONFIG="$DOCKER_CONFIG_TMP"
 
-if [[ -z "$TAG" || ! "$TAG" =~ ^(v[0-9]+\.[0-9]+\.[0-9]+|build-[A-Za-z0-9._-]+)$ ]]; then
-  echo "Uso: $0 vMAJOR.MINOR.PATCH [commit]" >&2
+if [[ ! "$TAG" =~ ^(v[0-9]+\.[0-9]+\.[0-9]+|build-[A-Za-z0-9._-]+)$ && ! ( $TAG == "$RESTORE_TAG" && $# == 1 ) ]]; then
+  echo "Uso: $0 vMAJOR.MINOR.PATCH [commit] | --prepare-restore | $RESTORE_TAG" >&2
   exit 1
 fi
 
@@ -40,7 +72,11 @@ fi
 docker info >/dev/null
 "$AWS_CLI" ecr get-login-password --region "$REGION" | docker login --username AWS --password-stdin "$REGISTRY"
 
-docker build -t "${REPOSITORY}:${TAG}" .
+if [[ $TAG == "$RESTORE_TAG" ]]; then
+  prepare_restore
+else
+  docker build -t "${REPOSITORY}:${TAG}" .
+fi
 docker tag "${REPOSITORY}:${TAG}" "${IMAGE}:${TAG}"
 docker push "${IMAGE}:${TAG}"
 

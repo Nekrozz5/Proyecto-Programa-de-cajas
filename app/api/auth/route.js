@@ -4,7 +4,7 @@ import {
     verificarPruebaDispositivo
 } from '../../../server/queries';
 import {
-    obtenerContextoTenantDesdeRequest
+    obtenerContextoTenantDesdeRequest, ejecutarConContextoTenant
 } from '../../../server/tenancy/tenant-context';
 import { obtenerPoolTenant } from '../../../server/tenancy/tenant-registry';
 import { obtenerIpCliente } from '../../../server/lib/ip-cliente';
@@ -65,7 +65,8 @@ export async function POST(request) {
                 }, pool);
                 usuario.deviceId = dispositivo.id;
             }
-            const token = await crearTokenSesion(usuario);
+            // Volver a comprobar el registro contra la misma base que validó la credencial.
+            const token = await ejecutarConContextoTenant({ ...contexto, pool }, () => crearTokenSesion(usuario));
             const { revisionCajero, ...usuarioPublico } = usuario;
             const response = NextResponse.json({ ok: true, usuario: usuarioPublico }, { headers: HEADERS_SIN_CACHE });
             adjuntarCookieSesion(response, token, usuario.rol, request);

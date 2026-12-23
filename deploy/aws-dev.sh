@@ -134,7 +134,11 @@ cdk_context() {
     cdk_args+=(-c "cloudflaredTokenSecretArn=$tunnel_secret_arn")
   fi
   if [[ -n ${RESTORE_PROBE_SECRET_NAME-} ]]; then
-    cdk_args+=(-c "restoreProbeSecretName=$RESTORE_PROBE_SECRET_NAME")
+    die "Sustituye RESTORE_PROBE_SECRET_NAME por RESTORE_PAIR=actual o RESTORE_PAIR=historica."
+  fi
+  cdk_args+=(-c "restorePair=${RESTORE_PAIR:-actual}")
+  if [[ -n ${RECOVERY_IMAGE_TAG-} ]]; then
+    cdk_args+=(-c "recoveryImageTag=$RECOVERY_IMAGE_TAG")
   fi
 }
 
@@ -347,6 +351,7 @@ run_ecs_task() (
   ecs_outputs || die "El stack $ECS_STACK no está desplegado."
   case "$operacion" in
     backup) output=BackupTaskDefinitionArn ;;
+    control) output=ControlRecoveryTaskDefinitionArn ;;
     restore) output=RestoreTaskDefinitionArn ;;
     migration) output=MigrationTaskDefinitionArn ;;
     *) service_details ;;
@@ -473,11 +478,29 @@ backup_audit() {
   esac
 }
 
+control_recovery() {
+  local accion=$1
+  shift
+  case "$accion" in
+    backup) [[ $# == 1 && $1 == --apply ]] || die 'Uso: backup-control --apply' ;;
+    restore)
+      [[ $# == 3 && $1 =~ ^control_plane/control-[0-9]{8}T[0-9]{9}Z-[a-f0-9-]{36}\.dump$ &&
+        $2 =~ ^[a-zA-Z0-9_./+=~-]{1,1024}$ && $2 != null && $3 == --apply ]] \
+        || die 'Uso: restore-control <clave de control> <VersionId> --apply' ;;
+    *) die 'Operación de control desconocida.' ;;
+  esac
+  backup_preflight
+  run_ecs_task control node scripts/control-recovery.js "$accion" "$@"
+}
+
 backup_restore() {
-  [[ $# == 4 && $4 == --apply && ( $3 == v9 || $3 == v10 ) &&
-     $1 =~ ^(cafeteria/caja-backup-cafeteria|verificacion-rds/caja-backup-verificacion-rds)-[0-9]{8}T[0-9]{9}Z-[a-f0-9-]{36}\.dump$ &&
-     $2 != null && $2 =~ ^[a-zA-Z0-9_./+=~-]{1,1024}$ ]] \
-    || die "Uso: backup-restore <clave> <VersionId> v9|v10 --apply"
+  require_commands node
+  # Comparte versiones y pares permitidos con la tarea, sin arrancar la CLI ni abrir conexiones.
+  node -e '
+    const { validarArgumentos } = require("./scripts/restore-postgres");
+    try { validarArgumentos(process.argv.slice(1)); }
+    catch { process.exitCode = 1; }
+  ' -- "$@" || die "Uso: backup-restore <clave> <VersionId> v9|v10|v29|v30 [--probe <slug>] --apply"
   backup_preflight
   run_ecs_task restore node scripts/restore-postgres.js "$@"
 }
@@ -512,10 +535,12 @@ logs [minutos]            Muestra los logs recientes (15 minutos por defecto).
 bootstrap [slug] [nombre] Crea un tenant mediante una tarea puntual de ECS.
 migrate [slug|--all]       Ejecuta backup --all y aplica el esquema a un negocio o a todos.
 backup [slug|--all]       Respalda uno o todos los tenants en S3 mediante ECS.
+backup-control --apply   Guarda una versión del registro central con permisos propios.
+restore-control <clave> <VersionId> --apply   Verifica el control en una base aislada.
                           Con --all se omiten los negocios archivados cuya base ya no existe.
 backup-storage <acción>  Consulta, compara, adopta o despliega el stack S3 (status|diff|adopt|deploy).
 backup-audit <acción>    Sintetiza o revisa el trail de backups sin desplegar (synth|status|diff).
-backup-restore <clave> <VersionId> v9|v10 --apply   Ensaya la restauración aislada mediante ECS.
+backup-restore <clave> <VersionId> v9|v10|v29|v30 [--probe <slug>] --apply   Ensaya la restauración aislada mediante ECS.
 provision-base             Prepara CDK y crea la red y RDS en la cuenta de destino.
 help                      Muestra esta ayuda.
 EOF
@@ -525,7 +550,7 @@ command_name=${1-help}
 if [[ $# -gt 0 ]]; then shift; fi
 case "$command_name" in
   help) help "$@" ;;
-  up|down|status|logs|bootstrap|backup|migrate|backup-storage|backup-audit|backup-restore|provision-base)
+  up|down|status|logs|bootstrap|backup|migrate|backup-storage|backup-audit|backup-restore|backup-control|restore-control|provision-base)
     reject_exported_credentials
     verify_target_account
     case "$command_name" in
@@ -534,6 +559,8 @@ case "$command_name" in
       backup-storage) backup_storage "$@" ;;
       backup-audit) backup_audit "$@" ;;
       backup-restore) backup_restore "$@" ;;
+      backup-control) control_recovery backup "$@" ;;
+      restore-control) control_recovery restore "$@" ;;
       *) "$command_name" "$@" ;;
     esac
     ;;

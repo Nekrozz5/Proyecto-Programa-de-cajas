@@ -96,7 +96,9 @@ async function ejecutar() {
         await admin.query(`DROP DATABASE ${BASE} WITH (FORCE)`);
         await admin.query(`CREATE DATABASE ${BASE} TEMPLATE template0`);
         await control.query(`UPDATE control_tenants SET schema_version = 0, estado = 'activo',
-            ultimo_error_provisionamiento = NULL WHERE tenant_id = $1`, [tenants[0].tenant_id]);
+            base_oid = (SELECT oid FROM pg_catalog.pg_database WHERE datname = $2),
+            generacion_acceso = gen_random_uuid(),
+            ultimo_error_provisionamiento = NULL WHERE tenant_id = $1`, [tenants[0].tenant_id, BASE]);
         await provisionarTenant(SLUG);
         await sembrarCafeteria();
 

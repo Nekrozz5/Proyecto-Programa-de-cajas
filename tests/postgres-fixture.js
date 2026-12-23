@@ -235,12 +235,14 @@ async function iniciarServidorE2E() {
 
 function prepararPlaywright(args) {
     // El escenario de tickets necesita inicializar otro-negocio desde cero.
-    const negocios = ['cafeteria', 'otro-negocio', 'segunda-cafeteria', ...Object.values(escenarios)];
+    const soloRecuperacion = args.filter(a => !a.startsWith('-')).join(' ') === 'recuperacion-pos.spec.js';
+    const negocios = ['cafeteria', 'otro-negocio', 'segunda-cafeteria',
+        ...(soloRecuperacion ? [escenarios.recuperacion] : Object.values(escenarios))];
     // Alta e invitaciones necesitan bases vacías fuera del inventario. Cada intento
     // de invitaciones (inicial y dos reintentos de CI) puede dejar la suya migrada.
     // El fixture las elimina una vez cerrados Playwright y el servidor Next.
     const invitaciones = ['invitacion', 'invitacionReintento1', 'invitacionReintento2'];
-    return conBasesPostgres(['control', ...negocios, 'altaVacia', ...invitaciones], async (pools, plan) => {
+    return conBasesPostgres(['control', ...negocios, 'altaVacia', ...invitaciones, 'recuperada'], async (pools, plan) => {
         process.env.CONTROL_DATABASE_URL = plan.control.url;
         await ejecutarMigracionesControl();
         await ejecutarMigracionesPlataforma();
@@ -248,10 +250,11 @@ function prepararPlaywright(args) {
             ...process.env,
             TENANCY_MODE: 'AWS_MULTI_TENANT',
             TENANT_HOST_SUFFIX: 'localhost',
-            // El procesador de correos también recorre todos los negocios.
-            // Liberar pronto los clientes ociosos permite compartir el clúster.
+            // El procesador de cierres recorre más de 90 bases en menos de un
+            // segundo. Liberar los clientes ociosos durante el recorrido deja
+            // conexiones para el POS y el cotejo simultáneo de origen y copia.
             PG_POOL_MAX: '3',
-            PG_POOL_IDLE_TIMEOUT_MS: '1000',
+            PG_POOL_IDLE_TIMEOUT_MS: '100',
             TENANT_DATABASE_URL: plan.cafeteria.url,
             TENANT_DATABASE_URLS_JSON: JSON.stringify(Object.fromEntries(
                 negocios.map((slug) => [slug, plan[slug].url])
@@ -289,8 +292,12 @@ function prepararPlaywright(args) {
                 await prepararDatosComerciales(pools[slug]);
             }
         }
+        const conexiones = JSON.parse(env.TENANT_DATABASE_URLS_JSON);
+        conexiones[escenarios.recuperacion] = plan.recuperada.url;
+        env.TENANT_DATABASE_URLS_JSON = JSON.stringify(conexiones);
         return conServidorE2E(env, (entorno) => correrPlaywright({
             ...entorno,
+            POS_E2E_ORIGEN_RECUPERACION: plan[escenarios.recuperacion].url,
             POS_E2E_BASE_ALTA: plan.altaVacia.base,
             POS_E2E_BASES_INVITACION: JSON.stringify(invitaciones.map(nombre => plan[nombre].base)),
         }, args));

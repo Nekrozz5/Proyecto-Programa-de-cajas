@@ -238,10 +238,12 @@ test('17.04 · configuración inicial desde 17.03, aislamiento y recuperación d
         });
 
         await t.test('confirma vigencia tras un corte central y abre el POS solo al terminar', async () => {
-            // Norte sigue suspendido. Solo la emisión de la sesión de prueba usa su pool directamente.
-            const cajero = { pos_session: await enNorte(() => crearTokenSesion({
+            // Ni el pool directo permite emitir una sesión ordinaria antes del alta.
+            const emitir = () => enNorte(() => crearTokenSesion({
                 id: cajeroId, nombre: 'Operador Uno', rol: 'user', deviceId: dispositivoId, tenantId: ids.norte
-            })) };
+            }));
+            await assert.rejects(emitir(), /sin acceso al tenant/);
+            const cajero = { pos_session: 'invalida' };
             const abrir = async cookies => {
                 actual = peticion('norte', cookies);
                 if (cookies.pos_session) actual.headers.set('cookie', 'pos_session=' + cookies.pos_session);
@@ -268,6 +270,7 @@ test('17.04 · configuración inicial desde 17.03, aislamiento y recuperación d
             await norte.query('ALTER TABLE configuracion_negocio ADD CONSTRAINT ensayo_asistente CHECK (configurado = 0)');
             assert.equal((await confirmar('norte', retomada, final)).status, 503);
             assert.equal((await filas(control, 'SELECT FROM plataforma_suscripciones')).length, 1);
+            cajero.pos_session = await emitir();
             assert.equal((await abrir(cajero)).status, 403);
             const recuperacion = { pos_session: await crearTokenSesion({ ...identidades.norte.usuario, tenantId: ids.norte }) };
             const pendiente = resultado(await consultar('norte', recuperacion));
