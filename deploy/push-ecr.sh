@@ -24,18 +24,39 @@ prepare_restore() (
   context=$(mktemp -d)
   trap 'rm -rf -- "$context"' EXIT
   cd "$(dirname "${BASH_SOURCE[0]}")/.."
-  local -a sources=(database/migraciones-tenant.js scripts/{backup-postgres,restore-postgres,control-recovery,recovery-snapshot,migrate-registered-tenants}.js)
-  cp --parents "${sources[@]}" "$context/"
+  # La base publicada contiene módulos de sesión y autenticación de otra revisión.
+  # Copiar solo las fuentes versionadas de la misma revisión, sin entornos ni pruebas.
+  local -a sources tools=(scripts/{autorizar-recuperacion,backup-postgres,restore-postgres,control-recovery,recovery-snapshot,migrate-registered-tenants}.js)
+  git ls-files -z -- 'database/*.js' 'lib/*.js' 'server/*.js' "${tools[@]}" > "$context/lista"
+  mapfile -d '' -t sources < "$context/lista"
+  rm "$context/lista"
+  local file
+  for file in "${sources[@]}"; do
+    [[ -f $file && ! -L $file ]] || { echo "Fuente inválida: $file" >&2; exit 1; }
+    install -Dm644 "$file" "$context/$file"
+  done
+  for file in database/migraciones-{tenant,control}.js server/{lib/sesion,tenancy/tenant-registry,repositories/auth.repo}.js "${tools[@]}"; do
+    [[ -f $context/$file ]] || { echo "Falta la fuente de mantenimiento $file" >&2; exit 1; }
+  done
+  # El directorio privado exterior sigue en 0700 incluso con umask 077.
+  find "$context" -mindepth 1 -type d -exec chmod 0755 {} +
   docker build --pull=false --network=none --platform=linux/amd64 --provenance=false \
-    -t "${REPOSITORY}:${RESTORE_TAG}" -f - "$context" <<'EOF'
+    --iidfile "$context/image-id" -f - "$context" <<'EOF'
 FROM programa-cajas:v3.13.3
-COPY --chmod=0644 scripts/ /app/scripts/
-COPY --chmod=0644 database/migraciones-tenant.js /app/database/migraciones-tenant.js
+COPY database/ /app/database/
+COPY server/ /app/server/
+COPY lib/ /app/lib/
+COPY scripts/ /app/scripts/
+CMD ["node","-e","console.error('Se requiere un comando de mantenimiento');process.exitCode=1"]
 EOF
-  sha256sum "${sources[@]}" | docker run --rm -i --network none --read-only --cap-drop ALL \
-    "${REPOSITORY}:${RESTORE_TAG}" sha256sum -c -
-  docker run --rm --network none --read-only --cap-drop ALL "${REPOSITORY}:${RESTORE_TAG}" \
-    node -e "require('./scripts/control-recovery'); require('./scripts/migrate-registered-tenants')"
+  local id
+  id=$(docker image inspect "$(cat "$context/image-id")" --format '{{.Id}}')
+  sha256sum "${sources[@]}" | docker run --pull never --rm -i --network none --read-only --cap-drop ALL \
+    "$id" sha256sum -c -
+  docker run --pull never --rm --network none --read-only --cap-drop ALL "$id" \
+    node -e "require('./scripts/control-recovery'); require('./scripts/migrate-registered-tenants'); require('./scripts/autorizar-recuperacion'); require('./server/lib/sesion')"
+  docker tag "$id" "${REPOSITORY}:${RESTORE_TAG}"
+  printf 'Imagen preparada para el ensayo local. RESTORE_DIGEST=%s\n' "$id"
 )
 
 if [[ $TAG == --prepare-restore && $# == 1 ]]; then
@@ -63,6 +84,18 @@ if [[ ! "$TAG" =~ ^(v[0-9]+\.[0-9]+\.[0-9]+|build-[A-Za-z0-9._-]+)$ && ! ( $TAG 
 fi
 
 reject_exported_credentials
+source_image="${REPOSITORY}:${TAG}"
+if [[ $TAG == "$RESTORE_TAG" ]]; then
+  [[ ${RESTORE_DIGEST-} =~ ^sha256:[0-9a-f]{64}$ ]] || {
+    echo "Indica RESTORE_DIGEST con el identificador de la imagen ensayada." >&2
+    exit 1
+  }
+  [[ $(docker image inspect "$source_image" --format '{{.Id}}') == "$RESTORE_DIGEST" ]] || {
+    echo "La imagen local difiere de RESTORE_DIGEST. Detenida la publicación." >&2
+    exit 1
+  }
+  source_image=$RESTORE_DIGEST
+fi
 CURRENT_ARN=$("$AWS_CLI" sts get-caller-identity --profile "$AWS_PROFILE" --region "$REGION" --query Arn --output text)
 EXPECTED_ARN="arn:aws:iam::${TARGET_ACCOUNT_ID}:user/jairo-admin"
 if [[ "$CURRENT_ARN" != "$EXPECTED_ARN" ]]; then
@@ -72,13 +105,22 @@ fi
 docker info >/dev/null
 "$AWS_CLI" ecr get-login-password --region "$REGION" | docker login --username AWS --password-stdin "$REGISTRY"
 
-if [[ $TAG == "$RESTORE_TAG" ]]; then
-  prepare_restore
-else
+if [[ $TAG != "$RESTORE_TAG" ]]; then
   docker build -t "${REPOSITORY}:${TAG}" .
 fi
-docker tag "${REPOSITORY}:${TAG}" "${IMAGE}:${TAG}"
+docker tag "$source_image" "${IMAGE}:${TAG}"
 docker push "${IMAGE}:${TAG}"
+
+if [[ $TAG == "$RESTORE_TAG" ]]; then
+  remote=$("$AWS_CLI" ecr describe-images --repository-name "$REPOSITORY" --image-ids "imageTag=$TAG" \
+    --region "$REGION" --query 'imageDetails[0].imageDigest' --output text)
+  [[ $remote == "$RESTORE_DIGEST" ]] || {
+    echo "El digest publicado en ECR difiere del ensayado. No despliegues esta imagen." >&2
+    exit 1
+  }
+  printf 'Digest verificado en ECR: %s\n' "$remote"
+  exit 0
+fi
 
 if [[ -n "$COMMIT" ]]; then
   if [[ ! "$COMMIT" =~ ^[A-Za-z0-9._-]+$ ]]; then

@@ -186,6 +186,44 @@ ensure_image() {
   fi
 }
 
+# Prepara una revisión de mantenimiento en el stack existente, sin pasar por up.
+# La ejecución del cambio revisado corresponde a otra intervención.
+recovery() {
+  local action=${1-} cluster service alb_dns task_definition desired running details web tunnels tunnel remote
+  local -a cdk_args
+  [[ $# == 1 && ( $action == diff || $action == plan ) ]] || die "Uso: recovery diff|plan"
+  require_commands aws node npx curl
+  [[ ${RESTORE_PAIR:-actual} == actual ]] || die "Este plan requiere la pareja actual."
+  [[ ${RECOVERY_IMAGE_TAG:-restore-3.13.3-r2} == restore-3.13.3-r2 ]] || die "Imagen de recuperación imprevista."
+  local RECOVERY_IMAGE_TAG=restore-3.13.3-r2
+  if [[ $action == plan ]]; then
+    [[ ${RESTORE_DIGEST-} =~ ^sha256:[0-9a-f]{64}$ ]] || die "Indica RESTORE_DIGEST con el digest ensayado."
+    remote=$(aws ecr describe-images --repository-name "$ECR_REPOSITORY" --image-ids "imageTag=$RECOVERY_IMAGE_TAG" \
+      --query 'imageDetails[0].imageDigest' --output text) || die "No se pudo verificar la imagen en ECR."
+    [[ $remote == "$RESTORE_DIGEST" ]] || die "El digest de ECR difiere del ensayado."
+  fi
+  ecs_outputs || die "No existe un servicio de desarrollo para comparar."
+  service_details
+  details=$(aws ecs describe-task-definition --task-definition "$task_definition" \
+    --query "taskDefinition.[containerDefinitions[?name=='App'].image | [0],length(containerDefinitions[?name=='Cloudflared'])]" \
+    --output text) \
+    || die "No se pudo identificar la imagen web."
+  read -r web tunnels <<< "$details"
+  [[ $web == "$TARGET_ACCOUNT_ID.dkr.ecr.$REGION.amazonaws.com/$ECR_REPOSITORY:v3.13.3" ]] \
+    || die "La web cambió. Revisa su versión antes de preparar mantenimiento."
+  tunnel=$(cloudflared_secret_arn) || exit 1
+  [[ -z $alb_dns && $tunnels == 1 && -n $tunnel ]] || die "Este plan corresponde al servicio con túnel y sin ALB."
+  cdk_context v3.13.3 "$tunnel"
+  cdk_args+=(-c disableDevAlb=true --exclusively)
+  if [[ $action == diff ]]; then
+    npx --no-install cdk diff "$ECS_STACK" "${cdk_args[@]}" --method=template
+  else
+    npx --no-install cdk deploy "$ECS_STACK" "${cdk_args[@]}" --method=prepare-change-set \
+      --change-set-name "recovery-$(date -u +%Y%m%dT%H%M%SZ)" \
+      --parameters "$ECS_STACK:TenantSecretPrefix=$TENANT_SECRET_PREFIX"
+  fi
+}
+
 up() {
   local version tag alb_ip host cluster service alb_dns task_definition desired running tunnel_secret_arn
   local alb_mode=${AWS_DEV_ALB_MODE:-auto} deployed_alb result
@@ -535,9 +573,10 @@ logs [minutos]            Muestra los logs recientes (15 minutos por defecto).
 bootstrap [slug] [nombre] Crea un tenant mediante una tarea puntual de ECS.
 migrate [slug|--all]       Ejecuta backup --all y aplica el esquema a un negocio o a todos.
 backup [slug|--all]       Respalda uno o todos los tenants en S3 mediante ECS.
+                          Con --all se omiten los negocios archivados cuya base ya no existe.
+recovery diff|plan        Compara o prepara un cambio de mantenimiento sin ejecutarlo.
 backup-control --apply   Guarda una versión del registro central con permisos propios.
 restore-control <clave> <VersionId> --apply   Verifica el control en una base aislada.
-                          Con --all se omiten los negocios archivados cuya base ya no existe.
 backup-storage <acción>  Consulta, compara, adopta o despliega el stack S3 (status|diff|adopt|deploy).
 backup-audit <acción>    Sintetiza o revisa el trail de backups sin desplegar (synth|status|diff).
 backup-restore <clave> <VersionId> v9|v10|v29|v30 [--probe <slug>] --apply   Ensaya la restauración aislada mediante ECS.
@@ -550,7 +589,7 @@ command_name=${1-help}
 if [[ $# -gt 0 ]]; then shift; fi
 case "$command_name" in
   help) help "$@" ;;
-  up|down|status|logs|bootstrap|backup|migrate|backup-storage|backup-audit|backup-restore|backup-control|restore-control|provision-base)
+  up|down|status|logs|bootstrap|backup|migrate|recovery|backup-storage|backup-audit|backup-restore|backup-control|restore-control|provision-base)
     reject_exported_credentials
     verify_target_account
     case "$command_name" in

@@ -18,6 +18,7 @@ scripts abortan sin usarlas mediante `deploy/lib/aws-guard.sh`.
 | Respaldar todas las bases operativas | `bash deploy/aws-dev.sh backup --all` |
 | Migrar el esquema común de todos los negocios | `bash deploy/aws-dev.sh migrate --all` |
 | Comprobar el bucket S3 | `bash deploy/aws-dev.sh backup-storage status` |
+| Comparar el mantenimiento con la plantilla de ECS sin desplegar | `bash deploy/aws-dev.sh recovery diff` |
 | Revisar la auditoría de objetos S3 sin desplegar | `bash deploy/aws-dev.sh backup-audit synth` |
 
 `up --version X.Y.Z` despliega una versión específica. `down --yes` omite la confirmación de CDK. `logs 30` muestra los últimos 30 minutos. Pasa estas opciones después del subcomando correspondiente.
@@ -67,23 +68,62 @@ rol operativo; el servicio web no recibe esas credenciales.
 
 Con la aplicación en `v3.13.3` se mantiene el restaurador publicado
 `restore-3.13.3-1bf13a491f4e` mientras no se seleccione otra imagen.
-La candidata `restore-3.13.3-r2` se probó solo en local. En WSL, ejecuta
-`bash deploy/push-ecr.sh --prepare-restore` con la base local v3.13.3.
-Comprueba su identificador, construye únicamente los cambios de mantenimiento,
-compara las seis fuentes con su SHA-256 dentro del contenedor y carga los
-módulos. Conserva el digest ensayado y compara el publicado antes de usarlo.
 
-Una intervención autorizada en destino debe publicar la candidata mediante
-`bash deploy/push-ecr.sh restore-3.13.3-r2` y revisar el plan de CloudFormation
-con `RECOVERY_IMAGE_TAG=restore-3.13.3-r2` (contexto CDK `recoveryImageTag`).
-La selección sustituye las definiciones de respaldo, restauración y migración
-y añade una tarea puntual de control con rol propio. Verifica que la web, RDS,
-los secretos y las rutas de red se mantengan. Conserva esa selección en los
-despliegues posteriores mientras se necesite la tarea central. Al cambiar de
-versión comprueba los validadores y selecciona la nueva imagen de mantenimiento.
-Quitar la selección retira la tarea central del plan. Para revertir, revisa
-el plan con la plantilla anterior y comprueba que las herramientas aún puedan
-leer las copias nuevas. No borres la imagen compatible durante la transición.
+**Preparación local.** En WSL, desde el checkout revisado, ejecuta
+`bash deploy/push-ecr.sh --prepare-restore` con la base local v3.13.3.
+Se comprueba el identificador de la base y se copian los archivos JavaScript
+versionados de `database/`, `lib/` y `server/` junto con los seis scripts de
+mantenimiento. La autenticación y la sesión deben provenir de la misma
+revisión. El script coteja SHA-256 en el contenedor y carga los módulos
+antes de asignar la etiqueta `restore-3.13.3-r2`. Conserva el valor impreso
+de `RESTORE_DIGEST`. La compilación web incluida en la base queda intacta.
+Esta imagen se reserva para tareas puntuales con comando explícito.
+
+**Aceptación.** Ejecuta `node --test tests/unit/restore-infra.test.js` en
+una copia aislada. En la imagen identificada por el digest, monta solo
+`tests/` de esa revisión como `/app/tests` de lectura y un socket privado de
+PostgreSQL 16 desechable. Sin red, con `NODE_ENV=test`, `PG_SSL=false` y
+`POSTGRES_TEST_URL` del servidor desechable, ejecuta
+`node --test --test-concurrency=1 tests/integration/postgres-restore.test.js`.
+Exige todos los casos, incluidas la vinculación del control y la revocación
+de sesiones, y comprueba la limpieza. Conserva el digest de esa ejecución.
+
+**Revisión en destino.** Cada paso externo requiere el alcance autorizado.
+El comando `bash deploy/aws-dev.sh recovery diff` compara con CloudFormation
+sin crear un conjunto de cambios. Está acotado a la web v3.13.3 con túnel,
+sin ALB y con la pareja actual. Para publicar usa el identificador ensayado
+en la variable `RESTORE_DIGEST`. La publicación usa esa imagen local y
+comprueba el digest de ECR. Prevé almacenamiento y solicitudes en AWS.
+
+```bash
+RESTORE_DIGEST="$digest_ensayado" bash deploy/push-ecr.sh restore-3.13.3-r2
+RESTORE_DIGEST="$digest_ensayado" bash deploy/aws-dev.sh recovery plan
+```
+
+El plan comprueba ECR y prepara un conjunto de cambios de
+`ProgramaCajasEcsDev` sin ejecutarlo. Revisa su identificador exacto, la
+imagen de las tres definiciones de respaldo, restauración y migración,
+y la nueva tarea de control con su rol y política. Detente ante diferencias
+de digest, eliminaciones o cambios ajenos al mantenimiento, en particular
+en la web, RDS, secretos o red. La ejecución necesita autorización aparte.
+Conserva la plantilla anterior y las imágenes compatibles con cada copia.
+En despliegues posteriores conserva `RECOVERY_IMAGE_TAG=restore-3.13.3-r2`
+mientras la versión y la tarea central sigan vigentes. Quitar la selección
+retira esa tarea del plan.
+
+**Orden de transición.** Antes de sustituir las tareas existentes, con el
+tráfico detenido y las asociaciones verificadas, respalda y ensaya cada
+negocio con la herramienta compatible con el control anterior. Tras instalar
+el mantenimiento, realiza el [ensayo independiente de control](RESPALDOS_S3.md#recuperación-independiente-de-control_plane).
+El registro anterior carece de los vínculos que necesita el servidor nuevo.
+Solo después de verificar las copias y con autorización de esquema, aplica
+`node database/migraciones-control.js` sin opciones de plataforma en el
+ejecutor de mantenimiento con conexión de control. Comprueba los vínculos
+por nombre y OID antes de usar las nuevas tareas de negocios. Verifica copias
+recuperables antes y después de v30 por alias. Para reabrir se requiere la
+aplicación compatible y un nuevo ingreso. Ante una discrepancia conserva
+los originales y el tráfico detenido. Revertir la plantilla requiere revisar
+la compatibilidad de las copias y del esquema ya aplicado.
 
 El contexto CDK `restorePair` se configura con `RESTORE_PAIR=actual` por
 defecto. Habilita los dos sentidos entre `cafeteria` y `tresaromas`.
